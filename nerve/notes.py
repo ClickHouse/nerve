@@ -53,7 +53,7 @@ _INLINE_NAME = re.compile(r"@?[A-Za-z0-9 .\-_()]{1,100}")
 _OWN_OPENINGS = (
     "nerve ", "the platform ", "theplatform ", "agent ",
     "the person named ", "the agent named ", "an unknown ",
-    "your ", "a message ",
+    "your ", "a message ", "no member ",
 )
 MAX_WORDS = 160
 
@@ -341,6 +341,15 @@ def written_by_platform() -> str:
     agent: an operator, or a hosting platform. Only such a text can name
     kinds and standings beyond those of :func:`section`."""
     return note("written", "by the platform")
+
+
+def written_by_no_member() -> str:
+    """The note in front of a turn of a hosted channel in which no message is
+    from a member of the agent: a platform can let other people write to it.
+    A message keeps its text as it was typed, so it can hold a line that
+    looks like the line of another author. The note says who wrote
+    everything below it."""
+    return note("written", "by no member of this agent")
 
 
 def written_by_nerve(topic: str) -> str:

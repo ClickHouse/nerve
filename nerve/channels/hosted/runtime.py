@@ -26,10 +26,12 @@ from nerve.channels.hosted.channel import HostedChannel
 from nerve.channels.hosted.contract import (
     MAX_FRAME_BYTES,
     MAX_TRANSFER_BYTES,
+    SourceSubscription,
     StreamLimits,
     Subscriptions,
     SubscriptionsResult,
 )
+from nerve.channels.hosted.contract.model import NON_MEMBER_MESSAGES_PROVIDER
 from nerve.channels.hosted.intake import EventConsumer, InboxReader, ReaderSettings
 from nerve.channels.hosted.manager import StreamManager
 from nerve.channels.hosted.operations import OperationRunner, OperationTiming
@@ -90,10 +92,15 @@ def published_subscriptions(
 ) -> Subscriptions:
     """The ``subscriptions`` payload: the hosted *sources* that are switched
     on, then each of the *chat_providers* that the frame names
-    (``subscribes``) while it is switched on.
+    (``subscribes``) while it is switched on, then the
+    ``non_member_messages`` entry.
 
-    The stream that sends the payload adds the ``subscriptions_result``
-    entry to it when the frame has room (see
+    That entry is part of every payload, also of one without a source: it
+    says that this runtime tells a message of a person who is not a member of
+    the agent from a member's message. A gateway that admits such messages
+    gives them only to a runtime whose subscriptions have the entry. The
+    stream that sends the payload adds the ``subscriptions_result`` entry to
+    it when the frame has room (see
     :meth:`ChannelStream.publish_subscriptions`).
     """
     body = subscriptions_for(config, sources)
@@ -101,7 +108,8 @@ def published_subscriptions(
         chat_subscription(provider.name)
         for provider in chat_providers if provider.subscribes and provider.switched_on(config)
     )
-    return dataclasses.replace(body, sources=body.sources + chat) if chat else body
+    marks = SourceSubscription(provider=NON_MEMBER_MESSAGES_PROVIDER)
+    return dataclasses.replace(body, sources=(*body.sources, *chat, marks))
 
 
 class HostedChannelRuntime:
@@ -147,11 +155,8 @@ class HostedChannelRuntime:
             agent_id=agent_id,
         )
         # The chat providers that the subscriptions frame names while they
-        # are switched on (see HostedChatProvider.subscribes). A runtime with
-        # one of them sends the frame also while all of them are off, so that
-        # a reload that switches one off takes its entry away at the gateway.
+        # are switched on (see HostedChatProvider.subscribes).
         self._subscribing = [provider for provider in providers if provider.subscribes]
-        self._publishes = bool(source_providers or self._subscribing)
         self.streams = StreamManager(
             verifier=self.verifier,
             receive_limits=RECEIVE_LIMITS,
@@ -159,7 +164,7 @@ class HostedChannelRuntime:
             timing=stream_timing,
             on_ready=self._stream_ready,
             on_nudge=self._stream_nudged,
-            subscriptions=self.subscriptions if self._publishes else None,
+            subscriptions=self.subscriptions,
             on_subscriptions_result=self._subscriptions_result,
             no_wake=lambda: self._no_wake,
         )
@@ -230,31 +235,24 @@ class HostedChannelRuntime:
         """
         return f"{self.verifier.reload_keys()} gateway key(s)"
 
-    def subscriptions(self) -> Subscriptions | None:
+    def subscriptions(self) -> Subscriptions:
         """The ``subscriptions`` payload from the current config.
 
         It names the hosted sources that are switched on, then each chat
-        provider that the frame names while it is switched on. ``None``
-        without hosted sources and without such a chat provider: that
-        runtime sends no frame, so a gateway that predates the frame never
-        receives one.
+        provider that the frame names while it is switched on, then the
+        ``non_member_messages`` entry. So a runtime without a source sends a
+        frame too.
         """
-        if not self._publishes:
-            return None
         return published_subscriptions(self._config(), self.sources, self._subscribing)
 
-    async def republish_subscriptions(self) -> str | None:
+    async def republish_subscriptions(self) -> str:
         """Send the subscriptions again on every open stream, after a reload.
 
-        ``None`` for a runtime that sends no frame (see
-        :meth:`subscriptions`), otherwise a summary for the reload. When no
-        stream sent them, the summary is a note that says so, not an error:
-        the gateway keeps the subscriptions that it had until a stream sends
-        the current ones, and each stream sends them when it connects,
-        before Nerve reads from it.
+        Returns a summary for the reload. When no stream sent them, the
+        summary is a note that says so, not an error: the gateway keeps the
+        subscriptions that it had until a stream sends the current ones, and
+        each stream sends them when it connects, before Nerve reads from it.
         """
-        if not self._publishes:
-            return None
         ready = sum(1 for stream in self.streams.streams if stream.ready)
         sent = await self.streams.publish_subscriptions()
         if sent:
@@ -293,7 +291,14 @@ class HostedChannelRuntime:
         }
 
     def _subscriptions_result(self, stream: ChannelStream, result: SubscriptionsResult) -> None:
-        """Keep the newest answer whole, and log each provider whose answer changed."""
+        """Keep the newest answer, and log each provider whose answer changed.
+
+        The ``non_member_messages`` entry is no source, so what a gateway
+        that does not know it answers for it is left out.
+        """
+        result = dataclasses.replace(result, sources=tuple(
+            source for source in result.sources if source.provider != NON_MEMBER_MESSAGES_PROVIDER
+        ))
         previous = {
             source.provider: (source.status, source.reason, source.detail)
             for source in (self._result.sources if self._result is not None else ())
@@ -347,7 +352,7 @@ class HostedChannelRuntime:
         no_wake = frozenset(
             source for source in subscribed_sources(self._config())
             if source in self.sources and not waits_for(source)
-        ) if self._publishes and waits_for is not None else frozenset()
+        ) if waits_for is not None else frozenset()
         if no_wake == self._no_wake:
             return
         quiet, woken = sorted(no_wake - self._no_wake), sorted(self._no_wake - no_wake)

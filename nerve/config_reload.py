@@ -408,8 +408,7 @@ async def _republish_hosted_subscriptions(engine) -> str | None:
     do the repository watch (``sync.github_repos``: switched on or off, its
     repositories and settings) and ``email.enabled``; the gateway keeps the
     newest subscription it received. (In poll mode they follow with the
-    rebuilt source runners.) ``None`` for a runtime that sends no
-    subscriptions. When no stream sent them, a "not sent yet" note, not an
+    rebuilt source runners.) ``None`` without a hosted runtime. When no stream sent them, a "not sent yet" note, not an
     error: every stream that connects sends the current subscriptions before
     Nerve reads from it, so the gateway gets them, and an error would make
     workspace sync run the whole reload again on every cycle.

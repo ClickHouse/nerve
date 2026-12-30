@@ -23,8 +23,8 @@ stops when the result arrives first. Nerve starts an upload only while its
 size, together with the uploads already in flight, fits the gateway's
 ``memory_bytes``.
 
-When the runtime publishes subscriptions (for hosted sources, or for a chat
-provider such as email), the stream sends its ``subscriptions`` frame as soon
+The runtime publishes subscriptions: the hosted sources, the chat providers
+such as email, and what the runtime can do. The stream sends its ``subscriptions`` frame as soon
 as negotiation completes, and again whenever the runtime publishes changed
 settings. The first frame waits for the stream for as long
 as it is open; a republish gives up after a short bound, so a stalled stream
@@ -739,7 +739,7 @@ class ChannelStream:
         after it the no-wake entry of each source whose records need not wake
         the agent, while the frame still fits (see :meth:`_with_entries`).
 
-        ``None`` when there is nothing to send: no hosted sources, settings
+        ``None`` when there is nothing to send: no subscriptions, settings
         that cannot be read, or subscriptions that the gateway would refuse
         even so.
         """

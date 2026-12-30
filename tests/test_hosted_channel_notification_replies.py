@@ -10,7 +10,7 @@ Covered here: a reply in the thread under a card that is a message of the
 notification conversation; a reply under a copy of a card in a direct
 conversation, whose event names the card in ``reply_to``; a direct
 conversation without threads, which keeps its own session; replies that
-answer no notification; a session that is archived or deleted, before the
+answer no notification; replies of a person who is not a member of the agent; a session that is archived or deleted, before the
 reply and between the check and the turn; a lookup that fails; and the
 lookups of the database and the notification service on their own.
 """
@@ -31,7 +31,7 @@ from nerve.gateway.auth import AUTH_MODE_ENV, AUTH_MODE_EXTERNAL, pin_auth_mode
 
 from tests.fake_channel_gateway import FROM_MEMBER, NOTIFICATION_CONVERSATION, message_event
 from tests.test_hosted_channel import Hosted, Turns, start_hosted, stop_hosted
-from tests.test_hosted_channel_actor import BOB, invoked_by, person
+from tests.test_hosted_channel_actor import BOB, NIL, invoked_by, person
 from tests.test_hosted_channel_behaviour import LONG_AGO, StreamingTurns, turn_of
 from tests.test_hosted_channel_outbound import (
     FIRST_MESSAGE_ID,
@@ -387,6 +387,64 @@ class TestReplyUnderACopy:
         unnamed = await deliver(hosted, stream, direct_message(thread=COPY_THREAD, message_id="1700000950.000200"))
 
         assert (named["session_id"], unnamed["session_id"]) == (RAISED, "s-other")
+
+
+# ---------------------------------------------------------------------- #
+#  A person who is not a member of the agent                              #
+# ---------------------------------------------------------------------- #
+
+
+class TestReplyOfANonMember:
+    """The message is one of its thread, as if the thread had no notification."""
+
+    async def test_a_reply_under_a_card_goes_to_the_session_of_its_thread(self, hosted):
+        stream = await notify_stream(hosted)
+        conversation, card_id = await card(hosted)
+
+        first = await deliver(hosted, stream, invoked_by(thread_reply(conversation, card_id), NIL))
+        second = await deliver(hosted, stream, invoked_by(
+            thread_reply(conversation, card_id, message_id="1700000910.000200"), NIL,
+        ))
+
+        assert first["session_id"] == second["session_id"] != RAISED
+        assert await session_of(hosted, f"slack:{conversation}:{card_id}") == first["session_id"]
+        # The session does not know the notification, so the turn says what it lacks.
+        assert first["user_message"].startswith(
+            f"{notes.written_by_no_member()}\n{notes.thread('slack', f'{conversation}:{card_id}')}",
+        )
+        session = await hosted.db.get_session(first["session_id"])
+        assert (session["source"], session["caused_by_actor_id"]) == ("slack", None)
+
+    async def test_a_reply_that_names_the_card_goes_to_the_session_of_its_thread(self, hosted):
+        stream = await notify_stream(hosted)
+        _, card_id = await card(hosted, copies=True)
+
+        run = await deliver(hosted, stream, invoked_by(copy_reply(card_id), NIL))
+
+        assert run["session_id"] == await session_of(hosted, f"slack:{MEMBER_DM}:{COPY_THREAD}") != RAISED
+
+    async def test_a_reply_after_the_reply_of_a_member_does_not_follow_it(self, hosted):
+        """The member's reply gave the thread's session key to the session that raised the card."""
+        stream = await notify_stream(hosted)
+        conversation, card_id = await card(hosted)
+
+        member = await deliver(hosted, stream, thread_reply(conversation, card_id))
+        other = await deliver(hosted, stream, invoked_by(
+            thread_reply(conversation, card_id, message_id="1700000910.000200"), NIL,
+        ))
+        again = await deliver(hosted, stream, thread_reply(conversation, card_id, message_id="1700000920.000200"))
+
+        assert (member["session_id"], again["session_id"]) == (RAISED, RAISED)
+        assert other["session_id"] != RAISED
+
+    async def test_a_conversation_that_is_one_target_keeps_its_session(self, one_target, hosted):
+        stream = await notify_stream(hosted)
+        _, card_id = await card(hosted, copies=True)
+        before = await deliver(hosted, stream, direct_message(message_id="1700000700.000100"))
+
+        run = await deliver(hosted, stream, invoked_by(copy_reply(card_id), NIL))
+
+        assert run["session_id"] == before["session_id"] != RAISED
 
 
 # ---------------------------------------------------------------------- #

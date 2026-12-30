@@ -49,6 +49,7 @@ from nerve.cron import gates as cron_gates
 from nerve.cron.gate_plugins import load_gate_plugins
 from nerve.cron.gates import GATE_REGISTRY, CronGate, build_gates, runs_on_delivery, waits_for_source
 from nerve.cron.service import CronService
+from tests.fake_channel_gateway import NO_SOURCES, NON_MEMBER_ENTRY
 from tests.test_hosted_github_thread_items import hosted_config
 from tests.test_hosted_linear_source import doctor_config as linear_doctor_config
 from tests.test_hosted_linear_source import start as start_with_linear
@@ -400,23 +401,23 @@ class TestRuntime:
             await harness.stream()
             # Until the runtime is told about the jobs, the records wake the agent.
             [first] = await harness.subscriptions()
-            assert first["sources"] == [GITHUB, THREAD_ITEMS]
+            assert first["sources"] == [GITHUB, THREAD_ITEMS, NON_MEMBER_ENTRY]
 
             await follow(harness, cron)
-            assert (await harness.subscriptions(2))[-1]["sources"] == [GITHUB, THREAD_ITEMS, NO_WAKE]
+            assert (await harness.subscriptions(2))[-1]["sources"] == [GITHUB, THREAD_ITEMS, NON_MEMBER_ENTRY, NO_WAKE]
 
             # A job that a github record starts comes with a reload.
             write_jobs(harness.config.cron.jobs_file, [BRIEFING, MONITOR])
             await cron.reload()
-            assert (await harness.subscriptions(3))[-1]["sources"] == [GITHUB, THREAD_ITEMS]
+            assert (await harness.subscriptions(3))[-1]["sources"] == [GITHUB, THREAD_ITEMS, NON_MEMBER_ENTRY]
 
             # It is switched off.
             await cron.set_job_enabled("pr-monitor", False)
-            assert (await harness.subscriptions(4))[-1]["sources"] == [GITHUB, THREAD_ITEMS, NO_WAKE]
+            assert (await harness.subscriptions(4))[-1]["sources"] == [GITHUB, THREAD_ITEMS, NON_MEMBER_ENTRY, NO_WAKE]
 
             # A stream that connects now says the same.
             await harness.stream()
-            assert (await harness.subscriptions(5))[-1]["sources"] == [GITHUB, THREAD_ITEMS, NO_WAKE]
+            assert (await harness.subscriptions(5))[-1]["sources"] == [GITHUB, THREAD_ITEMS, NON_MEMBER_ENTRY, NO_WAKE]
 
             # A change of the jobs that changes nothing for a hosted source sends no frame.
             write_jobs(harness.config.cron.jobs_file, [BRIEFING, MAIL])
@@ -434,7 +435,7 @@ class TestRuntime:
         try:
             await harness.stream()
             [first] = await harness.subscriptions()
-            assert first["sources"] == [GITHUB, THREAD_ITEMS]
+            assert first["sources"] == [GITHUB, THREAD_ITEMS, NON_MEMBER_ENTRY]
 
             # The plugin may read the records of github: there is nothing to say.
             await follow(harness, cron)
@@ -444,7 +445,7 @@ class TestRuntime:
             # It says that it reads another source, and github's records need not wake.
             gate_plugin(tmp_path, NAMING_PLUGIN)
             await cron.reload()
-            assert (await harness.subscriptions(2))[-1]["sources"] == [GITHUB, THREAD_ITEMS, NO_WAKE]
+            assert (await harness.subscriptions(2))[-1]["sources"] == [GITHUB, THREAD_ITEMS, NON_MEMBER_ENTRY, NO_WAKE]
         finally:
             await cron.stop()
             await stop(harness)
@@ -452,7 +453,7 @@ class TestRuntime:
     async def test_each_source_has_its_own_entry(self, tmp_path, db, monkeypatch):
         harness = await start_with_linear(tmp_path, db, monkeypatch, github=True)
         cron = await scheduler(harness, tmp_path, db, [BRIEFING])
-        subscribed = ["github", "github_thread_items", "linear", "subscriptions_result"]
+        subscribed = ["github", "github_thread_items", "linear", "non_member_messages", "subscriptions_result"]
         try:
             await harness.stream()
             assert providers((await harness.subscriptions())[-1]) == subscribed
@@ -483,7 +484,7 @@ class TestRuntime:
             await harness.runtime.republish_subscriptions()
 
             frames = await harness.subscriptions(2)
-            assert [frame["sources"] for frame in frames] == [[GITHUB, THREAD_ITEMS]] * 2
+            assert [frame["sources"] for frame in frames] == [[GITHUB, THREAD_ITEMS, NON_MEMBER_ENTRY]] * 2
         finally:
             await stop(harness)
 
@@ -495,7 +496,7 @@ class TestRuntime:
             await harness.stream()
 
             [frame] = await harness.subscriptions()
-            assert frame == {"version": "1"}
+            assert frame == NO_SOURCES
         finally:
             await stop(harness)
 
@@ -536,14 +537,14 @@ class TestFrameLimit:
         try:
             nerve_side = await self.nerve_side(harness)
             patterns = deny_repos_of_frame(
-                harness.config, FRAME_LIMIT - room, lambda config: subscriptions_for(config, ["github"]),
+                harness.config, FRAME_LIMIT - room, lambda config: published_subscriptions(config, ["github"], ()),
             )
 
             text = nerve_side._subscriptions_frame("o-9")
 
             sources = json.loads(text)["payload"]["subscriptions"]["sources"]
             assert sources[0] == {**GITHUB, "filters": {"deny_repos": patterns}}
-            assert sources[1:] == ([THREAD_ITEMS, NO_WAKE] if quiet else [THREAD_ITEMS])
+            assert sources[1:] == ([THREAD_ITEMS, NON_MEMBER_ENTRY, NO_WAKE] if quiet else [THREAD_ITEMS, NON_MEMBER_ENTRY])
             assert len(text.encode("utf-8")) == (FRAME_LIMIT if quiet else FRAME_LIMIT - room)
         finally:
             await stop(harness)
@@ -566,7 +567,8 @@ class TestFrameLimit:
             frame = json.loads(text)["payload"]["subscriptions"]
             assert frame["sources"][0]["filters"] == {"deny_repos": patterns}
             assert providers(frame) == [
-                "github", "github_thread_items", "linear", "subscriptions_result", "github_no_wake",
+                "github", "github_thread_items", "linear", "non_member_messages", "subscriptions_result",
+                "github_no_wake",
             ]
             assert len(text.encode("utf-8")) == FRAME_LIMIT
         finally:

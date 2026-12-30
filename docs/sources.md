@@ -259,7 +259,9 @@ running. Nerve reads them over the hosted channel streams.
   nothing.
 - **The gateway must know the subscriptions.** A gateway that predates hosted
   sources closes a stream that publishes them, hosted Slack traffic included,
-  so update the gateway before an agent switches to `mode: hosted`.
+  so update the gateway before an agent switches to `mode: hosted`. Hosted
+  Slack without a hosted source publishes them too, with the entry
+  [`non_member_messages`](#the-entry-for-messages-of-people-who-are-not-members).
 - **`inbox: all` needs a gateway that supports it.** The gateway lists the
   threads that `inbox` names, as the polling source does. Nerve leaves the
   `inbox` member out of the subscription unless it is `all`, and the gateway
@@ -321,10 +323,11 @@ running. Nerve reads them over the hosted channel streams.
   back from `hosted` to `poll`, switch the source off first: set
   `enabled: false` (and `sync.github_repos.enabled: false`, if the repository
   watch is on) and reload while the mode is still `hosted`. Nerve then
-  tells the gateway that it subscribes to nothing (a subscriptions frame of
-  `{"version":"1"}`), and the gateway stops polling GitHub for the agent at
+  tells the gateway that it subscribes to nothing (a subscriptions frame that
+  names no source), and the gateway stops polling GitHub for the agent at
   once. Then set `mode: poll`, switch them back on, and restart. In poll
-  mode Nerve publishes no subscriptions at all. The gateway also counts an agent
+  mode Nerve names no GitHub source in its subscriptions, and without another
+  hosted provider it publishes none at all. The gateway also counts an agent
   as subscribed to nothing when a stream opens and publishes no subscriptions
   within a short grace period, or when Nerve no longer serves the stream
   endpoint. Until it notices, though, it keeps polling and delivering records
@@ -884,7 +887,8 @@ sync:
   sources, its `schedule` included.
 - **The order of the frame:** the GitHub subscriptions, then Linear, then the
   entries by name, then the hosted chat providers, then the
-  `subscriptions_result` entry (see below), then the no-wake entry of each
+  `non_member_messages` and `subscriptions_result` entries (see below), then
+  the no-wake entry of each
   source that no job waits for, in the order of the sources. Without an entry
   that is on, and without Linear, the frame is the same as without the block
   but for those.
@@ -895,7 +899,7 @@ off, or missing hosted settings.
 #### What the gateway decided
 
 A frame with a generic subscription (Linear or an entry of
-`sync.hosted_sources`) ends with the entry `subscriptions_result`, while the
+`sync.hosted_sources`) has the entry `subscriptions_result`, while the
 frame has room for it: Nerve adds the entry to the frame that goes out
 anyway, and only when the frame still fits with it, so the entry never takes
 the place of a subscription or of a filter pattern. The gateway then answers
@@ -921,6 +925,23 @@ source, with `status`, `reason`, `detail` and `reported_at`; and the
 gateway did not take. A gateway that does not send the answer ignores the
 entry, and these places show the source as before; `nerve doctor` only adds
 to its line that the gateway has not reported on the subscription.
+
+#### The entry for messages of people who are not members
+
+Every subscriptions frame of hosted mode has the entry
+`{"provider": "non_member_messages", "filters": {}}`, also when no hosted
+source is on. It names no source and has no records. It says that this Nerve
+tells a message of a person who is not a member of the agent from a member's
+message (see [Hosted mode](config.md#hosted-mode)). A gateway that admits such
+messages gives them only to an agent whose subscriptions have the entry, so an
+older Nerve, which would treat the person like a member, gets none. A gateway
+that knows the subscriptions but not this entry ignores it. Nerve ignores what
+a gateway answers for the entry. The entry counts toward the size of the
+frame: when the frame does not fit with it, the filter patterns are left out
+first, as above. When Nerve sends no frame on a stream, because the settings
+cannot be read or the gateway would refuse the subscriptions even without
+patterns, it sends no entry either, and a gateway that admits such messages
+then gives it none on that stream.
 
 ### Telegram account sync
 - **Adapter:** `nerve/sources/telegram.py` — uses Telethon (user account API).

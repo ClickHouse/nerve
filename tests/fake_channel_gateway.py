@@ -104,6 +104,12 @@ MESSAGE_EVENT: dict[str, Any] = {
 # the sample event, while Nerve has no other name for that author.
 FROM_MEMBER = "From <@U_FIXTURE_MEMBER|Example Member>:"
 
+# The entry of every subscriptions frame that says that Nerve tells a message
+# of a person who is not a member of the agent from a member's message, and
+# the subscriptions of a runtime that subscribes to no source.
+NON_MEMBER_ENTRY = {"provider": "non_member_messages", "filters": {}}
+NO_SOURCES = {"version": "1", "sources": [NON_MEMBER_ENTRY]}
+
 
 def from_member_in(target: str) -> str:
     """The line of that author that also names *target*, the target of the message's thread: the

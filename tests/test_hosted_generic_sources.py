@@ -54,7 +54,7 @@ from nerve.cron.service import CronService
 from nerve.gateway import server as gateway_server
 from nerve.sources.filters import DataRule
 from nerve.sources.registry import build_source_runners
-from tests.fake_channel_gateway import FakeChannelGateway, NerveServer
+from tests.fake_channel_gateway import NO_SOURCES, FakeChannelGateway, NerveServer
 from tests.test_hosted_channel import FAST_READER, FAST_STREAM
 from tests.test_hosted_channel import hosted_config as slack_hosted_config
 from tests.test_hosted_channel_config import HOSTED
@@ -458,7 +458,7 @@ class TestStreams:
             }
             await harness.runtime.republish_subscriptions()
 
-            assert (await harness.subscriptions(2))[-1] == {"version": "1"}
+            assert (await harness.subscriptions(2))[-1] == NO_SOURCES
         finally:
             await stop(harness)
 
@@ -526,7 +526,7 @@ class TestStreams:
                 await stream.negotiate(frame_bytes=FRAME_LIMIT)
                 await harness.subscriptions()
 
-            assert harness.gateway.subscriptions == [{"version": "1"}]
+            assert harness.gateway.subscriptions == [NO_SOURCES]
             assert any(
                 "sync.hosted_sources.example.rules are shorter" in record.getMessage() for record in caplog.records
             )

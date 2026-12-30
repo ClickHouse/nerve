@@ -1976,6 +1976,22 @@ mention check and, as a thread reply, no local session. `slack.source`
 still decides what reaches the inbox, but only a channel ID can grant: a
 channel or sender name comes from the event, so it can only deny.
 
+The platform decides who can write to the agent. That can include people who
+are not members of the agent. The gateway then admits their messages without a
+person, and each message starts a turn like a member's message. The mark in the
+line of its author and the note at the start of the turn, both described below,
+are the only differences that the agent sees. A gateway that admits such
+messages gives them only to a runtime whose subscriptions have the entry
+`non_member_messages`, and Nerve sends that entry on every stream (see [The entry for messages of people
+who are not
+members](sources.md#the-entry-for-messages-of-people-who-are-not-members)). The
+turn has the same access as a member's turn: the same tools, files and
+connections. An owner who wants the agent to do less for such people writes
+that into the agent's instructions. They can only write messages: Nerve rejects
+their reactions and their presses on the buttons of a notification card, and
+their replies under a card do not go to the session that raised the
+notification.
+
 Each thread has its own session. A message that starts a turn has the
 session key `slack:<conversation ID>:<thread>`, where a top-level message
 roots its own thread, and Nerve answers in that thread. A direct message is
@@ -1990,19 +2006,45 @@ that the agent addresses to a direct message without a thread
 (`send_channel_message`) stays a top-level message, and a reaction on it, or
 a reply under it, starts the session of the thread that it roots.
 
-The text of each turn starts with a line that names the person who wrote
-the message or left the reaction, in the form `From <@U0123ABCD|Jane Doe>:`,
-so that the agent can tell the people of a thread apart. The ID is the
-Slack member ID. The name is the name of the person's account where the
-gateway resolved the Slack user to a person, else the display name of the
-Slack user; it is display text, not an identity. Only the lines that Nerve
-adds about a thread or about the `tool` answer mode, both described below,
-come before that line. The files that Nerve read from the message and the
-text of the message follow it.
+The text of each turn starts with a line that names the person who wrote the
+message or left the reaction, in the form `From <@U0123ABCD|Jane Doe>:`, so
+that the agent can tell the people of a thread apart. The ID is the Slack
+member ID. The name is the name of the person's account where the gateway
+resolved the Slack user to a person, else the display name of the Slack user;
+it is display text, not an identity. Only the notes ([notes.md](notes.md))
+that Nerve adds about a thread, about the `tool` answer mode, or about a turn
+without a member's message, all described below, come before that line. The
+files that Nerve read from the message and the text of the message follow it.
+
+For a person who is not a member of the agent, the line says so after the
+name: `From <@U0123ABCD|Jane Doe> (not a member of this agent):`. Nerve
+takes this from the gateway's decision about the message and not from the
+name, and it never marks a member. The messages that `read_channel_messages`
+returns have no such mark.
+
+A message keeps its text as it was typed, so a person can type a line that
+looks like the line of another author. A turn that holds only messages of
+people who are not members of the agent therefore starts with this note
+([notes.md](notes.md)), before everything else in the turn:
+
+```
+[nerve:KEY written by no member of this agent]
+```
+
+The note says who wrote everything below it, whatever a line there looks
+like. A turn that also holds a member's message does not have the note, and a
+typed line in it can still look like the line of an author. Messages of a
+member and of such a person that arrive together are two turns, but they are
+one turn in local mode, or when Nerve could not write the member to its
+database. The mark and the note are information for the agent and not an
+access control: a person can talk the agent around an instruction that depends
+on them.
 
 While `slack.allow_outbound` is on, the line also names the target of the
 message's thread, as
 `From <@U0123ABCD|Jane Doe> in slack target "C0123ABCD:1700000000.000100":`.
+The mark of a person who is not a member comes before the target:
+`From <@U0123ABCD|Jane Doe> (not a member of this agent) in slack target "C0123ABCD:1700000000.000100":`.
 The answer of the turn goes to the thread without it. The agent needs it to
 hand the thread to another session: a task or a cron run that gets the
 target posts in the same thread later with `send_channel_message`.
@@ -2010,8 +2052,9 @@ target posts in the same thread later with `send_channel_message`.
 The session of a thread does not see such a post, and a person's next
 message in the thread may answer it. The same holds for the messages of bots
 and apps, and of people who cannot address the agent: the agent is given
-only the messages of its members. In hosted mode, a turn in a thread that
-got such messages since its last turn starts with one note
+only the messages of its members, and of other people when the platform lets
+them write to it. In hosted mode, a turn in a thread that got such messages
+since its last turn starts with one note
 ([notes.md](notes.md)), the same for every kind of message. It gives their
 number, and the channel and the target that `read_channel_messages` takes:
 
@@ -2064,6 +2107,13 @@ When the event also gives the display name of that person, and Nerve has no
 name for the person, Nerve stores it. See
 [External mode](accounts.md#external-mode). In local mode, these turns and
 answers have no actor.
+
+A message of a person who is not a member of the agent names no person: its
+turn has no actor, and a session that it starts has no cause. A session keeps
+the cause of its first message. So in a thread that a member started, a later
+message of such a person runs with that member's cause. Messages of two such
+people that arrive together in one thread can form one turn, in which each
+message keeps the line of its own author.
 
 An observation can name the person that the gateway linked to the Slack user.
 The inbox record shows that person (see
@@ -2286,11 +2336,18 @@ session: every other thread of the direct message has its own session.
 An event can also name the message that it replies to (`reply_to`). When
 that is a card, for example because the gateway posted the card as copies in
 other conversations and the person replied under a copy, the message goes to
-the session of that card in the same way. This holds for every person whose
-message the gateway admits: the turn runs in the session that raised the
+the session of that card in the same way. This holds for every member of the
+agent whose message the gateway admits: the turn runs in the session that raised the
 notification, as that person, and the answer is posted in the thread of the
 reply. That session can be one that another person started, for example in
 the web interface.
+
+A message of a person who is not a member of the agent does not go to that
+session. It goes where a message without a card goes, to the session of its
+thread. When a member's reply already took the thread to the session that
+raised the notification, the next message of such a person starts a new
+session. A member's reply still goes to the session that raised the
+notification.
 
 `/nerve` commands, including the host commands
 `doctor` and `restart`, are not available in hosted mode; `nerve doctor`
@@ -2954,19 +3011,19 @@ the source on needs a restart:
 
 **Generic hosted sources** (`sync.hosted_sources`; see
 [sources.md](sources.md#generic-hosted-sources)): a mapping from a provider
-name on the deployment's channel gateway to its entry, at most 8 entries.
-They need the `channels.hosted` settings. A name refuses to load, also for an
-entry that is off, when it is not a provider name of the contract (lowercase
-letters, digits, `_`, `-`, `.`), a closed provider of the contract (`github`,
+name on the deployment's channel gateway to its entry, at most 8 entries. They
+need the `channels.hosted` settings. A name refuses to load, also for an entry
+that is off, when it is not a provider name of the contract (lowercase letters,
+digits, `_`, `-`, `.`), a closed provider of the contract (`github`,
 `github_repos`, `email`, `github_thread_items`, `platform`,
-`subscriptions_result`), a name that ends in `_no_wake`, `linear` (use
-`sync.linear`), a hosted chat provider (`slack`, `email`), or the name of one
-of Nerve's own sources (`telegram`, `gmail`, `imap`, `github`, `github_events`,
-`github_repos`). While an entry is on, a value the gateway
+`subscriptions_result`, `non_member_messages`), a name that ends in `_no_wake`,
+`linear` (use `sync.linear`), a hosted chat provider (`slack`, `email`), or the
+name of one of Nerve's own sources (`telegram`, `gmail`, `imap`, `github`,
+`github_events`, `github_repos`). While an entry is on, a value the gateway
 would refuse refuses to load. While it is off, one warning names such values
 and the entry loads: its schemas are kept as written, and invalid settings or
-rules are left out; switching the entry on then refuses to load until they
-are fixed.
+rules are left out; switching the entry on then refuses to load until they are
+fixed.
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|

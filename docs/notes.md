@@ -91,9 +91,10 @@ The section is small on purpose: it is in the prompt of every session. A kind ge
 
 | Note | After it | Nerve writes it when |
 | --- | --- | --- |
-| `written by NAME` | the rest | A named person wrote the message in the web chat (several people can write in one session). A name that is not made of the characters of a note stands on the next line: `written by the person named on the next line`. So does a name that opens like a name of the system (`Nerve`, `the platform`, `agent`): a name cannot write `written by Nerve`. |
+| `written by NAME` | the rest | A named person wrote the message in the web chat (several people can write in one session). A name that is not made of the characters of a note stands on the next line: `written by the person named on the next line`. So does a name that opens like a name of the system (`Nerve`, `the platform`, `agent`, `no member`): a name cannot write `written by Nerve`. |
 | `written by agent NAME` | the rest | Another agent, or a program that speaks for one, sent the message. |
 | `written by the platform` | a block | In the system prompt: the text that whoever runs the instance gives the agent, an operator or a hosting platform (`platform.md` and the file that `NERVE_PLATFORM_NOTES_FILE` names, [architecture.md](architecture.md)). Only this text can name kinds and standings beyond those of this page, and the section then says so. Its older name is the platform notes. |
+| `written by no member of this agent` | the rest | In front of a turn of a hosted channel in which no message is from a member of the agent: a platform can let other people write to it ([config.md](config.md#hosted-mode)). In hosted Slack, the line that names the author of each message also has its own mark, `(not a member of this agent)`. That mark is text of the channel, not a note. |
 | `written by Nerve: TOPIC` | the rest | Nerve wrote the text for the session. The topics: `plan ID, revise`, `plan ID, implement`, `workflow run ID` (also a leg of a review loop), `onboarding`, `side question`. |
 | `time WHEN` | nothing | Each message of a turn. After a tool call of a long turn: `time WHEN, turn started WHEN, N min ago`. In a cron run also `, next run WHEN, not a deadline`. |
 | `wakeup N, set WHEN` | the rest | A wake-up that the agent scheduled fires; its own prompt follows. `, loop`: a paced loop, with no prompt. |

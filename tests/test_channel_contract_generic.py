@@ -241,7 +241,7 @@ class TestGenericRecords:
             event = record_event(provider, {**record, **member})
             assert reason(lambda: decode_envelope(page_text(json.dumps(event)))) == "malformed_frame"
 
-    @pytest.mark.parametrize("provider", ["github_thread_items", "platform"])
+    @pytest.mark.parametrize("provider", ["github_thread_items", "platform", "non_member_messages"])
     def test_a_closed_provider_without_record_types_has_no_record(self, provider):
         record = {"id": "1", "record_type": f"{provider}_note", "summary": "s",
                   "timestamp": "2026-11-10T08:00:00Z"}
@@ -253,6 +253,7 @@ class TestGenericRecords:
     def test_the_closed_providers_are_the_contracts(self):
         assert CLOSED_PROVIDERS == {
             "github", "github_repos", "email", "github_thread_items", "platform", "subscriptions_result",
+            "non_member_messages",
         }
         assert not any(generic_provider(provider) for provider in CLOSED_PROVIDERS)
         assert all(generic_provider(provider) for provider in ("linear", "example", "slack", "gitlab"))

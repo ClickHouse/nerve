@@ -33,9 +33,10 @@ from nerve.channels.hosted.contract import (
     SourceFilters,
     SourceSubscription,
     Subscriptions,
+    SubscriptionsResult,
 )
 from nerve.channels.hosted import providers as providers_module
-from nerve.channels.hosted.contract.model import MAX_SUBSCRIPTION_PATTERNS
+from nerve.channels.hosted.contract.model import MAX_SUBSCRIPTION_PATTERNS, SubscriptionStatus
 from nerve.channels.hosted.contract.wire import dumps
 from nerve.channels.hosted.providers import SLACK
 from nerve.channels.hosted.runtime import (
@@ -70,6 +71,8 @@ from nerve.sources.github_hosted import HostedGitHubSource, record_from_buffer
 from nerve.sources.registry import build_source_runners
 from nerve.sources.runner import SourceRunner
 from tests.fake_channel_gateway import (
+    NO_SOURCES,
+    NON_MEMBER_ENTRY,
     EVENT_TIMEOUT,
     FakeChannelGateway,
     FakeStream,
@@ -1216,7 +1219,7 @@ class TestStreams:
             "provider": "github",
             "filters": {"deny_repos": ["owner/noisy"], "deny_reasons": ["subscribed"]},
             "pr_watch": True,
-        }, THREAD_ITEMS]}
+        }, THREAD_ITEMS, NON_MEMBER_ENTRY]}
         await hosted.gateway.wait_for(lambda: bool(stream.sent("inbox_read")))
         kinds = [frame["kind"] for frame in stream.frames if frame["kind"] != "heartbeat"]
         assert kinds[:3] == ["negotiation", "subscriptions", "inbox_read"]
@@ -1457,7 +1460,7 @@ class TestStreams:
                 raise RuntimeError("cannot check")
 
         monkeypatch.setattr(
-            "nerve.channels.hosted.runtime.subscriptions_for", lambda config, providers: Unchecked(),
+            "nerve.channels.hosted.runtime.published_subscriptions", lambda *args: Unchecked(),
         )
         caplog.set_level(logging.ERROR, logger="nerve.channels.hosted.stream")
 
@@ -1474,7 +1477,9 @@ class TestStreams:
 
         [subscriptions] = await hosted.subscriptions()
 
-        assert subscriptions["sources"] == [{"provider": "github", "filters": {}, "pr_watch": True}, THREAD_ITEMS]
+        assert subscriptions["sources"] == [
+            {"provider": "github", "filters": {}, "pr_watch": True}, THREAD_ITEMS, NON_MEMBER_ENTRY,
+        ]
         assert stream.close_code is None
 
     async def test_subscriptions_refused_even_without_patterns_are_not_sent(self, hosted, monkeypatch, caplog):
@@ -1538,7 +1543,7 @@ class TestStreams:
         # The entry for thread items goes with the notifications, and stays as
         # it is next to a watch that asks for commits.
         assert [source["provider"] for source in subscriptions["sources"]] == [
-            "github", "github_thread_items", "github_repos",
+            "github", "github_thread_items", "github_repos", "non_member_messages",
         ]
         assert subscriptions["sources"][1] == THREAD_ITEMS
         assert subscriptions["sources"][2] == {"provider": "github_repos", "filters": {}, "repos": [{
@@ -1610,14 +1615,14 @@ class TestStreams:
             sources, providers = await reload(enabled=True, repos=["acme/widgets"])
             await hosted.subscriptions(2)
             assert "source:github_repos" in sources["sources"]
-            assert providers == ["github", "github_thread_items", "github_repos"]
+            assert providers == ["github", "github_thread_items", "github_repos", "non_member_messages"]
             (runner,) = [r for r in cron._source_runners if r.job_id == "source:github_repos"]
             assert isinstance(runner.source, HostedGitHubSource) and runner.source.push_fed is True
 
             sources, providers = await reload(enabled=False, repos=["acme/widgets"])
             await hosted.subscriptions(3)
             assert sources["removed"] == ["source:github_repos"]
-            assert providers == ["github", "github_thread_items"]
+            assert providers == ["github", "github_thread_items", "non_member_messages"]
         finally:
             cron.scheduler.shutdown(wait=False)
 
@@ -1644,7 +1649,7 @@ class TestStreams:
         [subscriptions] = await hosted.subscriptions()
         await stream.nudge("observe")
 
-        assert subscriptions == {"version": "1"}
+        assert subscriptions == NO_SOURCES
         assert (await hosted.acknowledged(inbox_id))[inbox_id] == "accepted"
         assert len(await hosted.db.read_channel_observations("github")) == 1
 
@@ -1694,18 +1699,33 @@ class TestSharedStreams:
         finally:
             await stop(harness)
 
-    async def test_without_hosted_sources_no_subscriptions_are_sent(self, tmp_path, db, monkeypatch):
+    async def test_without_a_source_every_stream_and_republication_sends_the_entry(
+        self, tmp_path, db, monkeypatch, caplog,
+    ):
         """A runtime without an email channel, which the frame would name
-        (see test_hosted_email_channel)."""
+        (see test_hosted_email_channel), tells the gateway that it knows the
+        messages of people who are not members of the agent. What a gateway
+        that does not know the entry answers for it changes nothing."""
         monkeypatch.setattr(providers_module, "HOSTED_CHAT_PROVIDERS", (SLACK,))
         harness = await start(tmp_path, db, monkeypatch, slack=True, github=False)
         try:
             stream = await harness.stream()
             await harness.gateway.wait_for(lambda: bool(stream.sent("inbox_read")))
 
-            assert harness.runtime.subscriptions() is None
-            assert stream.sent("subscriptions") == []
-            assert await harness.runtime.republish_subscriptions() is None
+            assert [frame["payload"]["subscriptions"] for frame in stream.sent("subscriptions")] == [NO_SOURCES]
+            assert await harness.runtime.republish_subscriptions() == "published on 1 stream(s)"
+            assert (await harness.subscriptions(2))[-1] == NO_SOURCES
+            await stream.close()
+            again = await harness.stream()
+            assert (await harness.subscriptions(3))[-1] == NO_SOURCES
+
+            caplog.set_level(logging.INFO, logger="nerve.channels.hosted.runtime")
+            harness.runtime._subscriptions_result(None, SubscriptionsResult(version="1", sources=(
+                SubscriptionStatus(provider="non_member_messages", status="refused"),
+            )))
+            assert harness.runtime._result.sources == () and harness.runtime.subscription_report() == {}
+            assert "non_member_messages" not in caplog.text
+            assert again.close_code is None
         finally:
             await stop(harness)
 
