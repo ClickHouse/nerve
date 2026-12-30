@@ -1240,6 +1240,12 @@ SLACK_MENTION_NOTE = (
     "`@name` is only text and notifies nobody, and so are `@here`, "
     "`@channel` and `@everyone`."
 )
+# The Session Context's "Links" line for a session read on Slack. Hosted and
+# self-hosted Slack both convert Markdown links and escape `<url|label>`.
+SLACK_LINK_NOTE = (
+    "- **Links:** write a link as `[label](https://…)` or as a bare "
+    "`https://…` address. Slack's own form `<https://…|label>` shows as raw text."
+)
 # The widget sentences of the "Rendering" line: the web chat also draws a
 # fenced ```widget block, a small piece of HTML, live inside the message
 # (web/src/components/Chat/widgets). It draws it in the sandbox frame of MCP
@@ -1418,7 +1424,8 @@ def build_system_prompt(
     and on Codex the MCP endpoint.
 
     ``rendering_source`` is the source the session is *read* on, for the
-    context block's "Rendering" line (:func:`rendering_note`) and for the
+    context block's "Rendering" line (:func:`rendering_note`), for its
+    "Links" line (:data:`SLACK_LINK_NOTE`, only on Slack) and for the
     automation offer (:data:`AUTOMATION_OFFER_SECTION`, only where a person
     chats); it defaults to ``source``. The two differ when a turn's origin
     is not the session's surface: a scheduled wakeup (``source="wakeup"``)
@@ -1501,6 +1508,7 @@ def build_system_prompt(
         today = datetime.now().strftime("%Y-%m-%d")
 
     mentions = mention_note(rendering_source or source, slack_mentions)
+    links = f"\n{SLACK_LINK_NOTE}" if (rendering_source or source) == SLACK_MENTION_SOURCE else ""
     if static:
         # No per-session bytes here (see the docstring): the id and the
         # recall land in the first user message. The pointer below is
@@ -1512,7 +1520,7 @@ def build_system_prompt(
         )
         context = f"""# Session Context
 - **Source:** {source}
-{rendering_note(rendering_source or source, widgets, previews)}{mentions}
+{rendering_note(rendering_source or source, widgets, previews)}{mentions}{links}
 - **Current date:** {today}
 - **Workspace:** {workspace}
 
@@ -1523,7 +1531,7 @@ this conversation's first user message.{live}"""
         context = f"""# Session Context
 - **Session ID:** {session_id}
 - **Source:** {source}
-{rendering_note(rendering_source or source, widgets, previews)}{mentions}
+{rendering_note(rendering_source or source, widgets, previews)}{mentions}{links}
 - **Current date:** {today}
 - **Workspace:** {workspace}"""
     parts.append(context)

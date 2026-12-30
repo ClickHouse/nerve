@@ -1,4 +1,4 @@
-"""How the agent mentions a person in Slack.
+"""How the agent mentions a person and writes a link in Slack.
 
 The prompt names each person of a hosted Slack message as ``<@ID|name>``,
 and the channel gateway posts ``<@ID>`` as a mention. A plain ``@name`` is
@@ -8,6 +8,9 @@ text that notifies nobody. A Slack session on hosted Slack gets a
 Self-hosted Slack shows ``@name`` without the ID and escapes the form, so
 its sessions get no line. The line depends on the source and the
 configuration only, so the prompt stays static.
+
+Every Slack session, hosted or self-hosted, gets a "Links" line: Markdown
+links work in both, and Slack's own ``<url|label>`` form in neither.
 """
 
 from __future__ import annotations
@@ -16,8 +19,14 @@ from pathlib import Path
 
 import pytest
 
-from nerve.agent.prompts import SLACK_MENTION_NOTE, build_system_prompt, mention_note
+from nerve.agent.prompts import (
+    SLACK_LINK_NOTE,
+    SLACK_MENTION_NOTE,
+    build_system_prompt,
+    mention_note,
+)
 from nerve.agent.tools.handlers.notifications import SEND_CHANNEL_MESSAGE_SPEC
+from nerve.channels.slack_presentation import _md_to_slack
 from nerve.config import NerveConfig, SlackConfig
 from tests.test_channel_outbound import _listing_config
 from tests.test_preview_prompt import _engine
@@ -54,7 +63,8 @@ def test_the_line_follows_the_rendering_line(tmp_path: Path, static: bool):
     ))
     at = lines.index(SLACK_MENTION_NOTE)
     assert lines[at - 1].startswith("- **Rendering:**")
-    assert lines[at + 1].startswith("- **Current date:**")
+    assert lines[at + 1] == SLACK_LINK_NOTE
+    assert lines[at + 2].startswith("- **Current date:**")
 
 
 def test_without_the_line_the_prompt_is_byte_identical(tmp_path: Path):
@@ -72,6 +82,27 @@ def test_the_line_follows_the_session_surface_not_the_turn(tmp_path: Path):
         workspace=tmp_path, source="wakeup", rendering_source="slack", slack_mentions=True,
     )
     assert SLACK_MENTION_NOTE in _lines(prompt)
+
+
+@pytest.mark.parametrize("static", [True, False])
+def test_only_a_slack_session_gets_the_links_line(tmp_path: Path, static: bool):
+    """On hosted and on self-hosted Slack, by the surface of the session."""
+    def prompt(source: str, **kwargs) -> str:
+        return build_system_prompt(workspace=tmp_path, source=source, static=static, **kwargs)
+
+    for hosted in (True, False):
+        assert _lines(prompt("slack", slack_mentions=hosted)).count(SLACK_LINK_NOTE) == 1
+        assert SLACK_LINK_NOTE in _lines(prompt("wakeup", rendering_source="slack", slack_mentions=hosted))
+        for source in ("web", "api", "telegram", "cron", "wakeup"):
+            assert "- **Links:**" not in prompt(source, slack_mentions=hosted), source
+
+
+def test_the_links_line_is_true_for_self_hosted_slack():
+    assert "`[label](https://…)`" in SLACK_LINK_NOTE
+    assert "`<https://…|label>` shows as raw text" in SLACK_LINK_NOTE
+    assert _md_to_slack("[label](https://example.com)") == "<https://example.com|label>"
+    assert _md_to_slack("https://example.com") == "https://example.com"
+    assert _md_to_slack("<https://example.com|label>") == "&lt;https://example.com|label&gt;"
 
 
 @pytest.mark.parametrize(
