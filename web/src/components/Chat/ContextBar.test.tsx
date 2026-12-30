@@ -315,6 +315,14 @@ describe('ContextBar live cost', () => {
     const { container } = render(<ContextBar usage={null} sessionId="s-1" backend="claude" busy={false} />);
     expect(container).toBeEmptyDOMElement();
   });
+
+  it('shows nothing once the estimate goes and no usage came', () => {
+    const { container, rerender } = render(
+      <ContextBar usage={null} live={live} sessionId="s-1" backend="claude" busy />,
+    );
+    rerender(<ContextBar usage={null} live={null} sessionId="s-1" backend="claude" busy={false} />);
+    expect(container).toBeEmptyDOMElement();
+  });
 });
 
 describe('a request of the composer', () => {

@@ -88,12 +88,11 @@ export function ContextBar({
   // no turn ended after it.
   const shown = live ? liveContextUsage(live) : usage;
   const cost = sessionCost({ live, sessionCostUsd, agentsCostUsd, agentsCostBase });
-  if (!shown) return null;
-  const measured = !live && loaded?.usage === usage && loaded.context.live ? loaded.context : null;
-  const estimate = contextTokens(shown);
+  const measured = shown && !live && loaded?.usage === usage && loaded.context.live ? loaded.context : null;
+  const estimate = shown ? contextTokens(shown) : { tokens: 0, exact: false };
   const used = measured?.total_tokens ?? estimate.tokens;
   const exact = measured != null || estimate.exact;
-  const max = measured?.max_tokens || shown.max_context_tokens;
+  const max = measured?.max_tokens || (shown?.max_context_tokens ?? 0);
   const pct = max > 0 ? Math.min((used / max) * 100, 100) : 0;
 
   const show = () => {
@@ -146,6 +145,8 @@ export function ContextBar({
     }
   }), [sessionId]);
 
+  // After every hook: React needs the same hooks in each render.
+  if (!shown) return null;
   return (
     <div ref={wrapRef} className="relative flex items-center gap-2">
       <button
