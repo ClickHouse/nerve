@@ -118,8 +118,8 @@ SEARCH_TOOL = "library_search"
 PROPOSE_TOOL = "library_propose_change"
 #: Nerve's tool that lists the proposals that it keeps.
 LIST_TOOL = "library_proposals"
-#: Nerve's tool that offers items to a person on a card in the web chat. The
-#: person installs them there; the agent does not.
+#: Nerve's tool that offers items to a person, on a card in the web chat or as
+#: notifications. The person installs them there; the agent does not.
 OFFER_INSTALL_TOOL = "library_offer_install"
 #: Nerve's tools of the library. They exist only while Nerve has a library
 #: document (:func:`library_tools_offered`).
@@ -139,11 +139,9 @@ Your organization shares skills in a library. Obey these rules:
 has one, do not make a copy.
 - To get a skill of the library onto this agent, offer it with \
 `{OFFER_INSTALL_TOOL}`. Do not ask in a message first: the person decides on \
-the card. Only the person installs; say that a skill is installed only when \
+the offer. Only the person installs; say that a skill is installed only when \
 the result of the tool says so. Do not offer a skill again in the same \
-session after the person did not install it, unless the person asks. Where \
-the tool cannot show a card (no web chat), give the person the ID of the \
-skill: a person installs it on the Skills page of Nerve.
+session after the person did not install it, unless the person asks.
 - You can propose a change only to a skill with an `@org/` ID. Such a skill is \
 read only on this agent. To change it, do the steps in the descriptions of \
 `{LIST_TOOL}` and `{PROPOSE_TOOL}`.

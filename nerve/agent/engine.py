@@ -187,6 +187,9 @@ _SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
 CODEX_MCP_SERVING_WAIT_SECONDS = 30.0
 
 # Sent to the session's clients when run() refuses a turn during a drain.
+#: The sources of a turn that a schedule or a hook started, not a person.
+UNATTENDED_SOURCES = frozenset({"cron", "hook", "wakeup"})
+
 _NOT_ACCEPTING_TURNS_MESSAGE = (
     "Nerve is shutting down and did not run this message. "
     "Send it again when Nerve is back."
@@ -784,6 +787,8 @@ class AgentEngine:
         # The channel of the run that holds each session's run lock. A
         # client that the run starts gives it to its idle watcher.
         self._run_channels: dict[str, str] = {}
+        # The source of the run of each session that runs now.
+        self._run_sources: dict[str, str] = {}
         # The clock of each session's current turn, for the notes after a
         # tool call (see _start_turn_clock). Kept until the next turn
         # starts, so that background agents of a turn that ended still get
@@ -979,6 +984,13 @@ class AgentEngine:
     def get_active_channel(self, session_id: str) -> str | None:
         """Return the channel name currently driving ``session_id`` (or None)."""
         return self._active_channel.get(session_id)
+
+    def runs_unattended(self, session_id: str) -> bool:
+        """Whether a schedule or a hook started the running turn of
+        ``session_id``, so that nobody may be there to answer. The client of
+        the session does not tell: a cron job can use the client that a
+        message in the web chat built."""
+        return self._run_sources.get(session_id) in UNATTENDED_SOURCES
 
     async def mark_no_reply(self, session_id: str) -> bool:
         """Mark the session's running turn as one that posts no reply in its
@@ -1225,6 +1237,14 @@ class AgentEngine:
         except Exception:  # noqa: BLE001 - the page says what is left to do
             logger.exception("Library skill %s is installed, but not turned on", item_id)
             raise LibraryWriteError(REASON_NOT_TURNED_ON) from None
+
+    async def library_item_on(self, item_id: str) -> bool:
+        """Whether the agent has the library item and it is on."""
+        catalog = self._library.catalog if self._library is not None else None
+        held = catalog.item(item_id) if catalog is not None else None
+        if held is None or not held.usable or self._skill_manager is None:
+            return False
+        return await self._skill_manager.is_enabled(item_id)
 
     async def remove_library_item(self, item_id: str, principal: str) -> None:
         """Remove the install of a library item from this agent through the
@@ -6420,6 +6440,7 @@ class AgentEngine:
             # No await from here to the try: its finally removes it.
             if channel is not None:
                 self._run_channels[session_id] = channel
+            self._run_sources[session_id] = source
             try:
                 if compact:
                     return await self._compact_inner(session_id, channel)
@@ -6443,6 +6464,7 @@ class AgentEngine:
                 await self._end_steering(session_id, run_ended=True)
                 self.sessions.mark_not_running(session_id)
                 self._run_channels.pop(session_id, None)
+                self._run_sources.pop(session_id, None)
                 self._active_channel.pop(session_id, None)
                 # Backstop: if _run_inner exited without broadcasting
                 # done/stopped/error (post-stream DB exception, hung

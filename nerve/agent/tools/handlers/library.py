@@ -20,9 +20,12 @@ through the session's interaction hub, as ``ask_form`` does. The agent
 installs nothing: on **Install**, Nerve installs the ticked items in the name
 of the person who clicked (:attr:`~nerve.agent.interactive.InteractionOutcome.answered_by`),
 the same write as on the Skills page, and the control plane checks that
-person's rights. The tool refuses where no card can show (no web chat) and
-on a locked instance, where the Skills page refuses an install too. The
-result ends with one line of JSON that the card reads.
+person's rights. In a turn that a schedule or a hook started, and where no
+card can show (no web chat), it does not wait: it sends each item as a
+notification (:mod:`nerve.skills.install_offers`). The argument ``wait``
+changes the choice. The tool refuses on a locked instance, where the Skills
+page refuses an install too. The result ends with one line of JSON that the
+card reads.
 
 Nerve keeps the proposal id with the session that calls the tool, so that
 the decision goes into the transcript of that session. The result text has
@@ -46,21 +49,10 @@ from nerve.agent.tools.schemas import (
 )
 from nerve.artifacts.publish import on_behalf_of
 from nerve.config import is_locked
-from nerve.identity import ACTOR_KIND_HUMAN, Actor
-from nerve.skills.library import (
-    AVAILABILITY_AVAILABLE,
-    REASON_AGENT_REQUEST_LIMIT,
-    REASON_ITEM_NOT_AVAILABLE,
-    REASON_ITEM_REQUIRED,
-    REASON_LIMIT_EXCEEDED,
-    REASON_NO_LIBRARY,
-    REASON_NOT_TURNED_ON,
-    REASON_PRINCIPAL_REFUSED,
-    REASON_UNAVAILABLE,
-    REASON_WRITE_RATE_LIMITED,
-    LibraryWriteError,
-    is_library_item_id,
-)
+from nerve.identity import ACTOR_KIND_HUMAN
+from nerve.skills import install_offers
+from nerve.skills.install_offers import WHY_OFFERED_BEFORE, WHY_WAITING
+from nerve.skills.library import AVAILABILITY_AVAILABLE, is_library_item_id
 from nerve.skills.library_browse import (
     CODE_INVALID_REQUEST,
     CODE_NO_LIBRARY,
@@ -333,12 +325,11 @@ async def library_proposals_handler(ctx: ToolContext, args: dict) -> ToolResult:
 
 # --- library_offer_install --------------------------------------------------------
 
-#: The code and sentence of a session that cannot show the card.
+#: The code and sentence of a call that no person can get.
 NO_CARD = "no_card"
 NO_CARD_SENTENCE = (
-    f"{OFFER_INSTALL_TOOL} needs the web chat, and this session runs in a channel without cards "
-    "(Telegram, a cron job or a hook). Nothing was shown. Give the person the ID of each skill "
-    "instead: a person installs it on the Skills page of Nerve."
+    "This session has no web chat, and Nerve has no notifications now, so nothing was offered. Give "
+    "the person the ID of each skill instead: a person installs it on the Skills page of Nerve."
 )
 #: The code and sentence of a locked instance.
 LOCKED = "locked"
@@ -363,28 +354,7 @@ WHY_NOT_OFFERED = "not_offered"
 OUTCOME_INSTALLED = "installed"
 OUTCOME_DECLINED = "declined"
 OUTCOME_NOTHING = "nothing_to_offer"
-
-#: The sentence of a failed install for each reason, for the card and the
-#: agent. A reason that is not here gives :data:`INSTALL_FAILED_SENTENCE`.
-INSTALL_FAILED_SENTENCE = "The library is not available now. Offer the skill again later."
-INSTALL_SENTENCES: dict[str, str] = {
-    REASON_NO_LIBRARY: "This agent has no skills library now.",
-    REASON_PRINCIPAL_REFUSED: (
-        "The organization does not let the person who clicked change the skills of this agent."
-    ),
-    REASON_ITEM_NOT_AVAILABLE: "The organization does not offer this skill to this agent now.",
-    REASON_ITEM_REQUIRED: "The organization requires this skill, so the agent gets it already.",
-    REASON_LIMIT_EXCEEDED: (
-        "This agent has the most library skills that it can have. A person removes one on the "
-        "Skills page first."
-    ),
-    REASON_WRITE_RATE_LIMITED: "The library took too many changes at once. Offer the skill again in a minute.",
-    REASON_AGENT_REQUEST_LIMIT: "The library took too many requests at once. Offer the skill again in a minute.",
-    REASON_NOT_TURNED_ON: (
-        "The skill is installed, but Nerve could not turn it on. A person turns it on on the Skills page."
-    ),
-    REASON_UNAVAILABLE: INSTALL_FAILED_SENTENCE,
-}
+OUTCOME_SENT = "sent"
 
 #: Seconds the hub waits for the answer; ``None`` is the hub's own timeout,
 #: :data:`nerve.agent.interactive.INTERACTION_TIMEOUT` (one hour).
@@ -441,26 +411,24 @@ def _chosen(result: dict | None, offered: list[dict]) -> list[str]:
     return [item["id"] for item in offered if item["id"] in ticked]
 
 
-def _clicker(actor: Actor | None) -> str | None:
-    """The principal of the install: the id of the person who answered, as
-    the Skills page names the person of its request. ``None`` when no
-    person answered."""
-    if actor is None or not actor.is_human or not actor.actor_id:
-        return None
-    return actor.actor_id
+#: The line of each reason of ``left_out``.
+_LEFT_OUT_LINES = {
+    WHY_INSTALLED: "Not offered, installed on this agent already: {ids}.",
+    WHY_NOT_OFFERED: "Not offered, the organization does not offer it to this agent: {ids}.",
+    WHY_WAITING: "Not offered again, an earlier offer waits for the person on the Notifications page: {ids}.",
+    WHY_OFFERED_BEFORE: (
+        "Not offered again, the person answered or dismissed an earlier offer: {ids}. When a person "
+        "asks for it now, give them the ID: they install it on the Skills page of Nerve."
+    ),
+}
 
 
 def _left_out_text(left_out: list[dict]) -> list[str]:
-    installed = [entry["id"] for entry in left_out if entry["why"] == WHY_INSTALLED]
-    other = [entry["id"] for entry in left_out if entry["why"] != WHY_INSTALLED]
-    lines = []
-    if installed:
-        lines.append(f"Not on the card, installed on this agent already: {', '.join(installed)}.")
-    if other:
-        lines.append(
-            f"Not on the card, the organization does not offer it to this agent: {', '.join(other)}."
-        )
-    return lines
+    return [
+        line.format(ids=", ".join(ids))
+        for why, line in _LEFT_OUT_LINES.items()
+        if (ids := [entry["id"] for entry in left_out if entry["why"] == why])
+    ]
 
 
 def _offer_result(
@@ -470,10 +438,12 @@ def _offer_result(
     not_on: tuple[dict, ...] | list[dict] = (),
     failed: tuple[dict, ...] | list[dict] = (),
     not_chosen: tuple[str, ...] | list[str] = (),
+    sent: tuple[dict, ...] | list[dict] = (),
 ) -> ToolResult:
-    """The result of a call that showed the card, or found nothing to show:
-    lines for the agent, then the same as one line of JSON for the card.
-    ``loadable`` are the skills of ``installed`` that the session has now."""
+    """The result of a call that showed the card, sent the offer, or found
+    nothing to offer: lines for the agent, then the same as one line of JSON
+    for the card. ``loadable`` are the skills of ``installed`` that the
+    session has now; ``sent`` has the notification of each skill."""
     payload = {
         "outcome": outcome,
         "items": offered,
@@ -481,10 +451,17 @@ def _offer_result(
         "not_on": list(not_on),
         "failed": list(failed),
         "not_chosen": list(not_chosen),
+        "sent": list(sent),
         "left_out": left_out,
     }
     if outcome == OUTCOME_NOTHING:
-        lines = ["No card was shown: no skill of the call can be installed now."]
+        lines = ["Nothing was offered."]
+    elif outcome == OUTCOME_SENT:
+        lines = [
+            f"Sent to the person as a notification: {', '.join(entry['id'] for entry in sent)}. It "
+            "stays on the Notifications page until the person answers, and the answer does not come "
+            "to this session. Go on without the skill, and do not say that it is installed.",
+        ]
     elif outcome == OUTCOME_DECLINED:
         lines = [
             f"The person chose not to install these skills: {', '.join(not_chosen)}. Do not offer "
@@ -520,17 +497,22 @@ def _offer_result(
 
 
 async def library_offer_install_handler(ctx: ToolContext, args: dict) -> ToolResult:
-    """Offer library items to the person on a card; install the ticked ones
-    in the name of the person who clicked Install."""
+    """Offer library items to the person: on a card, and install the ticked
+    ones in the name of the person who clicked Install; or as notifications,
+    without a wait."""
     engine = ctx.engine
     browser = getattr(engine, "library_browser", None) if engine is not None else None
     if not _offered(ctx) or browser is None:
         return _refused(NO_LIBRARY, NO_LIBRARY_SENTENCE)
-    hub = interactive.get_handler(ctx.session_id)
-    if hub is None or not hub.interactive_capable:
-        return _refused(NO_CARD, NO_CARD_SENTENCE)
     if is_locked():
         return _refused(LOCKED, LOCKED_SENTENCE)
+    hub = interactive.get_handler(ctx.session_id)
+    wait = hub is not None and hub.interactive_capable
+    if wait:
+        asked = args.get("wait")
+        wait = asked if isinstance(asked, bool) else not engine.runs_unattended(ctx.session_id)
+    if not wait and ctx.notification_service is None:
+        return _refused(NO_CARD, NO_CARD_SENTENCE)
     ids, reason, problems = _offer_args(args)
     if problems:
         return _refused(
@@ -540,7 +522,7 @@ async def library_offer_install_handler(ctx: ToolContext, args: dict) -> ToolRes
             + f"\nFix these and call {OFFER_INSTALL_TOOL} again.",
         )
     catalog = browser.library.catalog
-    offered: list[dict] = []
+    found_items: list[BrowseItem] = []
     left_out: list[dict] = []
     for item_id in ids:
         held = catalog.item(item_id) if catalog is not None else None
@@ -554,9 +536,22 @@ async def library_offer_install_handler(ctx: ToolContext, args: dict) -> ToolRes
         if found is None or found.availability != AVAILABILITY_AVAILABLE:
             left_out.append({"id": item_id, "why": WHY_NOT_OFFERED})
             continue
-        offered.append(_card_item(found))
-    if not offered:
+        why = None if wait else await install_offers.earlier_offer(ctx.db, item_id)
+        if why is not None:
+            left_out.append({"id": item_id, "why": why})
+            continue
+        found_items.append(found)
+    if not found_items:
         return _offer_result(OUTCOME_NOTHING, [], left_out)
+    offered = [_card_item(item) for item in found_items]
+    if not wait:
+        sent = [
+            {"id": item.id, "notification_id": await install_offers.send(
+                ctx.notification_service, ctx.session_id, item, reason,
+            )}
+            for item in found_items
+        ]
+        return _offer_result(OUTCOME_SENT, offered, left_out, sent=sent)
     answer = await hub.request_interaction(
         OFFER_INSTALL_TOOL, {"reason": reason, "items": offered}, timeout=OFFER_TIMEOUT,
     )
@@ -581,28 +576,20 @@ async def library_offer_install_handler(ctx: ToolContext, args: dict) -> ToolRes
     not_chosen = [item["id"] for item in offered if item["id"] not in chosen]
     if not chosen:
         return _offer_result(OUTCOME_DECLINED, offered, left_out, not_chosen=not_chosen)
-    principal = _clicker(answer.answered_by)
+    principal = install_offers.clicker(answer.answered_by)
     if principal is None:
         return _refused(NOT_PERSON, NOT_PERSON_SENTENCE)
     installed: list[str] = []
     not_on: list[dict] = []
     failed: list[dict] = []
     for item_id in chosen:
-        try:
-            await engine.install_library_item(item_id, principal)
-        except LibraryWriteError as e:
-            if e.reason == REASON_NOT_TURNED_ON:
-                # The install is done; only the switch of the skill is off.
-                not_on.append({"id": item_id, "message": INSTALL_SENTENCES[REASON_NOT_TURNED_ON]})
-                continue
-            logger.info("Library install of %s from the card refused (%s)", item_id, e.reason)
-            failed.append({"id": item_id, "message": INSTALL_SENTENCES.get(e.reason, INSTALL_FAILED_SENTENCE)})
-            continue
-        except Exception:  # noqa: BLE001 - one failed install does not stop the others
-            logger.exception("Library install of %s from the card failed", item_id)
-            failed.append({"id": item_id, "message": INSTALL_FAILED_SENTENCE})
-            continue
-        installed.append(item_id)
+        outcome = await install_offers.install_item(engine, item_id, principal)
+        if not outcome.problem:
+            installed.append(item_id)
+            await install_offers.settle(ctx.notification_service, item_id, answer.answered_by)
+        else:
+            entry = {"id": item_id, "message": outcome.problem}
+            (not_on if outcome.installed else failed).append(entry)
     logger.info(
         "Library card in session %s: installed %s, not on %s, failed %s, not ticked %s",
         ctx.session_id, installed, [entry["id"] for entry in not_on],
@@ -680,21 +667,21 @@ LIBRARY_PROPOSALS_SPEC = ToolSpec(
 LIBRARY_OFFER_INSTALL_SPEC = ToolSpec(
     name=OFFER_INSTALL_TOOL,
     description=(
-        "Offer skills of the organization's library to the person on a card in the web chat, and "
-        "wait for the answer (up to one hour). You do not install them: the person does, on the "
-        "card.\n\n"
+        "Offer skills of the organization's library to the person. You do not install them: the "
+        "person does, with the buttons of the offer.\n\n"
         f"Give 1 to {LIBRARY_OFFER_MAX_ITEMS} skill IDs from library_search and one short reason. "
-        "The card shows each skill as the library describes it, with a tick box, and the buttons "
-        "Install and Not now. Skills that are on this agent already, or that the organization does "
-        "not offer to it, are left out. On Install, Nerve installs the ticked skills in the name of "
-        "the person who clicked. The result says, for each skill, installed, installed but not on, "
-        "not ticked or failed. "
-        "Say that a skill is installed only when the result says so. Do not offer a skill again in "
-        "this session after the person did not install it, unless the person asks.\n"
-        "Only the web chat shows the card: in other channels (Telegram, cron) the call fails; then "
-        "give the person the ID, and a person installs it on the Skills page of Nerve. When the "
-        "person does not answer within the hour, say in one line that the offer waits, end your "
-        "turn, and offer again when they write."
+        "The person sees each skill as the library describes it. Skills that are on this agent "
+        "already, or that the organization does not offer to it, are left out. Nerve installs a "
+        "skill in the name of the person who clicked. Say that a skill is installed only when the "
+        "result says so.\n\n"
+        "In the web chat, the offer is a card and the call waits for the answer (up to one hour). "
+        "The result says, for each skill, installed, installed but not on, not ticked or failed. Do "
+        "not offer a skill again in this session after the person did not install it, unless the "
+        "person asks. When the person does not answer within the hour, say in one line that the "
+        "offer waits, end your turn, and offer again when they write.\n\n"
+        "In a scheduled turn, a hook, or a channel without cards (Slack, Telegram), the call does "
+        "not wait: the offer goes to the Notifications page and stays there until the person "
+        "answers. The answer does not come to you."
     ),
     input_schema=LIBRARY_OFFER_INSTALL_SCHEMA,
     handler=library_offer_install_handler,
