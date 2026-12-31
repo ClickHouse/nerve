@@ -167,6 +167,7 @@ LIBRARY_STEP = "config/cron/prompts/skill-reviser-library.md"
 # (tests/test_workspace_upgrade.py fails until it is).
 SHIPPED_LIBRARY_STEP = frozenset({
     "74ef4ee3d979018c97376811748a5aea129aca717883a00c351be5653d284770",
+    "a01be4dcb2409460f3dbf0b82fcf2370a8f495dcd346e9526a4b6477501a0e8f",
 })
 
 

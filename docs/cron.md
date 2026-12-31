@@ -949,7 +949,7 @@ An old install that keeps every job in `jobs.yaml`, with no `system.yaml`, is no
 - You can edit the file. Nerve keeps an edited file, and replaces a file that is still what an earlier release wrote. To turn the step off, make the file empty: Nerve writes a file that is missing again.
 - Under [lockdown](config.md#lockdown-remote-only-read-only) and in a workspace that is a git repository, Nerve does not write the file. To have the step there, add the file to the repository from `nerve/templates/cron/skill-reviser-library.md`.
 
-The [text of the step](../nerve/templates/cron/skill-reviser-library.md) names the items: a copy of a library skill, a skill that the organization should have, and a library skill that caused trouble.
+The [text of the step](../nerve/templates/cron/skill-reviser-library.md) names the items: a copy of a library skill, a skill that the organization should have, and a library skill that an update would make better: a correction, or something that the agent learned and that other agents need.
 
 - The run changes, installs and removes nothing, and sends nothing to the library. It proposes a plan for each item, at most three in one run with those of the other steps, and the session that implements the approved plan does the steps.
 - A revision of a skill of the agent is a `skill-update` plan. A plan with library steps is a `generic` plan: the prompt for a `skill-update` plan has the session call `skill_update`, which refuses a library skill.
