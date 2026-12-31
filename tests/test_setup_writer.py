@@ -1337,7 +1337,7 @@ class TestSkillReviser:
         from nerve.workspace_upgrade import LIBRARY_STEP, current_library_step
 
         prompt, step = self._prompt(), current_library_step()
-        assert f"If the workspace has the file {LIBRARY_STEP}, do the step" in prompt
+        assert f"If the workspace has the file {LIBRARY_STEP}, and it is not empty, do the step" in prompt
         assert not [name for name in LIBRARY_TOOLS if name in prompt]
         condition = step.index("Do this step only if you have the tool `library_search`.")
         assert all(step.index(name) > condition for name in LIBRARY_TOOLS)
@@ -1355,12 +1355,14 @@ class TestSkillReviser:
         assert params == {"task_id", "content", "summary", "plan_type"} <= set(PLAN_PROPOSE_SCHEMA["properties"])
         assert 'For a revision of a skill of this agent: plan_type="skill-update"' in prompt
         assert '`plan_type="generic"`' in current_library_step()
+        assert "The last step is always `task_done`" in current_library_step()
 
         def brief(plan_type: str) -> str:
             return _build_impl_prompt({"title": "T"}, "", plan_type, "The steps.")
 
         assert "`skill_update`" in brief("skill-update")
         assert "skill_update" not in brief("generic") and "Follow the plan step by step." in brief("generic")
+        assert "task_done" not in brief("generic")
 
     @pytest.mark.asyncio
     async def test_the_endpoints_in_the_prompt_answer_with_what_it_says(
@@ -1393,7 +1395,7 @@ class TestSkillReviser:
         paths = re.findall(r'nerve_api\("([^"]+)"\)', self._prompt() + current_library_step())
         assert paths == [
             "skills", "cron/logs?job_id=skill-reviser&limit=3", "skills/<id>",
-            "skills/<id>/usage", "sessions/<session id>/messages?max_blocks=20",
+            "skills/<id>/usage", "skills/<id>", "sessions/<session id>/messages?max_blocks=20",
         ]
 
         async def read(path: str, **changed: str) -> dict:
@@ -1412,7 +1414,7 @@ class TestSkillReviser:
         log_id = await db.log_cron_start("skill-reviser")
         await db.log_cron_finish(log_id, "success", output="Read in full: deploy.", session_id=run)
 
-        skills, logs, skill, usage, messages = paths
+        skills, logs, skill, usage, _, messages = paths
         (listed,) = (await read(skills))["skills"]
         assert (listed["source"], listed["description"]) == ("workspace", "Use when you deploy the app.")
         assert listed["total_invocations"] == 0
@@ -1760,7 +1762,7 @@ class TestAChangedBuiltInJobNeedsItsEarlierValue:
         "inbox-processor": ("03cec5ca8e0d93cd", "07583577c07d5d08", "234047458c87472d"),
         "task-planner": ("641898abf01533c3", "f22747568bf437d6", "13ca985f3570e5c6"),
         "skill-extractor": ("d9fdb8516ce96c9a", "c152e537f9adad0a", "510639628dc38b0e"),
-        "skill-reviser": ("5077355b926bf223", "c1d65b8f9fdfbedb", "37b807bb5d5773a2"),
+        "skill-reviser": ("5077355b926bf223", "c1d65b8f9fdfbedb", "42cd0d560c066dba"),
         "machine-maintenance": ("f8db192e9cd0c5b1", "622965a85b99afd0", "319624dd7797863e"),
     }
 

@@ -166,7 +166,7 @@ LIBRARY_STEP = "config/cron/prompts/skill-reviser-library.md"
 # template changes, add the digest of the new text here
 # (tests/test_workspace_upgrade.py fails until it is).
 SHIPPED_LIBRARY_STEP = frozenset({
-    "6b87a046374950cbf81975ce8be4c3bfa9de8bc916a3c9b590725a85e6ee59e8",
+    "74ef4ee3d979018c97376811748a5aea129aca717883a00c351be5653d284770",
 })
 
 

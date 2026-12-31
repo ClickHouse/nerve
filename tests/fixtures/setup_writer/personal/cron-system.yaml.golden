@@ -155,7 +155,8 @@ jobs:
     did not load it
 
     5. If the workspace has the file config/cron/prompts/skill-reviser-library.md,
-    do the step that it describes. If not, skip this step and do not mention it
+    and it is not empty, do the step that it describes. If not, skip this step and
+    do not mention it
 
     6. Choose at most 3 items, the most useful first. Leave out what is in progress
     (plan_list, and task_search with the name of the skill). Do not repeat a plan
