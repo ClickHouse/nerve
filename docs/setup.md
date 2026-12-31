@@ -1236,7 +1236,7 @@ Subsequent `nerve upgrade` runs install from the lock automatically.
 
 `nerve init` writes the workspace files once and never overwrites them, so a
 workspace keeps the text of the release that created it. At each start, Nerve
-brings two parts up to date when they are still what an earlier release wrote
+brings these parts up to date when they are still what an earlier release wrote
 (`nerve/workspace_upgrade.py`):
 
 - In `TOOLS.md`, the `## Nerve platform` section (up to the next `## `
@@ -1246,10 +1246,14 @@ brings two parts up to date when they are still what an earlier release wrote
 - In `AGENTS.md`, the sentence "Tools are listed in `TOOLS.md`; ..." becomes
   "Call Nerve's tools as `mcp__nerve__<name>`." (with Loom: "... and Loom's
   as `mcp__loom__<name>`.") when `TOOLS.md` has no tool list.
+- `config/cron/prompts/skill-reviser-library.md`, only on an agent with a
+  hosted skills library, is also written when it is missing (see
+  [cron.md](cron.md#built-in-system-crons)).
 
-A section that was edited stays as it is, and so does the rest of each file.
+A section or a file that was edited stays as it is, and so does the rest of
+`TOOLS.md` and `AGENTS.md`.
 Under [lockdown](config.md#lockdown-remote-only-read-only) and in a workspace
-that is a git repository, Nerve writes neither file. `nerve doctor` warns while
+that is a git repository, Nerve writes none of these files. `nerve doctor` warns while
 `TOOLS.md` has a `### Tools` list. To remove one by hand, delete the lines of
 `TOOLS.md` from `### Tools` to the line before `### Features`, then change the
 `AGENTS.md` sentence as above (in a config repository, through a pull request).

@@ -176,7 +176,7 @@ The user can monitor, stop, or interact with the implementation session from the
 
 ### Skill Proposals
 
-A plan is a skill plan when its `plan_type` is `skill-create` or `skill-update`: the `plan_propose` call states the type, or the task's `source` is `skill-extractor` or `skill-reviser`. The `skill-extractor` cron job states it. A skill plan goes through the same approval path as any other plan — an `impl-<id>` session is spawned — with a prompt for the plan type. A session that implements the plan itself (`plan_approve` with `implement_here=true`) gets no such prompt.
+A plan is a skill plan when its `plan_type` is `skill-create` or `skill-update`: the `plan_propose` call states the type, or the task's `source` is `skill-extractor` or `skill-reviser`. The `skill-extractor` cron job states `skill-create`. The `skill-reviser` cron job states `skill-update` for a revision of a skill of the agent, and `generic` for a plan with steps in the skills library (see [cron.md](cron.md#built-in-system-crons)). A skill plan goes through the same approval path as any other plan — an `impl-<id>` session is spawned — with a prompt for the plan type. A session that implements the plan itself (`plan_approve` with `implement_here=true`) gets no such prompt.
 
 `skill-extractor` does not run while three or more of its proposals wait for review (a [`plans_in_review`](cron.md#plans_in_review) gate). Approve or decline some, or close their tasks, and it goes on at its next scheduled time, if the agent has worked since its last run.
 

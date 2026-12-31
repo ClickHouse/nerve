@@ -250,6 +250,20 @@ async def test_a_successful_startup_still_stops_everything_at_shutdown(harness):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("library", [True, False])
+async def test_the_start_writes_the_library_step_only_behind_an_mcp_gateway(
+    harness, monkeypatch, library,
+):
+    from nerve.workspace_upgrade import LIBRARY_STEP
+
+    monkeypatch.setattr("nerve.skills.library_proposals.proposals_active", lambda config: library)
+    (harness["config"].workspace / "config" / "cron").mkdir(parents=True)
+
+    async with harness["server"].lifespan(MagicMock()):
+        assert (harness["config"].workspace / LIBRARY_STEP).exists() is library
+
+
+@pytest.mark.asyncio
 async def test_the_start_brings_the_workspace_files_up_to_date(harness):
     """A TOOLS.md that an earlier release wrote has this release's Nerve
     platform section before the engine starts (nerve.workspace_upgrade)."""

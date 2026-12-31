@@ -248,14 +248,38 @@ PRODUCTIVITY_CRONS = [
         "session_mode": "persistent",
         "context_rotate_hours": 168,
         "reminder_mode": False,
+        # Step 5 is for an agent with a hosted skills library. Only such an
+        # agent has the file: nerve.workspace_upgrade writes it at each start.
+        # All skills in full can be more text than one run should read. The
+        # context of the job rotates after a week, so a run can start without
+        # the last one. The log of the job keeps the last 2,000 characters of
+        # each report: the skills that a run read are named at its end.
         "prompt": (
             "You are a skill revision agent. Review existing skills and propose improvements.\n\n"
-            "1. Load all skills and their content\n"
-            "2. Check accuracy (outdated paths, commands, URLs)\n"
+            "1. List the skills: nerve_api(\"skills\") gives the full description, the source and the "
+            "all-time loads of each. Steps 2 to 4 are only for the source \"workspace\". Read in full "
+            "the most used skills and those that the last runs did not read (their reports: "
+            "nerve_api(\"cron/logs?job_id=skill-reviser&limit=3\")). Look through the rest for old "
+            "paths, commands and tools\n"
+            "2. Check accuracy (outdated paths, commands, tools, URLs)\n"
             "3. Check completeness (missing steps, known gotchas)\n"
-            "4. Check quality (clear descriptions, good trigger phrases)\n"
-            "5. For skills needing changes (max 3): create task + propose plan with updated SKILL.md\n\n"
-            "If all skills look good, say so and stop.\n"
+            "4. Check quality. A description says first when to use the skill (\"Use when ...\", "
+            "\"Use before ...\"), names the real tasks, and has at most 500 characters. The wording "
+            "alone is an item only above that length, or when sessions needed the skill and did not "
+            "load it\n"
+            "5. If the workspace has the file config/cron/prompts/skill-reviser-library.md, and it is not "
+            "empty, do the step that it describes. If not, skip this step and do not mention it\n"
+            "6. Choose at most 3 items, the most useful first. Leave out what is in progress (plan_list, "
+            "and task_search with the name of the skill). Do not repeat a plan that was declined with a "
+            "reason (plan_list with status \"declined\", then plan_read) unless you have new facts\n"
+            "7. For each item, create a task and call plan_propose(task_id, content, summary, plan_type). "
+            "For a revision of a skill of this agent: plan_type=\"skill-update\", with the updated "
+            "SKILL.md, made from the field raw of nerve_api(\"skills/<id>\") (skill_get leaves out the "
+            "frontmatter)\n\n"
+            "This run only proposes: do not change, install or remove a skill. "
+            "The session that implements the approved plan does the steps.\n\n"
+            "If you find nothing to propose, say so. End your report with the skills that you read in "
+            "full, for the next run.\n"
             "plan_propose notifies the user with a link to each plan. "
             "Do not send another notification about it.\n"
         ),
@@ -1613,7 +1637,7 @@ _SKILL_EXTRACTOR_STEPS_BEFORE_DAILY = (
     "4. For each candidate (max 2): create a task and propose a plan with the full SKILL.md\n\n"
     "If no candidates found, say so and stop.\n"
 )
-# The reviser's earlier prompt up to its last sentence.
+# What the reviser's two earlier prompts share: all but the last sentence.
 _EARLIER_SKILL_REVISER_STEPS = (
     "You are a skill revision agent. Review existing skills and propose improvements.\n\n"
     "1. Load all skills and their content\n"
@@ -1708,9 +1732,14 @@ _SUPERSEDED_CRON_VALUES: dict[str, dict[str, tuple[str, ...]]] = {
     # The schedule and the description of the two jobs below never changed.
     "skill-reviser": {
         "prompt": (
-            # Until plan_propose began to notify.
+            # The first form: a notification of its own.
             _EARLIER_SKILL_REVISER_STEPS
             + "After proposing, use `notify` to alert the user.\n",
+            # The second: plan_propose had begun to notify. It did not name
+            # the length of a description or the plan type yet.
+            _EARLIER_SKILL_REVISER_STEPS
+            + "plan_propose notifies the user with a link to each plan. "
+            "Do not send another notification about it.\n",
         ),
     },
     "task-planner": {

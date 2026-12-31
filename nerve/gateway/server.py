@@ -500,12 +500,16 @@ async def lifespan(app: FastAPI):
         logger.warning("Setup state could not be retired at boot: %s", e)
 
     # The parts of TOOLS.md and AGENTS.md that are still what an earlier
-    # release wrote get this release's text, before a session reads them.
+    # release wrote get this release's text, before a session reads them. An
+    # agent with a hosted skills library also gets the library step of the
+    # job skill-reviser.
     try:
+        from nerve.skills.library_proposals import proposals_active
         from nerve.workspace_upgrade import upgrade_workspace_files
 
         upgrade_workspace_files(
             config.workspace, config.memory.backend, lockdown=config.lockdown,
+            library=proposals_active(config),
         )
     except Exception as e:  # noqa: BLE001 - workspace text must never stop a boot
         logger.warning("Workspace files could not be brought up to date: %s", e)
