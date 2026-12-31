@@ -1272,7 +1272,8 @@ cause). The `session_running` WebSocket event carries the same three fields.
 Session payloads also carry where the session comes from:
 
 - `trigger`: the kind of event that started the session. One of `chat` (a
-  person in the web UI, also the onboarding conversation and forks), `api`
+  person in the web UI, also the onboarding conversation, forks and
+  [the start of a task](#post-apitasksidstart)), `api`
   (`/api/chat`, other REST callers, webhooks), `slack`, `telegram`, `email`,
   `cron` (cron jobs and "Run later" with a delay), `plan` (plan implementation and planner
   sessions), `workflow` (workflow runs and review loop legs), `external` (MCP
@@ -1675,7 +1676,8 @@ not available and `backends.default` is `claude`. To get the default of this
 response in each case, send its `backend` and `model`.
 
 **To select a model**, send its `id` as `model` and its `backend` as `backend`
-to [`POST /api/sessions`](#post-apisessions) or to
+to [`POST /api/sessions`](#post-apisessions), to
+[`POST /api/tasks/{id}/start`](#post-apitasksidstart) or to
 [`POST /api/plans/{id}/approve`](#post-apiplansidapprove). An unknown backend,
 or a model that Codex or Antigravity does not have, gives `400`. A backend that
 is not available gives `503`. The server does not check a Claude model: with an
@@ -2231,6 +2233,65 @@ the same.
 | `404` | `Task not found` | There is no such task |
 | `409` | Text | The task cannot leave `done`, because its file is missing |
 | `422` | `Unknown status: '...'` | `status` does not exist |
+
+#### `POST /api/tasks/{id}/start`
+
+Starts a new chat that works on the task, as the signed-in person. No plan is
+necessary. To start the work of a plan, use
+[`POST /api/plans/{id}/approve`](#post-apiplansidapprove).
+
+```json
+Request:  (no body)
+Request:  { "backend": "codex", "model": "gpt-6-astra", "note": "Only the mobile page." }
+Response: { "task": { "id": "2026-03-01-fix-bug", "status": "in_progress", "revision": 4, ... }, "session_id": "5c2e9a1f" }
+```
+
+| Field | Effect |
+|---|---|
+| `backend`, `model` | The model of the chat, both or neither, as [`GET /api/models`](#models) gives them. Without them, the chat uses `agent.backend` and the default model of that backend |
+| `note` | Text for the agent, in addition to the text of the task. It is in the first message of the chat only: the task does not get it |
+
+- **Task**: `in_progress`, with a note that links to the chat. `task` is the row
+  after the change.
+- **Chat**: a new session with the title of the task, the `trigger` `chat`, the
+  `origin_label` "Started from a task" and the task in
+  `origin_detail.task_id`. The response comes before its first turn.
+  [`GET /api/tasks/{id}`](#get-apitasksid) lists it as `implemented`, also when
+  the agent did not change the task.
+- **First message**: the text of the task, the `note` and short instructions. The
+  agent does the work. When the task is large, risky or not clear, it proposes a
+  plan first and waits for the decision.
+
+Two problems show only after the response:
+
+- The first turn fails, for example because a Claude model does not exist. The
+  chat shows the error and the task stays `in_progress`. The work can start
+  again.
+- Nerve shuts down before the first turn. The chat is deleted, and the task goes
+  back to the status that it had before, with a note. When somebody gave the
+  task another status in the meantime, it keeps that one.
+
+| Status | `detail` | When |
+|---|---|---|
+| `400` | `Select both a backend and a model.` | The body has only one of the two, or one is empty |
+| `400` | Names the backend or the model | The backend does not exist, or Codex or Antigravity does not have the model |
+| `404` | `Task not found` | There is no such task |
+| `409` | `{message, reason: "done"}` | The task is done. Open it again first |
+| `409` | `{message, reason: "plan_pending", plan_id}` | A plan of the task waits for a decision |
+| `409` | `{message, reason: "working", session_id}` | A chat that a plan or this route started for the task runs now |
+| `409` | `{message, reason: "invalid_status"}` | A person deleted the status `in_progress` |
+| `503` | `<Backend> is unavailable: <reason>` | The selected backend is not available |
+| `503` | `Nerve is shutting down and did not run this message. Send it again when Nerve is back.` | The engine drains |
+
+```json
+409: { "detail": { "message": "Chat 5c2e9a1f works on the task now.", "reason": "working", "session_id": "5c2e9a1f" } }
+```
+
+A request that gets one of these errors changes nothing. Two requests at the
+same time make one chat: the other request gets `working`. A chat runs while one
+of its turns runs, and its first turn counts from the response. A chat that
+waits for the next message does not run, so the work can start again in a new
+chat.
 
 #### `GET /api/tasks/{id}/events?limit=200`
 
