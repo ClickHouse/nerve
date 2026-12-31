@@ -392,7 +392,9 @@ async def cancel_wakeup(
 
     deps = get_deps()
     await _require_session(deps, session_id)
-    if not await deps.engine.cancel_wakeup(session_id, wakeup_id):
+    if not await deps.engine.cancel_wakeup(
+        session_id, wakeup_id, attribution=attribution_for(actor),
+    ):
         raise _error(
             409, "wakeup_not_pending",
             "This wakeup fired already, or it was cancelled or replaced",

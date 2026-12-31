@@ -13,6 +13,7 @@ session, so it has the session's cause.
 
 from __future__ import annotations
 
+from nerve.db.sessions import _SESSION_EVENT_SQL, _session_event_params
 from nerve.identity import UNATTRIBUTED, Attribution
 
 
@@ -85,18 +86,36 @@ class WakeupStore:
         )
         return (result.rowcount or 0) == 1
 
-    async def cancel_wakeup(self, session_id: str, wakeup_id: int) -> bool:
-        """Delete one pending wakeup of a session.
+    async def cancel_wakeup(
+        self, session_id: str, wakeup_id: int,
+        *, attribution: Attribution = UNATTRIBUTED,
+    ) -> bool:
+        """Delete one pending wakeup of a session and record who did it, as
+        the session event ``wakeup_cancelled``.
 
         Returns ``False`` when the session has no pending wakeup with this
-        id: it fired, or a newer one took its place.
+        id: it fired, or a newer one took its place. Then there is no event.
         """
-        result = await self._write(
-            "DELETE FROM session_wakeups "
-            "WHERE id = ? AND session_id = ? AND status = 'pending'",
-            (wakeup_id, session_id),
-        )
-        return (result.rowcount or 0) == 1
+        async with self._atomic():
+            async with self.db.execute(
+                "SELECT fire_at, reason FROM session_wakeups "
+                "WHERE id = ? AND session_id = ? AND status = 'pending'",
+                (wakeup_id, session_id),
+            ) as cursor:
+                row = await cursor.fetchone()
+            if row is None:
+                return False
+            await self.db.execute(
+                "DELETE FROM session_wakeups WHERE id = ?", (wakeup_id,),
+            )
+            await self.db.execute(
+                _SESSION_EVENT_SQL,
+                _session_event_params(session_id, "wakeup_cancelled", {
+                    "wakeup_id": wakeup_id, "fire_at": row["fire_at"],
+                    "kind": "run_later" if row["reason"] == "run-later" else "wakeup",
+                }, attribution),
+            )
+        return True
 
     async def cancel_wakeups_for_session(self, session_id: str) -> int:
         """Delete all pending wakeups for a session. Returns rows removed."""

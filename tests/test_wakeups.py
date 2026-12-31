@@ -29,6 +29,7 @@ from nerve.gateway.routes.agents import router as agents_router
 from nerve.identity import Actor, attribution_for
 
 from tests.actor_rows import ensure_actor_row, ensure_system_principal
+from tests.conftest import TEST_ACTOR
 
 
 @pytest_asyncio.fixture
@@ -175,6 +176,7 @@ class TestWakeupRoutes:
     @pytest_asyncio.fixture
     async def client(self, db, bypass_auth, monkeypatch):
         await db.create_session("s1", source="web", actor=None)
+        await ensure_actor_row(db, TEST_ACTOR)
         engine = AgentEngine.__new__(AgentEngine)
         engine.db = db
         engine.agents = AgentRegistry.for_tests()
@@ -220,6 +222,19 @@ class TestWakeupRoutes:
             "pending_wakeup_caused_by_actor_id": None,
         }
         self.cron.notify_schedule_changed.assert_called_once_with()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("reason,kind", [("CI runs", "wakeup"), ("run-later", "run_later")])
+    async def test_cancel_records_who_did_it(self, client, db, reason, kind):
+        fire_at = _future()
+        wid = await db.add_wakeup("s1", prompt="tick", reason=reason, fire_at=fire_at)
+        await client.delete(f"/api/sessions/s1/wakeup/{wid}")
+        await client.delete(f"/api/sessions/s1/wakeup/{wid}")
+        (event,) = await db.get_session_events("s1", event_type="wakeup_cancelled")
+        assert event["details"] == {
+            "wakeup_id": wid, "fire_at": fire_at, "kind": kind,
+        }
+        assert event["actor_id"] == event["caused_by_actor_id"] == TEST_ACTOR.actor_id
 
     @pytest.mark.asyncio
     async def test_cancel_of_a_replaced_wakeup_keeps_the_new_one(self, client, db):

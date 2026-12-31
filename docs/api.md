@@ -1983,7 +1983,7 @@ Errors: `404 session_not_found`.
 
 #### `DELETE /api/sessions/{id}/wakeup/{wakeup_id}`
 Cancel that wakeup before it fires. Every client gets a `wakeup_changed`
-event.
+event. Records who asked (session event `wakeup_cancelled`).
 
 ```json
 Response: { "cancelled": true }
