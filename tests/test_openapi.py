@@ -1,11 +1,16 @@
 """docs/openapi.json and the checks that keep its models true."""
 
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
 
 from nerve.agent.streaming import broadcaster, emit_task_event
+from nerve.db import Database
 from scripts.write_openapi import FILE, render
 from tests.conftest import check_event
 
@@ -82,3 +87,28 @@ def test_a_number_is_wrong_for_a_flag_of_an_event(wrong_events, flag):
     (error,) = wrong_events
     assert f"1 validation error for NotificationEvent\n{flag}\n" in error
     wrong_events.clear()
+
+
+@pytest.mark.asyncio
+async def test_a_wrong_block_is_found_while_another_connection_is_open(tmp_path):
+    """The close then leaves the last writes in the -wal file."""
+    db = Database(tmp_path / "test.db")
+    await db.connect()
+    await db.create_session("s1", source="web", actor=None)
+    await db.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    with closing(sqlite3.connect(db.db_path)) as reader:
+        reader.execute("SELECT * FROM messages").fetchall()
+        await db.add_message(
+            "s1", "assistant", "hi", blocks=[{"type": "text", "text": "hi"}], actor=None,
+        )
+        with pytest.raises(AssertionError, match="0.text.content"):
+            await db.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.real_migrations
+async def test_a_database_in_memory_has_no_file_to_check(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    db = Database(Path(":memory:"))
+    await db.connect()
+    await db.close()

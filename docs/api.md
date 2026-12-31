@@ -1652,8 +1652,9 @@ Errors are `{"detail": {"code": "…", "message": "…"}}`: `404`
 turn runs or waits), `nothing_to_compact` (the runtime has no messages yet;
 its answer is not shown in the chat) or `stopped`; `502` `failed` (the
 runtime reported an error); `503` `not_accepting_turns` (Nerve shuts down).
-When the session is archived or deleted before the turn starts, the `409` is
-`{"detail": "…", "reason": "archived"}` (or `deleted`).
+While the session is being archived or deleted, the `409` is
+`{"detail": "…", "reason": "archived"}` (or `deleted`). A session that is
+archived already answers `409` `unavailable`, and a deleted one `404`.
 
 #### `POST /api/sessions/{id}/side-question`
 Ask a question about the conversation without adding to it (`/btw` in the web
@@ -2011,7 +2012,7 @@ Response: { "scope": "force", "turn": "killed", "ended": ["ag_…"] }
 
 Queued messages are never touched. Errors: `404 session_not_found`;
 `422 bad_scope`, or `422` with a list in `detail` when the body is not a JSON
-object.
+object. No body and the body `null` are the default: they stop the turn.
 
 #### `GET /api/sessions/{id}/queue`
 Messages waiting for the session's current turn to end, in run order (the
@@ -3981,7 +3982,8 @@ earliest pending session wakeup — never the cleanup job or the wakeup sweep;
 little in the past for a session wakeup that came due but has not fired yet;
 `kind` is `cron`, `source` or `wakeup`; `name` is the job id, `source:<name>` or
 `wakeup:<first 8 characters of the session id>`, limited to `[A-Za-z0-9._:-]`
-and 64 characters. `jobs` has the jobs of
+(`_` takes the place of another character) and 64 characters, so it can differ
+from the `id` in `jobs`. `jobs` has the jobs of
 `GET /api/cron/jobs`: `forecast` is `run` or `skip` for a job with a next run and
 `null` otherwise, and `reason` says why a skip (for a `Source.push_fed` source
 with nothing waiting in its buffer, the scheduled run still fires but is not

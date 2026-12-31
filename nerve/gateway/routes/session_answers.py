@@ -190,7 +190,7 @@ class SessionStopFault(BaseModel):
 
 class SessionStopInvalid(BaseModel):
     detail: SessionStopRefusal | list[SessionStopFault] = Field(
-        description="A list when the body is not a JSON object",
+        description="A list when the body is not a JSON object and not null",
     )
 
 

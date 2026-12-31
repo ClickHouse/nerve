@@ -450,8 +450,11 @@ async def test_stop_scopes_return_their_results(api):
     turn = await api.client.post(f"/api/sessions/{SID}/stop", json={"scope": "turn"})
     assert turn.status_code == 200
     assert turn.json() == {"scope": "turn", "turn": "not_running", "would_end": [], "shell_count": 0}
-    default = await api.client.post(f"/api/sessions/{SID}/stop")
-    assert default.json()["scope"] == "turn"
+    for body in ("", "null"):
+        default = await api.client.post(
+            f"/api/sessions/{SID}/stop", content=body, headers={"Content-Type": "application/json"},
+        )
+        assert default.status_code == 200 and default.json()["scope"] == "turn"
 
     stop_all = (await api.client.post(
         f"/api/sessions/{SID}/stop", json={"scope": "all", "include_shells": True},

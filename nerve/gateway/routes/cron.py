@@ -88,7 +88,13 @@ class CronJobList(BaseModel):
 
 class CronScheduledTick(BaseModel):
     at: str
-    name: str = Field(description="A job id, source:<name>, or wakeup:<start of the session id>")
+    name: str = Field(
+        description=(
+            "A job id, source:<name>, or wakeup:<start of the session id>. Each character "
+            "outside A-Za-z0-9._:- is _, and the end is cut after 64 characters, so it can "
+            "differ from the id in jobs"
+        ),
+    )
     kind: Literal["cron", "source", "wakeup"]
 
 

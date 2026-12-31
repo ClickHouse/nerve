@@ -140,12 +140,17 @@ async def _close_and_check_blocks(self):
 
     Many tests store a message, and few read it through the route. The file is
     read after the close, so the close is the same as without the check.
-    ``immutable`` leaves no ``-wal`` and ``-shm`` file behind.
     """
     await _CLOSE_DATABASE(self)
-    if not self.db_path.is_file():  # a database in memory, or a deleted one
+    if str(self.db_path) == ":memory:" or not self.db_path.is_file():
         return
-    uri = f"{self.db_path.resolve().as_uri()}?mode=ro&immutable=1"
+    path = self.db_path.resolve()
+    uri = f"{path.as_uri()}?mode=ro"
+    # Another open connection keeps the last writes in the -wal file, which
+    # ``immutable`` does not read. Without that file, only ``immutable`` makes
+    # no new one.
+    if not Path(f"{path}-wal").exists():
+        uri += "&immutable=1"
     with closing(sqlite3.connect(uri, uri=True)) as connection:
         rows = connection.execute(
             "SELECT blocks FROM messages WHERE blocks IS NOT NULL",
