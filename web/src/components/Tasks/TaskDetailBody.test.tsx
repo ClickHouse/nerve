@@ -254,6 +254,44 @@ describe('TaskDetailBody during a save', () => {
   });
 });
 
+describe('TaskDetailBody after another visit', () => {
+  const updateTask = vi.mocked(api.updateTask);
+  const getTask = vi.mocked(api.getTask);
+
+  beforeEach(() => { updateTask.mockReset(); });
+
+  afterEach(() => {
+    getTask.mockReset();
+    useTaskStore.getState().clearSelectedTask();
+  });
+
+  it('saves the text of this visit with its own revision', async () => {
+    let answer!: (earlier: Task) => void;
+    getTask
+      .mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }))
+      .mockResolvedValueOnce({ ...task('# original'), revision: 3 });
+    // The save of the earlier visit gets no answer.
+    updateTask.mockReturnValue(new Promise(() => {}));
+    const { loadTask, saveTaskContent } = useTaskStore.getState();
+    const earlier = loadTask('t0');
+    void saveTaskContent('t0', '# other');
+
+    render(<Page />);
+    await act(() => loadTask('t1'));
+    await startEditing();
+    await userEvent.type(editor(), '!');
+    await act(async () => {
+      answer({ ...task('# not seen'), revision: 4 });
+      await earlier;
+    });
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    expect(updateTask).toHaveBeenLastCalledWith('t1', {
+      content: '# original!', expect_revision: 3,
+    });
+  });
+});
+
 describe('TaskDetailBody conflicts', () => {
   const updateTask = vi.mocked(api.updateTask);
 

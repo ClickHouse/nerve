@@ -92,6 +92,7 @@ interface TaskState {
   /** Its `revision` is the one of its `content`, not of the latest event. */
   selectedTask: Task | null;
   detailLoading: boolean;
+  /** A save of this visit runs. One of an earlier visit does not count. */
   saving: boolean;
 
   loadTasks: () => Promise<void>;
@@ -148,9 +149,9 @@ function withTaskAt(lanes: Lane[], task: Task, intent: MoveIntent): Lane[] {
 }
 
 /**
- * Counts the visits to the detail view. A save can end after its visit, when
- * the same task is open again: its result then belongs to a text that is no
- * longer on screen.
+ * Counts the visits to the detail view. A load or a save can end after its
+ * visit, when another task or the same one is open: its result then belongs to
+ * a text that is no longer on screen.
  */
 let visit = 0;
 
@@ -435,14 +436,15 @@ export const useTaskStore = create<TaskState>((set, get) => ({
 
   loadTask: async (id: string) => {
     visit += 1;
-    set({ detailLoading: true, selectedTask: null });
+    const loadedIn = visit;
+    set({ detailLoading: true, selectedTask: null, saving: false });
+    let task: Task | null = null;
     try {
-      const task = await api.getTask(id);
-      set({ selectedTask: task, detailLoading: false });
+      task = await api.getTask(id);
     } catch (e) {
       console.error('Failed to load task:', e);
-      set({ detailLoading: false });
     }
+    if (visit === loadedIn) set({ selectedTask: task, detailLoading: false });
   },
 
   saveTaskContent: async (id: string, content: string) => {
@@ -482,12 +484,12 @@ export const useTaskStore = create<TaskState>((set, get) => ({
       console.error('Failed to save task:', e);
       return 'failed';
     } finally {
-      set({ saving: false });
+      if (visit === savedIn) set({ saving: false });
     }
   },
 
   clearSelectedTask: () => {
     visit += 1;
-    set({ selectedTask: null });
+    set({ selectedTask: null, detailLoading: false, saving: false });
   },
 }));
