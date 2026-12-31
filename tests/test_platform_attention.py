@@ -241,9 +241,6 @@ class TestList:
         config.sessions.plan_attention_days = 0
         assert (await waiting_items(db))[0][-1].count == 3
         assert (await waiting_items(db))[0][-1].expires_at is None
-        config.workflows.review_loop.enabled = False
-        assert "looped" not in {item.chat_id for item in (await waiting_items(db))[0]}
-
     async def test_it_names_what_the_session_list_shows(self, db, config, monkeypatch, turn_question):
         """The same chats, kinds and counts, without the archived and the deleted ones."""
         monkeypatch.setattr(nerve.workflows, "get_review_loop_service", lambda: object())
@@ -404,13 +401,19 @@ async def reporter(hosted):
     assert LEASE_ATTENTION not in held_leases()
 
 
-async def offer(hosted: Hosted, *operations: str, deadline: int = 10_000):
+async def advertise(stream, *operations: str) -> None:
+    """Say on *stream* that the platform connection takes *operations*, by default all."""
+    capabilities = ANNOUNCEMENT["payload"]["capabilities"]
+    await stream.send(
+        "capabilities", {**capabilities, "operations": list(operations or capabilities["operations"])},
+        connection_id=ANNOUNCEMENT["connection_id"],
+    )
+
+
+async def offer(hosted: Hosted, *operations: str):
     """A stream whose platform connection takes *operations*."""
     stream = await hosted.stream(advertise=False)
-    capabilities = json.loads(json.dumps(ANNOUNCEMENT["payload"]["capabilities"]))
-    capabilities["operations"] = list(operations or ANNOUNCEMENT["payload"]["capabilities"]["operations"])
-    capabilities["limits"]["operation_deadline_millis"] = deadline
-    await stream.send("capabilities", capabilities, connection_id=ANNOUNCEMENT["connection_id"])
+    await advertise(stream, *operations)
     return stream
 
 
@@ -544,11 +547,11 @@ class TestReporter:
         await released(hosted)
         read, reads = attention.waiting_items, []
 
-        async def fails_second(db):
-            reads.append(db)
+        async def fails_second(*args):
+            reads.append(args)
             if len(reads) == 2:
                 raise RuntimeError("cannot read")
-            return await read(db)
+            return await read(*args)
 
         await ask(hosted.db, await chat(hosted.db, "c1"))
         monkeypatch.setattr(attention, "waiting_items", fails_second)
@@ -571,23 +574,56 @@ class TestReporter:
 
         await until(hosted, 1)
 
-    async def test_a_time_that_cannot_be_read_hides_no_chat(self, hosted, reporter, monkeypatch):
+    async def test_a_wait_that_fails_while_the_streams_are_away_does_not_spin(self, hosted, reporter, monkeypatch):
+        monkeypatch.setattr(attention, "COMPARE_SECONDS", 0.05)
+        stream = await offer(hosted)
+        await until(hosted, 1)
+        await released(hosted)
+        waits: list[object] = []
+
+        async def broken(_timeout):
+            waits.append(None)
+            raise RuntimeError("cannot wait")
+
+        monkeypatch.setattr(hosted.runtime.streams, "wait_for_change", broken)
+        await stream.close()
+        await asyncio.sleep(0.3)
+
+        assert 0 < len(waits) < 10
+
+    async def test_a_time_that_no_report_can_have_hides_no_chat(self, hosted, reporter, monkeypatch):
         """The expiry is then "never", and the time of the item the one of its first report."""
         monkeypatch.setattr(attention, "COMPARE_SECONDS", 0.05)
         for name, expires in (("number", "20280101"), ("text", "tomorrow"), ("good", "2100-01-02T00:00:00+00:00")):
             await ask(hosted.db, await chat(hosted.db, name), expires=expires)
-        await ask(hosted.db, await chat(hosted.db, "timeless"))
-        await hosted.db._write("UPDATE notifications SET created_at = 'x' WHERE session_id = 'timeless'")
+        for name, created in (("year 1", "0001-01-01T00:00:00+00:00"), ("no time", "x")):
+            await ask(hosted.db, await chat(hosted.db, name))
+            await hosted.db._write("UPDATE notifications SET created_at = ? WHERE session_id = ?", (created, name))
+        await plan(hosted.db, await chat(hosted.db, "year 9999"), at=datetime(9999, 12, 31, tzinfo=UTC))
         await offer(hosted)
 
         [report] = await until(hosted, 1)
         await asyncio.sleep(0.2)
 
         assert len(lists(hosted)) == 1
-        assert ids(report) == ["good", "number", "text", "timeless"]
-        assert ["expires_at" in item for item in report["items"]] == [True, False, False, False]
-        assert LONG_AGO < datetime.fromisoformat(report["items"][3]["since"]) <= datetime.fromisoformat(
-            report["reported_at"])
+        assert ids(report) == ["good", "number", "text", "no time", "year 1", "year 9999"]
+        assert ["expires_at" in item for item in report["items"]] == [True] + [False] * 5
+        for item in report["items"][3:]:
+            assert LONG_AGO < datetime.fromisoformat(item["since"]) <= datetime.fromisoformat(report["reported_at"])
+
+    async def test_review_loops_are_on_or_off_until_a_restart(self, hosted, reporter):
+        await review_loop(hosted.db, await chat(hosted.db, "c1"), LONG_AGO)
+        hosted.config.workflows.review_loop.enabled = False  # as a reload does
+        await offer(hosted)
+        [running] = await until(hosted, 1)
+        await reporter.stop()
+
+        again = AttentionReporter(hosted.runtime.operations, hosted.db)
+        await again.start()
+        restarted = (await until(hosted, 2))[1]
+        await again.stop()
+
+        assert (ids(running), ids(restarted)) == (["c1"], [])
 
     async def test_without_an_offer_nothing_runs(self, hosted, reporter, monkeypatch):
         monkeypatch.setattr(attention, "COMPARE_SECONDS", 0.02)
@@ -596,19 +632,26 @@ class TestReporter:
         monkeypatch.setattr(
             hosted.runtime.streams, "connections", lambda *a: looked.append("streams") or connections(*a))
 
-        async def read(_db):
+        async def read(*_args):
             looked.append("database")
             return (), False
 
         monkeypatch.setattr(attention, "waiting_items", read)
-        await offer(hosted, PLATFORM_NOTIFY)
+        stream = await offer(hosted, PLATFORM_NOTIFY)
         await asyncio.sleep(0.1)
         looked.clear()
-
         await announce()
         await asyncio.sleep(0.2)
-
         assert looked == [] and lists(hosted) == [] and LEASE_ATTENTION not in held_leases()
+
+        await advertise(stream)
+        await until(hosted, 1)
+        await advertise(stream, PLATFORM_NOTIFY)  # taken back on a stream that stays
+        await asyncio.sleep(0.1)
+        looked.clear()
+        await announce()
+        await asyncio.sleep(0.2)
+        assert looked == [] and LEASE_ATTENTION not in held_leases()
 
     async def test_a_value_that_the_gateway_refuses_is_not_sent_and_the_stream_stays(self, hosted, reporter, caplog):
         stream = await offer(hosted)
@@ -627,16 +670,18 @@ class TestReporter:
 class TestAnswers:
     async def test_a_stale_list_goes_out_again_above_the_one_of_the_platform(self, hosted, reporter):
         ahead = int(time.time() * 1000) + 10**9
-        hosted.gateway.script(PLATFORM_ATTENTION, {
+        hosted.gateway.script(PLATFORM_ATTENTION, *[{"outcome": "unavailable", "reason_code": "maintenance"}] * 3, {
             "outcome": "succeeded", "attention": {"outcome": "stale", "generation": ahead},
         })
         await offer(hosted)
 
-        _, second = await until(hosted, 2)
+        *_, second = await until(hosted, 5)
+        at = [operation["at"] for operation in hosted.gateway.operations]
+        assert at[4] - at[3] < 0.3  # the first delay, not the next one after the outage
         await released(hosted)
         await ask(hosted.db, await chat(hosted.db, "c1"))
         await announce()
-        third = (await until(hosted, 3))[2]
+        third = (await until(hosted, 6))[5]
 
         assert (second["generation"], third["generation"]) == (ahead + 1, ahead + 2)
 
@@ -771,6 +816,30 @@ class TestLease:
         }, connection_id=frame["connection_id"])
 
         assert ids((await until(hosted, 2))[1]) == ["c1"]
+        await released(hosted)
+        assert holds == [LEASE_ATTENTION]
+
+    async def test_a_change_during_the_last_comparison_goes_out_in_the_same_hold(self, hosted, reporter, monkeypatch):
+        """The comparison has read the questions already when the new one arrives."""
+        holds: list[str] = []
+        keep_awake, read = attention.keep_awake, attention.waiting_items
+        monkeypatch.setattr(attention, "keep_awake", lambda name: holds.append(name) or keep_awake(name))
+        reads: list[object] = []
+
+        async def overtaken(*args):
+            newest = await read(*args)
+            reads.append(None)
+            if len(reads) == 2:  # the one that goes out: an event that names no change
+                await announce()
+            elif len(reads) == 3:  # the one for that event
+                await ask(hosted.db, await chat(hosted.db, "c1"))
+                await announce()
+            return newest
+
+        monkeypatch.setattr(attention, "waiting_items", overtaken)
+        await offer(hosted)
+
+        assert [ids(report) for report in await until(hosted, 2)] == [[], ["c1"]]
         await released(hosted)
         assert holds == [LEASE_ATTENTION]
 

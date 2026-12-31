@@ -30,6 +30,7 @@ import logging
 import math
 import time
 import unicodedata
+import uuid
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -47,6 +48,7 @@ from nerve.channels.hosted.contract.model import (
     MAX_ATTENTION_COUNT,
     MAX_ATTENTION_ITEMS,
     MAX_ATTENTION_TITLE_BYTES,
+    MIN_ATTENTION_YEAR,
     valid_identifier,
 )
 from nerve.channels.hosted.contract.wire import dumps
@@ -84,22 +86,21 @@ _SAFE_TITLES = ("manual", "generated", "outcome")
 _UNKNOWN = datetime.max.replace(tzinfo=UTC)
 
 
-async def waiting_items(db: Database) -> tuple[tuple[PlatformAttentionItem, ...], bool]:
+async def waiting_items(db: Database, reviews: bool = True) -> tuple[tuple[PlatformAttentionItem, ...], bool]:
     """The first items of the list, and whether more wait than they name.
 
     Items that block the agent come before plans, then the oldest first. What
-    has expired is not in it. A read that fails raises: an empty list says
-    that nothing waits.
+    has expired is not in it. *reviews* says whether review loops are on. A
+    read that fails raises: an empty list says that nothing waits.
     """
-    config = get_config()
     rows = [(chat, kind, _time(at), _time(ends)) for chat, kind, at, ends in await db.list_pending_asks()]
     # A plan waits for as many days as it holds its chat in "Needs you".
-    days = config.sessions.plan_attention_days
-    for chat, at in await db.list_pending_plan_times():
-        since = _time(at)
-        rows.append((chat, "plan", since, since + timedelta(days=days) if since and days else None))
+    days = get_config().sessions.plan_attention_days
+    rows += [
+        (chat, "plan", _time(at), _time(at, days) if days else None) for chat, at in await db.list_pending_plan_times()
+    ]
     # From the database, because after a failed start there is no service to ask.
-    if config.workflows.enabled and config.workflows.review_loop.enabled:
+    if reviews:
         rows += [(chat, "review", _time(at), None) for chat, at in await db.list_waiting_review_loops()]
     rows += [(chat, "input", ask.asked_at, ask.expires_at) for chat, asks in get_pending().items() for ask in asks]
 
@@ -123,14 +124,18 @@ async def waiting_items(db: Database) -> tuple[tuple[PlatformAttentionItem, ...]
     return tuple(named[:MAX_ATTENTION_ITEMS]), len(found) > min(len(named), MAX_ATTENTION_ITEMS)
 
 
-def _time(value: Any) -> datetime | None:
-    """A time of the database, which is UTC when it names no zone, or ``None``
-    when it is no time: the agent can write the expiry of an approval as any text."""
+def _time(value: Any, days: int = 0) -> datetime | None:
+    """A time of the database, which is UTC when it names no zone, and *days* later.
+
+    ``None`` when it is no time that a report can have: the agent can write
+    the expiry of an approval as any text.
+    """
     try:
         time = datetime.fromisoformat(value)
-        return (time if time.tzinfo else time.replace(tzinfo=UTC)).astimezone(UTC)
+        time = (time if time.tzinfo else time.replace(tzinfo=UTC)).astimezone(UTC) + timedelta(days=days)
     except (TypeError, ValueError, OverflowError):
         return None
+    return time if time.year >= MIN_ATTENTION_YEAR else None
 
 
 def _title(chat: dict[str, Any]) -> str | None:
@@ -163,10 +168,13 @@ class AttentionReporter:
         self._operations = operations
         self._db = db
         self._task: asyncio.Task | None = None
+        # Review loops are on or off until a restart, as their service.
+        workflows = get_config().workflows
+        self._reviews = workflows.enabled and workflows.review_loop.enabled
         # An event says that the list can differ.
         self._event = asyncio.Event()
-        # A stream offers the operation, or did and can come back (see _offer).
-        self._offered = False
+        # The connection that offers the operation, or did and can come back (see _offer).
+        self._offered: uuid.UUID | None = None
         # The newest list, when it was read first, and its generation.
         self._list: tuple[tuple[PlatformAttentionItem, ...], bool] | None = None
         self._read_at = datetime.now(UTC)
@@ -218,7 +226,7 @@ class AttentionReporter:
             with keep_awake(LEASE_ATTENTION), contextlib.suppress(TimeoutError):
                 async with asyncio.timeout(HOLD_SECONDS):
                     await self._deliver()
-            self._offered = bool(self._operations.streams.connections(PLATFORM_ATTENTION))
+            self._offered = min(self._operations.streams.connections(PLATFORM_ATTENTION), default=None)
         elif self._due():
             await self._send()
         await self._pause()
@@ -229,11 +237,13 @@ class AttentionReporter:
 
         While the streams of an earlier offer are away, as after a wake, an
         event ends the wait too: a change then holds the machine until a
-        stream is back. A hold that ends without one ends this as well.
+        stream is back. A hold that ends without one ends this as well, and so
+        does a stream on which the connection offers the operation no more.
         """
         streams = self._operations.streams
-        while not streams.connections(PLATFORM_ATTENTION):
-            if not self._offered:
+        while not (offered := streams.connections(PLATFORM_ATTENTION)):
+            if self._offered is None or streams.capabilities_for(self._offered) is not None:
+                self._offered = None
                 await streams.wait_for_change(None)
                 continue
             if self._event.is_set():
@@ -242,11 +252,13 @@ class AttentionReporter:
             try:
                 await asyncio.sleep(0)  # until both wait, so that no stream is missed
                 if not streams.connections(PLATFORM_ATTENTION):
-                    await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
+                    done, _ = await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
+                    for wait in done:
+                        wait.result()  # a wait that failed ends the step
             finally:
                 for wait in waits:
                     wait.cancel()
-        self._offered = True
+        self._offered = min(offered)
 
     async def _pause(self) -> None:
         """Wait for an event and what comes with it, for a try, or for the next comparison."""
@@ -258,7 +270,7 @@ class AttentionReporter:
     async def _changed(self) -> bool:
         """Read the list. True when it differs, and then it has a higher generation."""
         self._event.clear()
-        newest = await waiting_items(self._db)
+        newest = await waiting_items(self._db, self._reviews)
         if newest == self._list:
             return False
         self._list, self._read_at = newest, datetime.now(UTC)
@@ -283,10 +295,13 @@ class AttentionReporter:
             await self._send()
             if self._retry_at < math.inf:
                 await asyncio.sleep(self._retry_at - asyncio.get_running_loop().time())
-            elif self._event.is_set():
+                continue
+            # An event since the list was read can name a newer one, also an
+            # event during the comparison for the event before it.
+            while self._event.is_set():
                 await asyncio.sleep(COLLECT_SECONDS)
-                if not await self._changed():
-                    return
+                if await self._changed():
+                    break
             else:
                 return
 
@@ -327,13 +342,12 @@ class AttentionReporter:
             self._report_failures.failed("the answer is not one to this list")
             return
         self._report_failures.succeeded()
+        self._retry_at, self._delay = math.inf, RETRY_SECONDS
         if answer.outcome == "stale":
             # The platform has another list, as after a clock that was set
             # back. This one is newer: one process reports for the agent.
             self._generation = answer.generation + 1
-            self._retry_at = loop.time() + delay
-        else:
-            self._retry_at, self._delay = math.inf, RETRY_SECONDS
+            self._retry_at = loop.time() + RETRY_SECONDS
 
 
 __all__ = ["AttentionReporter", "waiting_items"]

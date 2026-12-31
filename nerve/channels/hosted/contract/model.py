@@ -145,6 +145,8 @@ MAX_ATTENTION_TITLE_BYTES = 240
 MAX_ATTENTION_COUNT = 999
 MAX_ATTENTION_GENERATION = 2**53 - 1
 MAX_ATTENTION_BYTES = 12 * 1024
+# The year of an RFC 3339 time has four digits, and the zero time is no time.
+MIN_ATTENTION_YEAR = 1000
 # The provider that says the agent accepts one record of each comment, review
 # and description of a GitHub thread (:data:`THREAD_ITEM_RECORD_TYPE`). Its
 # subscription names only the provider, with empty filters, as for email.
@@ -1217,8 +1219,7 @@ class PlatformAttentionOperation:
             if not 1 <= item.count <= MAX_ATTENTION_COUNT:
                 reject(RejectionReason.LIMIT_EXCEEDED, "platform attention count is out of range")
             times += [item.since] if item.expires_at is None else [item.since, item.expires_at]
-        # The year of an RFC 3339 time has four digits, and the zero time is no time.
-        if any(time.tzinfo is None or time.year < 1000 for time in times):
+        if any(time.tzinfo is None or time.year < MIN_ATTENTION_YEAR for time in times):
             malformed("platform attention has a time that is not valid")
 
 
