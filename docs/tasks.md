@@ -56,7 +56,7 @@ An install that existed before has the earlier `task-planner` prompt in its `con
 
 A client can start the work on a task without a plan: `POST /api/tasks/{id}/start` ([api.md](api.md#post-apitasksidstart)). It makes a new chat with the title of the task, moves the task to `in_progress` and writes a note with a link to the chat. The agent gets the text of the task, a note of the person when there is one, and full tool access. It can propose a plan first, and then waits for the decision ([plans.md](plans.md)).
 
-A task that is `done` is refused, and so is a task with a plan that waits for a decision, or with a chat that works on it now. When the chat cannot start, there is no chat and the task has its old status.
+A task that is `done` is refused, and so is a task with a plan that waits for a decision, or with a chat that works on it now. When Nerve stops before the first turn, the task goes back to its old status with a note, and the chat stays empty.
 
 ## Agent Tools
 

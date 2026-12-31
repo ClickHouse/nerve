@@ -2255,21 +2255,23 @@ Response: { "task": { "id": "2026-03-01-fix-bug", "status": "in_progress", "revi
   after the change.
 - **Chat**: a new session with the title of the task, the `trigger` `chat`, the
   `origin_label` "Started from a task" and the task in
-  `origin_detail.task_id`. The response comes before its first turn.
+  `origin_detail.task_id`. Its first turn runs in the background: it can start
+  before you get the response.
   [`GET /api/tasks/{id}`](#get-apitasksid) lists it as `implemented`, also when
   the agent did not change the task.
 - **First message**: the text of the task, the `note` and short instructions. The
   agent does the work. When the task is large, risky or not clear, it proposes a
   plan first and waits for the decision.
 
-Two problems show only after the response:
+Two problems do not show in the response:
 
-- The first turn fails, for example because a Claude model does not exist. The
-  chat shows the error and the task stays `in_progress`. The work can start
-  again.
-- Nerve shuts down before the first turn. The chat is deleted, and the task goes
-  back to the status that it had before, with a note. When somebody gave the
-  task another status in the meantime, it keeps that one.
+- The first turn fails, for example because a Claude model does not exist, or
+  because the request names no `backend` and `agent.backend` is not available:
+  only a `backend` in the request is checked. The chat shows the error and the
+  task stays `in_progress`. The work can start again.
+- Nerve shuts down before the first turn. The chat stays without a message, and
+  the task goes back to the status that it had before, with a note. When somebody
+  gave the task another status in the meantime, it keeps that one.
 
 | Status | `detail` | When |
 |---|---|---|
@@ -2280,7 +2282,7 @@ Two problems show only after the response:
 | `409` | `{message, reason: "plan_pending", plan_id}` | A plan of the task waits for a decision |
 | `409` | `{message, reason: "working", session_id}` | A chat that a plan or this route started for the task runs now |
 | `409` | `{message, reason: "invalid_status"}` | A person deleted the status `in_progress` |
-| `503` | `<Backend> is unavailable: <reason>` | The selected backend is not available |
+| `503` | `<Backend> is unavailable: <reason>` | The `backend` of the request is not available |
 | `503` | `Nerve is shutting down and did not run this message. Send it again when Nerve is back.` | The engine drains |
 
 ```json
