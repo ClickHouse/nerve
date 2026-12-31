@@ -11,10 +11,13 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal
 
-from pydantic import MISSING, BaseModel, Field
+from pydantic import MISSING, BaseModel, BeforeValidator, Field, StrictBool, TypeAdapter
 
 from nerve.agent.agents.model import AgentKind, AgentStatus, Attention, EndReason
 from nerve.gateway.routes.tasks import Task
+
+# Literal[True] alone also takes 1, because 1 == True.
+OnlyTrue = Annotated[Literal[True], BeforeValidator(TypeAdapter(StrictBool).validate_python)]
 
 
 class QueueEntryView(BaseModel):
@@ -244,13 +247,21 @@ class SessionStatusEvent(SessionEvent):
     history_expired: bool
     buffered_events: list[dict[str, Any]] | MISSING = Field(
         MISSING,
-        description="Only while a turn runs: its events from the start, also those that have no model",
+        description=(
+            "Only while a turn runs: its last events, at most 10,000, also those that have no "
+            "model. Changes of agents and of the queue are not in it: agents has their state"
+        ),
     )
     agents: AgentSnapshot
 
 
 class SessionNotFoundEvent(SessionEvent):
     type: Literal["session_not_found"]
+    session_id: str = Field(description="The value that the client sent, unchanged")
+
+
+class PongEvent(BaseModel):
+    type: Literal["pong"]
 
 
 class UserMessageEvent(SessionEvent):
@@ -335,6 +346,9 @@ class StoppedEvent(SessionEvent):
 
 class ErrorEvent(SessionEvent):
     type: Literal["error"]
+    session_id: str = Field(
+        description="When Nerve refused a message, the value that the client sent, unchanged",
+    )
     error: str
     client_msg_id: str | None | MISSING = Field(
         MISSING, description="Only when Nerve refused a message. A running turn goes on",
@@ -450,10 +464,10 @@ class NotificationEvent(SessionEvent):
         MISSING, description="The text of the button for each option of an approval",
     )
     metadata: dict[str, Any] | MISSING = MISSING
-    silent: Literal[True] | MISSING = MISSING
-    redelivered: Literal[True] | MISSING = MISSING
+    silent: OnlyTrue | MISSING = MISSING
+    redelivered: OnlyTrue | MISSING = MISSING
     redelivery_count: int | MISSING = MISSING
-    silenced: Literal[True] | MISSING = MISSING
+    silenced: OnlyTrue | MISSING = MISSING
     silenced_by: str | MISSING = MISSING
     silence_reason: str | MISSING = MISSING
     silence_pattern: str | MISSING = MISSING
@@ -511,6 +525,7 @@ class CronRunEvent(BaseModel):
 LiveEvent = Annotated[
     SessionStatusEvent
     | SessionNotFoundEvent
+    | PongEvent
     | UserMessageEvent
     | SteerDeliveredEvent
     | AnswerInjectedEvent

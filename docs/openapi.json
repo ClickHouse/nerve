@@ -2146,6 +2146,7 @@
             "type": "string"
           },
           "session_id": {
+            "description": "When Nerve refused a message, the value that the client sent, unchanged",
             "title": "Session Id",
             "type": "string"
           },
@@ -2295,6 +2296,7 @@
             "notification_dismissed": "#/components/schemas/NotificationDismissedEvent",
             "notification_expired": "#/components/schemas/NotificationExpiredEvent",
             "plan_summary": "#/components/schemas/PlanSummaryEvent",
+            "pong": "#/components/schemas/PongEvent",
             "queue_update": "#/components/schemas/QueueUpdateEvent",
             "review_loop_update": "#/components/schemas/ReviewLoopUpdateEvent",
             "session_agents": "#/components/schemas/SessionAgentsEvent",
@@ -2324,6 +2326,9 @@
           },
           {
             "$ref": "#/components/schemas/SessionNotFoundEvent"
+          },
+          {
+            "$ref": "#/components/schemas/PongEvent"
           },
           {
             "$ref": "#/components/schemas/UserMessageEvent"
@@ -4356,6 +4361,20 @@
         "title": "PlanVersionList",
         "type": "object"
       },
+      "PongEvent": {
+        "properties": {
+          "type": {
+            "const": "pong",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "title": "PongEvent",
+        "type": "object"
+      },
       "QueueEntryView": {
         "description": "A message that waits for the end of the running turn.",
         "properties": {
@@ -5015,6 +5034,7 @@
       "SessionNotFoundEvent": {
         "properties": {
           "session_id": {
+            "description": "The value that the client sent, unchanged",
             "title": "Session Id",
             "type": "string"
           },
@@ -5107,7 +5127,7 @@
             "$ref": "#/components/schemas/AgentSnapshot"
           },
           "buffered_events": {
-            "description": "Only while a turn runs: its events from the start, also those that have no model",
+            "description": "Only while a turn runs: its last events, at most 10,000, also those that have no model. Changes of agents and of the queue are not in it: agents has their state",
             "items": {
               "additionalProperties": true,
               "type": "object"

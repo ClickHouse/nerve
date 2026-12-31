@@ -152,7 +152,7 @@ def check_event(event):
     if model:
         try:
             model.model_validate_json(json.dumps(event), strict=True, extra="forbid")
-        except ValidationError as error:
+        except (TypeError, ValueError) as error:  # of json.dumps too
             _WRONG_EVENTS.append(f"The event {event['type']} does not fit its model: {error}")
 
 
@@ -173,9 +173,10 @@ WebSocket.send_json = _send_json_and_check
 
 
 @pytest.fixture(autouse=True)
-def _events_fit_their_models():
+def wrong_events():
+    """The errors of check_event in this test. One that stays fails the test."""
     _WRONG_EVENTS.clear()
-    yield
+    yield _WRONG_EVENTS
     assert not _WRONG_EVENTS, "\n".join(_WRONG_EVENTS)
 
 

@@ -1,11 +1,13 @@
-"""docs/openapi.json and the check that keeps its answer models true."""
+"""docs/openapi.json and the checks that keep its models true."""
 
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
 
+from nerve.agent.streaming import broadcaster, emit_task_event
 from scripts.write_openapi import FILE, render
+from tests.conftest import check_event
 
 
 def test_the_file_is_up_to_date():
@@ -44,3 +46,39 @@ def test_an_answer_that_does_not_fit_its_model_fails(status, part, field):
     message = str(failure.value)
     assert f"GET /parts/{{part_id}} answered {status}" in message
     assert f"for Answer\n{field}\n" in message
+
+
+@pytest.mark.asyncio
+async def test_an_event_that_is_no_json_is_wrong_and_the_send_still_runs(wrong_events):
+    sent = []
+
+    async def listener(_channel, event):
+        sent.append(event["type"])
+
+    await broadcaster.register("__global__", "test", listener)
+    try:
+        await emit_task_event({"title": object()}, "created")
+    finally:
+        await broadcaster.unregister("__global__", "test")
+
+    assert sent == ["task_updated"]
+    (error,) = wrong_events
+    assert "The event task_updated does not fit its model" in error
+    assert "not JSON serializable" in error
+    wrong_events.clear()
+
+
+@pytest.mark.parametrize("flag", ["silent", "redelivered", "silenced"])
+def test_a_number_is_wrong_for_a_flag_of_an_event(wrong_events, flag):
+    event = {
+        "type": "notification", "session_id": "s1", "notification_id": "n1",
+        "notification_type": "notify", "title": "T", "body": "B", "priority": "normal",
+        "options": None,
+    }
+    check_event(event | {flag: True})
+    assert wrong_events == []
+
+    check_event(event | {flag: 1})
+    (error,) = wrong_events
+    assert f"1 validation error for NotificationEvent\n{flag}\n" in error
+    wrong_events.clear()

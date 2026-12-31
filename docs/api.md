@@ -4108,7 +4108,8 @@ those for another session. Events marked *global* go to every socket.
 // (null while its own does; the web UI names it in the chat header), whether the agent
 // no longer has the chat's earlier messages (history_expired: the backend
 // deleted the conversation; the web UI says so above the composer and offers
-// no fork), the agent snapshot, and the turn's buffered events when a turn runs
+// no fork), the agent snapshot, and, when a turn runs, its last buffered
+// events (at most 10,000: the start of a long turn is not in them)
 { type: "session_status", session_id: "abc123", is_running: true, status: "active", serving_model: null, history_expired: false, buffered_events?: [...], agents: AgentSnapshot }
 { type: "session_switched", session_id: "abc123" }
 // The answer to a switch_session that names a session that does not exist: a
@@ -4244,7 +4245,7 @@ those for another session. Events marked *global* go to every socket.
 // ... with silenced and the rule: a silence rule keeps the item from the other channels. Show it without a toast and without sound
 { type: "notification", …, redelivered: true, redelivery_count: 1 }
 { type: "notification", …, silenced: true, silenced_by: "sil-…", silence_reason: "…", silence_pattern: "…" }
-{ type: "notification_answered", notification_id: "…", session_id: "…", answer: "…", answered_by: "…", answered_by_actor?: "…", answered_at?: "…" | null, actor_id: "…" | null, approval_status?: "answered" | "snoozed", dispatch_ok?: true, snooze_until?: "…" }
+{ type: "notification_answered", notification_id: "…", session_id: "…", answer: "…", answered_by: "…", answered_by_actor?: "…", answered_at?: "…" | null, actor_id: "…" | null, approval_status?: "answered" | "snoozed", dispatch_ok?: boolean, snooze_until?: "…" }
 // answered_at: the stored answer time (ISO 8601). answered_by_actor: the user of the chat channel that answered, as the channel names it.
 // The answer to an approval has approval_status and dispatch_ok (false: its action failed). A snoozed one has snooze_until and no
 // answered_at. When a review loop closes its own card, the event has none of these fields.

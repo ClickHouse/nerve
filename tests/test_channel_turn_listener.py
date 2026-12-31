@@ -298,11 +298,9 @@ async def test_a_channel_message_queued_behind_a_web_turn_gets_only_its_own_repl
     try:
         await _wait_queued(engine, 1)
         # The web turn asks its person a question while the channel waits.
-        await broadcaster.broadcast(SID, {
-            "type": "interaction", "session_id": SID, "interaction_id": "int-web",
-            "interaction_type": "question", "tool_name": "AskUserQuestion",
-            "tool_input": {"questions": []}, "agent": None,
-        })
+        await broadcaster.broadcast_interaction(
+            SID, "question", "int-web", "AskUserQuestion", {"questions": []},
+        )
         client.release()
         assert await asyncio.wait_for(web, timeout=5) == "reply to web question"
         assert chat.sent == []
