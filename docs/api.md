@@ -7,8 +7,10 @@ Unless noted otherwise, endpoints require a JWT in the `Authorization: Bearer
 
 [openapi.json](openapi.json) is an OpenAPI file from which a client can make its
 types. It has only the routes that have a model for their answer, and only the
-answers that have one: most of the [task](#tasks) routes, the
-[accounts](#accounts), and some others. A route gets into the file with a
+answers that have one: most of the routes for [tasks](#tasks),
+[notifications](#notifications), [plans](#plans) and cron jobs, the
+[models](#models), the [actors](#actors), the [accounts](#accounts), the list of
+the [skills](#skills), and some others. A route gets into the file with a
 `response_model`, or with a model in `responses`. After a change of such a route
 or model, write the file again: `uv run python scripts/write_openapi.py`. A test
 fails until you do. The tests also check that each answer fits its model.
