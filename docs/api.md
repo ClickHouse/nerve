@@ -2289,11 +2289,16 @@ Two problems do not show in the response:
 409: { "detail": { "message": "Chat 5c2e9a1f works on the task now.", "reason": "working", "session_id": "5c2e9a1f" } }
 ```
 
-A request that gets one of these errors changes nothing. Two requests at the
-same time make one chat: the other request gets `working`. A chat runs while one
-of its turns runs, and its first turn counts from the response. A chat that
-waits for the next message does not run, so the work can start again in a new
-chat.
+A request that gets one of these errors changes nothing, except when the server
+cannot change the task after it made the chat: a `500`, or `invalid_status` when a
+person deletes the status at that moment. Then no turn runs, the chat stays
+without a message, and the work can start again in a new chat. After a `500`, the
+note with the link to the chat can be in the text of the task.
+
+Two requests at the same time make one chat while the first one runs: the other
+request gets `working`. A chat runs while one of its turns runs, and its first
+turn counts from the response. A chat that waits for the next message does not
+run, so the work can start again in a new chat.
 
 #### `GET /api/tasks/{id}/events?limit=200`
 
