@@ -7,6 +7,8 @@ import asyncio
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, StrictInt
 
+from nerve.agent.plan_service import TaskNotFound, TaskStartRefused, start_task
+from nerve.agent.session_options import SessionOptionsError
 from nerve.agent.streaming import emit_task_event
 from nerve.config import ensure_path_not_tracked_config, get_config
 from nerve.db.task_statuses import STATUS_NAME_RE, TERMINAL_STATUS, normalize_color
@@ -73,6 +75,14 @@ class TaskMoveRequest(BaseModel):
     status: str | None = None
     before_id: str | None = None
     after_id: str | None = None
+
+
+class TaskStartRequest(BaseModel):
+    """``backend`` and ``model``: both or neither, as for a plan approval."""
+
+    backend: str | None = None
+    model: str | None = None
+    note: str = ""
 
 
 class TaskCommentRequest(BaseModel):
@@ -313,6 +323,28 @@ async def _move_task(task_id: str, req: TaskMoveRequest, actor: Actor) -> dict:
 
     await emit_task_event(moved, "moved")
     return {"task": moved}
+
+
+@router.post("/api/tasks/{task_id}/start")
+async def start_task_route(
+    task_id: str,
+    req: TaskStartRequest | None = None,
+    actor: Actor = Depends(require_auth),
+):
+    """Start a new chat that works on the task."""
+    deps = get_deps()
+    req = req or TaskStartRequest()
+    try:
+        return await start_task(
+            deps.db, deps.engine, task_id, actor=actor,
+            backend=req.backend, model=req.model, note=req.note,
+        )
+    except TaskNotFound:
+        raise HTTPException(status_code=404, detail="Task not found")
+    except TaskStartRefused as exc:
+        raise HTTPException(status_code=409, detail=exc.detail) from exc
+    except SessionOptionsError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
 
 
 @router.get("/api/sessions/{session_id}/tasks")
