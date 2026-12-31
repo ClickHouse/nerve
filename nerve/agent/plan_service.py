@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, NoReturn
 
@@ -31,9 +32,11 @@ from nerve import notes
 from nerve.agent.session_options import SessionOptionsError, resolve_session_options
 from nerve.identity import attribution_for
 from nerve.session_origin import plan_origin
+from nerve.tasks.locks import task_mutation
 
 if TYPE_CHECKING:
     from nerve.agent.engine import AgentEngine
+    from nerve.agent.tools import ToolContext
     from nerve.db import Database
     from nerve.identity import ActorOrId
 
@@ -65,11 +68,10 @@ _REVISION_PROMPT_TEMPLATE = (
 )
 
 
-def _with_note(plan_id: str, action: str, prompt: str) -> str:
+def _with_note(topic: str, prompt: str) -> str:
     """``prompt`` below the note that says that Nerve wrote it. Titles, task
     files, plans and feedback in it are other people's words, so it is
     defused; the run needs ``turn_options(composed=True)``."""
-    topic = f"plan {notes.words(plan_id)}, {action}"
     return f"{notes.written_by_nerve(topic)}\n{notes.defuse(prompt)}"
 
 
@@ -260,7 +262,7 @@ async def request_plan_revision(
     })
 
     # 3. Build the revision prompt from the shared template.
-    prompt = _with_note(plan_id, "revise", _REVISION_PROMPT_TEMPLATE.format(
+    prompt = _with_note(f"plan {notes.words(plan_id)}, revise", _REVISION_PROMPT_TEMPLATE.format(
         plan_id=plan_id,
         task_title=task["title"],
         feedback=feedback,
@@ -381,6 +383,91 @@ async def _mark_failed(db: "Database", plan: dict) -> None:
         logger.exception("Failed to mark plan %s as failed", plan["id"])
 
 
+async def _chat_options(
+    engine: "AgentEngine", backend: str | None, model: str | None,
+) -> dict:
+    """The checked ``backend``, ``model`` and ``metadata`` of a new chat, for
+    ``get_or_create``. Raises :class:`SessionOptionsError`, also for only one
+    of the two; with neither, the chat gets the defaults."""
+    if backend is None and model is None:
+        return {"backend": None, "model": None, "metadata": None}
+    if not (backend and backend.strip() and model and model.strip()):
+        raise SessionOptionsError("Select both a backend and a model.")
+    options = await resolve_session_options(
+        engine, backend=backend, model=model, effort=None, cwd=None,
+        source="web", make_cwd=False,
+    )
+    return {
+        "backend": options.backend, "model": options.model,
+        "metadata": options.metadata,
+    }
+
+
+async def _task_text(ctx: "ToolContext", task: dict) -> str:
+    """The text of the task's markdown file, empty when there is none.
+
+    Resolved against the legacy ToolContext workspace (init_tools sets it to
+    config.workspace), the same field request_plan_revision relies on.
+    """
+    workspace = getattr(ctx, "workspace", None)
+    if not (workspace and task.get("file_path")):
+        return ""
+    task_file = workspace / task["file_path"]
+    if not task_file.exists():
+        return ""
+    return await asyncio.to_thread(task_file.read_text, encoding="utf-8")
+
+
+def _run_in_background(
+    db: "Database",
+    engine: "AgentEngine",
+    session_id: str,
+    prompt: str,
+    *,
+    on_refused: Callable[[], Awaitable[None]],
+    on_failed: Callable[[], Awaitable[None]],
+) -> None:
+    """Run ``prompt`` as the first turn of a new chat, in the background.
+
+    ``on_refused``: a drain started after the caller's own check, so the turn
+    did not run. ``on_failed``: the turn failed.
+    """
+
+    async def _run() -> None:
+        from nerve.agent.engine import NotAcceptingTurnsError, turn_options
+
+        try:
+            # ``run`` returns normally for a failed turn too; the watch has
+            # the turn's outcome.
+            with engine.watch_turns(session_id) as turn, turn_options(composed=True):
+                await engine.run(
+                    session_id=session_id, user_message=prompt, source="web",
+                    # Nerve assembles the prompt, so the turn is the
+                    # instance's own work even though a decision of somebody
+                    # started it. The session carries who decided.
+                    actor=db.system_actor,
+                )
+        except NotAcceptingTurnsError:
+            logger.info("Chat %s: first turn refused, Nerve is draining", session_id)
+            await on_refused()
+        except Exception:
+            logger.exception("Chat %s: first turn failed", session_id)
+            await on_failed()
+        else:
+            if turn.outcome is not None and turn.outcome.status == "failed":
+                logger.warning(
+                    "Chat %s: first turn failed: %s", session_id, turn.outcome.error,
+                )
+                await on_failed()
+
+    run = asyncio.create_task(_run())
+    # Register with the engine so a manual /stop can cancel a stuck chat.
+    # FakeEngine (tests) has no register_task.
+    register = getattr(engine, "register_task", None)
+    if register:
+        register(session_id, run)
+
+
 async def approve_plan(
     db: "Database",
     engine: "AgentEngine",
@@ -457,28 +544,11 @@ async def approve_plan(
 
     _require_accepting_turns(engine)
 
-    metadata = None
-    if backend is not None or model is not None:
-        if not (backend and backend.strip() and model and model.strip()):
-            raise SessionOptionsError("Select both a backend and a model.")
-        options = await resolve_session_options(
-            engine, backend=backend, model=model, effort=None, cwd=None,
-            source="web", make_cwd=False,
-        )
-        backend, model, metadata = options.backend, options.model, options.metadata
+    options = await _chat_options(engine, backend, model)
 
     now = datetime.now(timezone.utc).isoformat()
     plan_type = plan.get("plan_type", "generic")
     impl_session_id = f"impl-{str(uuid.uuid4())[:8]}"
-
-    claimed = await db.compare_and_update_plan(
-        plan_id, expect_status="pending",
-        status="implementing", reviewed_at=now, impl_session_id=impl_session_id,
-        attribution=attribution_for(actor, cause),
-    )
-    if not claimed:
-        await _raise_not_pending(db, plan_id, "approved")
-
     # The legacy ToolContext (db/engine overridden with the handed-in
     # instances) is the same pattern request_plan_revision relies on, so
     # tests with a config-less FakeEngine keep working.
@@ -486,88 +556,58 @@ async def approve_plan(
         _legacy_ctx(caller_session_id), db=db, engine=engine,
         actor=actor, cause=cause,
     )
-    try:
-        await engine.sessions.get_or_create(
-            impl_session_id, title=f"Implement: {task['title']}", source="web",
-            backend=backend, model=model, metadata=metadata,
-            actor=actor, cause=cause,
-            origin=plan_origin(plan_id, plan["task_id"]),
+
+    # Under the task's lock from the claim until the turn is registered, so
+    # that start_task sees either a plan that waits or a chat that runs.
+    async with task_mutation(plan["task_id"]):
+        claimed = await db.compare_and_update_plan(
+            plan_id, expect_status="pending",
+            status="implementing", reviewed_at=now, impl_session_id=impl_session_id,
+            attribution=attribution_for(actor, cause),
         )
-        await task_update_handler(task_ctx, {
-            "task_id": plan["task_id"],
-            "status": "in_progress",
-            "note": (
-                f"Plan {plan_link(plan_id)} approved. Implementation started "
-                f"in session {session_link(impl_session_id)}."
-            ),
-        })
+        if not claimed:
+            await _raise_not_pending(db, plan_id, "approved")
 
-        # Read the task file for the implementation prompt. Resolve against
-        # the legacy ToolContext workspace (init_tools sets it to
-        # config.workspace), the same field request_plan_revision relies on.
-        task_content = ""
-        workspace = getattr(task_ctx, "workspace", None)
-        if task.get("file_path") and workspace:
-            task_file = workspace / task["file_path"]
-            if task_file.exists():
-                task_content = await asyncio.to_thread(
-                    task_file.read_text, encoding="utf-8",
-                )
-
-        prompt = _with_note(
-            plan_id, "implement",
-            _build_impl_prompt(task, task_content, plan_type, plan["content"]),
-        )
-    except Exception:
-        # Nothing has been dispatched yet, so hand the plan back to review.
-        await _revert_plan(
-            db, plan, "implementing",
-            impl_session_id=plan.get("impl_session_id"),
-        )
-        raise
-    await db.dismiss_plan_notifications(
-        plan["task_id"], attribution=attribution_for(actor, cause),
-    )
-
-    async def _run_impl():
-        from nerve.agent.engine import NotAcceptingTurnsError, turn_options
-
-        try:
-            # ``run`` returns normally for a failed turn too; the watch has
-            # the turn's outcome.
-            with engine.watch_turns(impl_session_id) as turn, turn_options(composed=True):
-                await engine.run(
-                    session_id=impl_session_id, user_message=prompt, source="web",
-                    # Nerve assembles the prompt from the task file and the
-                    # approved plan, so the turn is the instance's own work
-                    # even though an approval started it. The session
-                    # carries who approved.
-                    actor=db.system_actor,
-                )
-        except NotAcceptingTurnsError:
-            # A drain started after the check above. The implementation did
-            # not start, so the plan can be approved again after the restart.
-            logger.info("Plan %s: implementation refused, Nerve is draining", plan_id)
+        async def _back_to_review() -> None:
             await _revert_plan(
                 db, plan, "implementing",
                 impl_session_id=plan.get("impl_session_id"),
             )
-        except Exception:
-            logger.exception("Implementation session %s failed", impl_session_id)
-            await _mark_failed(db, plan)
-        else:
-            if turn.outcome is not None and turn.outcome.status == "failed":
-                logger.warning(
-                    "Plan %s: implementation turn failed: %s", plan_id, turn.outcome.error,
-                )
-                await _mark_failed(db, plan)
 
-    impl_task = asyncio.create_task(_run_impl())
-    # Register with the engine so a manual /stop can cancel a stuck impl
-    # session. FakeEngine (tests) has no register_task — guard for it.
-    register = getattr(engine, "register_task", None)
-    if register:
-        register(impl_session_id, impl_task)
+        try:
+            await engine.sessions.get_or_create(
+                impl_session_id, title=f"Implement: {task['title']}", source="web",
+                **options,
+                actor=actor, cause=cause,
+                origin=plan_origin(plan_id, plan["task_id"]),
+            )
+            await task_update_handler(task_ctx, {
+                "task_id": plan["task_id"],
+                "status": "in_progress",
+                "note": (
+                    f"Plan {plan_link(plan_id)} approved. Implementation started "
+                    f"in session {session_link(impl_session_id)}."
+                ),
+            })
+            prompt = _with_note(
+                f"plan {notes.words(plan_id)}, implement",
+                _build_impl_prompt(
+                    task, await _task_text(task_ctx, task), plan_type, plan["content"],
+                ),
+            )
+        except Exception:
+            # Nothing has been dispatched yet, so hand the plan back to review.
+            await _back_to_review()
+            raise
+        await db.dismiss_plan_notifications(
+            plan["task_id"], attribution=attribution_for(actor, cause),
+        )
+        _run_in_background(
+            db, engine, impl_session_id, prompt,
+            # The plan can be approved again after the restart.
+            on_refused=_back_to_review,
+            on_failed=lambda: _mark_failed(db, plan),
+        )
 
     logger.info(
         "Plan approved: plan=%s task=%s impl=%s",
