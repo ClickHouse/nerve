@@ -280,7 +280,6 @@ def harness(tmp_path, monkeypatch):
     engine.registry = MagicMock()
     engine.router = MagicMock()
     engine.set_notification_service = MagicMock()
-    engine.resume_enrolled_sessions = AsyncMock(return_value=0)
     monkeypatch.setattr(gw, "AgentEngine", lambda cfg, db: engine)
     monkeypatch.setattr(gw, "init_langfuse", lambda cfg: None)
     monkeypatch.setattr(gw, "init_deps", lambda *a, **k: None)

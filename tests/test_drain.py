@@ -206,6 +206,10 @@ class _FakeDrainEngine:
         self.release = asyncio.Event()
         self.error: Exception | None = None
         self.stop_accepting_turns = MagicMock()
+        self.note_stop_signal = MagicMock()
+        self.running: set[str] = set()
+        self.sessions = MagicMock(get_running_ids=lambda: self.running)
+        self.db = MagicMock(log_session_event=AsyncMock())
 
     async def drain(self, timeout: float) -> bool:
         self.timeouts.append(timeout)
@@ -301,8 +305,13 @@ class TestDrainingServer:
         assert server.should_exit
         assert engine.timeouts == []
 
+        engine.running = {"s1"}
+
         async def _connections_closed(self, sockets=None):
+            engine.note_stop_signal.assert_called_once()
             engine.stop_accepting_turns.assert_called_once()
+            # The next start continues the turn that this stop cuts.
+            engine.db.log_session_event.assert_awaited_once_with("s1", "restart_cut")
 
         monkeypatch.setattr(uvicorn.Server, "shutdown", _connections_closed)
         await server.shutdown()

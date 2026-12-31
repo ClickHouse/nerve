@@ -818,7 +818,8 @@ async def test_resume_after_restart_keeps_the_session_cause(
     queue = tmp_path / "resume-after-restart"
     queue.write_text(f"{session_id}\n")
     with patch("nerve.agent.engine.RESUME_QUEUE_FILE", queue):
-        assert await install.engine.resume_enrolled_sessions() == 1
+        enrolled = install.engine.take_resume_queue()
+        assert await install.engine.resume_sessions(enrolled) == 1
 
     resumed = install.turns_in(session_id)[-1]
     assert resumed["cause"] == alice

@@ -359,6 +359,7 @@ class TestTheWaitForTheMainListener:
         monkeypatch.setattr(
             gw, "_engine", SimpleNamespace(
                 mark_codex_mcp_serving=mark_codex_mcp_serving, stop_accepting_turns=lambda: None,
+                sessions=SimpleNamespace(get_running_ids=lambda: set()),
             ),
         )
         await server.startup()

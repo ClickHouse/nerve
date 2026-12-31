@@ -116,7 +116,7 @@ from nerve.agent.tools import (
     ToolRegistry,
     build_default_registry,
 )
-from nerve.agent.turn_records import TurnRecord, end_unfinished_turns
+from nerve.agent.turn_records import TurnRecord, end_unfinished_turns, record_cut_turn
 # Legacy back-compat: ``init_tools`` populates ``nerve.agent.tools``'s
 # module globals so test fixtures that patch them and the shared
 # ``plan_service`` helper (which builds its ctx via ``_legacy_ctx``)
@@ -549,6 +549,8 @@ class _TurnState:
     # True once any main-chain content was received (gates CLI-crash retry);
     # sub-agent traffic never sets it.
     got_content: bool = False
+    # The row of the session has its native conversation ID.
+    native_id_stored: bool = False
     status: TurnStatus = "completed"
     error: str | None = None
     # The turn failed because the runtime's process ended on SIGTERM
@@ -3194,6 +3196,12 @@ class AgentEngine:
         """False after stop_accepting_turns(). Schedulers read this to skip work."""
         return self._accepting_turns
 
+    def note_stop_signal(self) -> None:
+        """Nerve got the signal to stop, and the runtimes may have it too: what
+        they report as stopped or failed from now on ended with Nerve. Safe in
+        a signal handler."""
+        self.agents.gateway_stopping = True
+
     def stop_accepting_turns(self) -> None:
         """Make run() refuse every new turn, and end the side questions that
         run. Running turns continue."""
@@ -4862,48 +4870,35 @@ class AgentEngine:
         if turn.total_cost_usd:
             await self.db.add_session_cost(session_id, turn.total_cost_usd)
 
-    async def resume_enrolled_sessions(self) -> int:
-        """Re-drive sessions enrolled via ``nerve restart --resume`` on startup.
-
-        The CLI appends session ids to :data:`RESUME_QUEUE_FILE` before a
-        restart. Here we read them once, delete the file immediately (so a
-        resume that itself restarts re-enrolls cleanly and no id is ever
-        re-run), then drive one internal "continue" turn per still-resumable
-        session. Ids that no longer exist, are archived, belong to another
-        runtime (satellite ``source="external"``), or have no SDK session to
-        resume are skipped. ``internal=True`` keeps the synthetic trigger out
-        of the transcript while the assistant's continuation is persisted and
-        broadcast normally, and the preserved ``sdk_session_id`` restores full
-        context via the SDK's resume — exactly like :meth:`resume_session`.
-
-        Runs as a startup background task (never blocks the event loop set-up)
-        and returns the number of sessions resumed.
-        """
+    def take_resume_queue(self) -> list[str]:
+        """The session IDs that ``nerve restart --resume`` wrote to
+        :data:`RESUME_QUEUE_FILE`, each one once. Deletes the file, so no ID
+        is resumed twice and a resumed turn that restarts Nerve can enroll
+        again."""
         try:
             raw = RESUME_QUEUE_FILE.read_text()
         except FileNotFoundError:
-            return 0
+            return []
         except OSError as e:
             logger.warning(
                 "Resume-after-restart: could not read %s: %s", RESUME_QUEUE_FILE, e,
             )
-            return 0
-
-        # Drain the queue up front so a resumed turn that triggers another
-        # restart re-enrolls into a clean file and ids are never double-run.
+            return []
         with contextlib.suppress(FileNotFoundError):
             RESUME_QUEUE_FILE.unlink()
+        return list(dict.fromkeys(filter(None, map(str.strip, raw.splitlines()))))
 
-        seen: set[str] = set()
-        ids: list[str] = []
-        for line in raw.splitlines():
-            sid = line.strip()
-            if sid and sid not in seen:
-                seen.add(sid)
-                ids.append(sid)
-        if not ids:
-            return 0
+    async def resume_sessions(self, ids: list[str]) -> int:
+        """Run one internal "continue" turn in each session, one after the
+        other, and return how many ran.
 
+        Skips an ID that no longer exists, is archived, belongs to another
+        runtime (satellite ``source="external"``), or has no SDK session to
+        resume. ``internal=True`` keeps the synthetic trigger out of the
+        transcript while the assistant's continuation is persisted and
+        broadcast normally, and the preserved ``sdk_session_id`` restores full
+        context via the SDK's resume, exactly like :meth:`resume_session`.
+        """
         resumed = 0
         for sid in ids:
             session = await self.db.get_session(sid)
@@ -5366,6 +5361,19 @@ class AgentEngine:
             return True
 
         return False
+
+    async def _store_new_native_id(self, session_id: str, client: AgentClient) -> None:
+        """Store the ID of a conversation that is in its first turn, so that
+        the session can be resumed when the process ends during that turn.
+        Never fails the turn: its end stores the ID too."""
+        try:
+            session = await self.db.get_session(session_id)
+            if session and not session.get("sdk_session_id") and client.native_session_id:
+                await self.db.update_session_fields(
+                    session_id, {"sdk_session_id": client.native_session_id},
+                )
+        except Exception as e:  # noqa: BLE001
+            logger.warning("Session %s: conversation ID not stored yet: %s", session_id, e)
 
     @staticmethod
     def _record_turn_result(event: TurnCompleted, st: _TurnState) -> None:
@@ -6331,6 +6339,8 @@ class AgentEngine:
                 next_run=next_run,
             )
             await record.end(result.outcome.status, result.outcome.error)
+            if result.outcome.terminated and self.agents.gateway_stopping:
+                await record_cut_turn(self.db, session_id)
             return result
         except asyncio.CancelledError:
             await record.end("interrupted", self._cancelled_turn_reason())
@@ -6817,6 +6827,9 @@ class AgentEngine:
                                 done = await self._process_agent_event(
                                     session_id, event, st,
                                 )
+                                if st.got_content and not st.native_id_stored:
+                                    await self._store_new_native_id(session_id, client)
+                                    st.native_id_stored = True
                                 if done:
                                     # receive_turn also stops after the
                                     # terminal event; the explicit break

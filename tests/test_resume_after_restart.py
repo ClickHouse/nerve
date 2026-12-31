@@ -1,5 +1,5 @@
 """Tests for `nerve restart --resume`: CLI enrollment + the startup drainer
-(AgentEngine.resume_enrolled_sessions)."""
+(AgentEngine.take_resume_queue and AgentEngine.resume_sessions)."""
 
 from __future__ import annotations
 
@@ -19,11 +19,11 @@ from tests.actor_rows import FAKE_SYSTEM_ACTOR
 
 
 # --------------------------------------------------------------------------- #
-#  Daemon side: AgentEngine.resume_enrolled_sessions                          #
+#  Daemon side: AgentEngine.resume_sessions                                   #
 # --------------------------------------------------------------------------- #
 
 def _engine_with(sessions_by_id: dict) -> AgentEngine:
-    """Bare AgentEngine stub exercising only resume_enrolled_sessions' deps."""
+    """Bare AgentEngine stub exercising only the deps of the two methods."""
     engine = AgentEngine.__new__(AgentEngine)
 
     async def _get_session(sid):
@@ -48,12 +48,16 @@ def _session(sid, *, status="idle", source="web", sdk="sdk-"):
     }
 
 
+async def _resume_enrolled(engine: AgentEngine) -> int:
+    return await engine.resume_sessions(engine.take_resume_queue())
+
+
 @pytest.mark.asyncio
 async def test_no_queue_file_is_noop(tmp_path):
     qf = tmp_path / "resume-after-restart"  # never created
     engine = _engine_with({})
     with patch("nerve.agent.engine.RESUME_QUEUE_FILE", qf):
-        assert await engine.resume_enrolled_sessions() == 0
+        assert await _resume_enrolled(engine) == 0
     engine.run.assert_not_awaited()
 
 
@@ -69,7 +73,7 @@ async def test_resumes_valid_session_and_drains_file(tmp_path):
 
     engine.run.side_effect = _run
     with patch("nerve.agent.engine.RESUME_QUEUE_FILE", qf):
-        n = await engine.resume_enrolled_sessions()
+        n = await _resume_enrolled(engine)
     assert n == 1
     assert not qf.exists()  # queue drained up front
     engine.run.assert_awaited_once()
@@ -96,7 +100,7 @@ async def test_skips_missing_archived_external_and_no_sdk(tmp_path):
     }
     engine = _engine_with(sessions)
     with patch("nerve.agent.engine.RESUME_QUEUE_FILE", qf):
-        n = await engine.resume_enrolled_sessions()
+        n = await _resume_enrolled(engine)
     assert n == 1
     engine.run.assert_awaited_once()
     assert engine.run.await_args.kwargs["session_id"] == "good"
@@ -108,7 +112,7 @@ async def test_dedupes_and_ignores_blank_lines(tmp_path):
     qf.write_text("S1\nS1\n  S1  \n\n")
     engine = _engine_with({"S1": _session("S1")})
     with patch("nerve.agent.engine.RESUME_QUEUE_FILE", qf):
-        n = await engine.resume_enrolled_sessions()
+        n = await _resume_enrolled(engine)
     assert n == 1
     engine.run.assert_awaited_once()
 
@@ -119,7 +123,7 @@ async def test_uses_session_source(tmp_path):
     qf.write_text("T1\n")
     engine = _engine_with({"T1": _session("T1", source="telegram")})
     with patch("nerve.agent.engine.RESUME_QUEUE_FILE", qf):
-        await engine.resume_enrolled_sessions()
+        await _resume_enrolled(engine)
     assert engine.run.await_args.kwargs["source"] == "telegram"
 
 
@@ -136,7 +140,7 @@ async def test_one_failure_does_not_block_others(tmp_path):
 
     engine.run = AsyncMock(side_effect=_run)
     with patch("nerve.agent.engine.RESUME_QUEUE_FILE", qf):
-        n = await engine.resume_enrolled_sessions()
+        n = await _resume_enrolled(engine)
     assert n == 1  # only "good" counted; "bad" swallowed
     assert engine.run.await_count == 2
     assert not qf.exists()
@@ -222,5 +226,5 @@ async def test_drainer_reads_and_deletes_only_the_isolated_queue():
     qf.write_text("S1\n")
 
     engine = _engine_with({"S1": _session("S1")})
-    assert await engine.resume_enrolled_sessions() == 1
+    assert await _resume_enrolled(engine) == 1
     assert not qf.exists()

@@ -74,7 +74,7 @@ The system prompt of every session has one short section, and that section is th
 - `wakeup`, `cron` — a scheduled turn: your own prompt (`wakeup`) or a job's follows. `loop`, `repeat`: no prompt, continue the task (`loop`: stop when done). `persistent`: later runs are `repeat`.
 - `session` — a session you started ended a turn: `session_wait`.
 - `restarted` — Nerve restarted mid-work: continue; if you caused it, check it worked.
-- `background` — listed work ended without you; partial work may remain: relaunch what you need.
+- `background` — listed work was cut off: see what remains, continue agents by ID (`SendMessage`), rerun what you need.
 - `skill` — the person started it: follow its text below, already loaded: no `skill_get`.
 - `unaddressed` — no message here is to you or mentions you: answer what is meant for you, else call `no_reply`.
 - `unsent` — your answer reaches nobody: answer with the tool it names.

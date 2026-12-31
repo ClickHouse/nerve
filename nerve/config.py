@@ -3960,6 +3960,8 @@ class SessionsConfig:
     sidebar_page_size: int = 50
     # Days a pending plan puts its session in the sidebar's "Needs you" group, counted from the proposal (0 = no limit). The Plans page still lists older plans.
     plan_attention_days: int = 7
+    # After a restart, start one turn in each session whose work the restart ended.
+    continue_after_restart: bool = True
     # The sessions that the agent starts with session_create.
     spawn: SessionSpawnConfig = field(default_factory=SessionSpawnConfig)
 
@@ -3977,6 +3979,7 @@ class SessionsConfig:
             star_project_hook=d.get("star_project_hook", False),
             sidebar_page_size=max(0, _lenient_int(d.get("sidebar_page_size"), 50)),
             plan_attention_days=max(0, _lenient_int(d.get("plan_attention_days"), 7)),
+            continue_after_restart=d.get("continue_after_restart", True),
             spawn=SessionSpawnConfig.from_dict(d.get("spawn") or {}),
         )
 
