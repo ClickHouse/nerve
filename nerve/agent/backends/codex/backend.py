@@ -69,10 +69,9 @@ from nerve.agent.backends.images import validate_image_data
 from nerve.agent.effort import PERSISTENT
 from nerve.agent.interactive import defer_idle_timeout
 from nerve.inference_principal import (
-    INFERENCE_ORIGIN_HEADER,
-    INFERENCE_PRINCIPAL_HEADER,
-    INFERENCE_TRIGGER_HEADER,
+    CODEX_HEADER_ENVS,
     session_inference_headers,
+    session_program_env,
     system_inference_headers,
 )
 from nerve.skills.library_proposals import LIBRARY_TOOLS
@@ -228,17 +227,10 @@ def _toml_str(value: str) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
-# The Codex model provider for ``codex.base_url``, the child environment
-# variable that holds its bearer key (Codex reads it through ``env_key``), and
-# the child environment variable of each inference header (Codex reads them
-# through ``env_http_headers``).
+# The Codex model provider for ``codex.base_url``, and the child environment
+# variable that holds its bearer key (Codex reads it through ``env_key``).
 _ENDPOINT_PROVIDER = "nerve-endpoint"
 _ENDPOINT_KEY_ENV = "NERVE_CODEX_ENDPOINT_KEY"
-_ENDPOINT_HEADER_ENVS = {
-    INFERENCE_PRINCIPAL_HEADER: "NERVE_CODEX_INFERENCE_PRINCIPAL",
-    INFERENCE_TRIGGER_HEADER: "NERVE_CODEX_INFERENCE_TRIGGER",
-    INFERENCE_ORIGIN_HEADER: "NERVE_CODEX_INFERENCE_ORIGIN",
-}
 
 # Endpoint mode: the catalog file with the models of ``gateway_models``,
 # under ``<CODEX_HOME>/nerve-managed``.
@@ -248,12 +240,12 @@ _CATALOG_FILE_NAME = "gateway-model-catalog.json"
 def _inherited_env() -> dict[str, str]:
     """The environment of Nerve for a Codex process, without inference headers.
 
-    Only :meth:`CodexBackend.endpoint_env` sets their variables, so a Codex
-    process never names a principal, a trigger or an origin that it inherits
-    from Nerve.
+    Only :meth:`CodexBackend.endpoint_env` and :meth:`CodexBackend.build_env`
+    set their variables, so a Codex process never names a principal, a trigger
+    or an origin that it inherits from Nerve.
     """
     env = os.environ.copy()
-    for variable in _ENDPOINT_HEADER_ENVS.values():
+    for variable in CODEX_HEADER_ENVS.values():
         env.pop(variable, None)
     return env
 
@@ -876,7 +868,13 @@ class CodexBackend:
     def build_env(self, spec: SessionSpec) -> dict[str, str]:
         env = _inherited_env()
         env["CODEX_HOME"] = self._home_dir()
-        env.update(self.endpoint_env(_session_headers(spec)))
+        env.update(self.endpoint_env())
+        # For the endpoint provider, and for a ``claude`` or a ``codex`` that
+        # a command of the session starts.
+        env.update(session_program_env(
+            spec.inference_principal,
+            trigger=spec.inference_trigger, origin=spec.inference_origin, environ=env,
+        ))
         # Session-bound bearer token for the nerve MCP endpoint —
         # referenced from the MCP config via bearer_token_env_var so the
         # token never lands in any file.
@@ -1205,7 +1203,7 @@ class CodexBackend:
             # A table value: for a header name in a quoted part of a dotted
             # key, Codex 0.164.0 sends no header.
             table = ", ".join(
-                f"{_toml_str(name)}={_toml_str(_ENDPOINT_HEADER_ENVS[name])}"
+                f"{_toml_str(name)}={_toml_str(CODEX_HEADER_ENVS[name])}"
                 for name in named
             )
             overrides.append(f"{base}.env_http_headers={{{table}}}")
@@ -1217,7 +1215,7 @@ class CodexBackend:
         if self.codex.base_url and self.codex.api_key:
             env[_ENDPOINT_KEY_ENV] = self.codex.api_key
         for name, value in self._endpoint_headers(headers).items():
-            env[_ENDPOINT_HEADER_ENVS[name]] = value
+            env[CODEX_HEADER_ENVS[name]] = value
         return env
 
     def _endpoint_headers(self, headers: Mapping[str, str] | None) -> dict[str, str]:
@@ -1231,7 +1229,7 @@ class CodexBackend:
             return {}
         return {
             name: value for name, value in headers.items()
-            if name in _ENDPOINT_HEADER_ENVS and value
+            if name in CODEX_HEADER_ENVS and value
         }
 
 

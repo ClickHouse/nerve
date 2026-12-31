@@ -65,7 +65,11 @@ from nerve.agent.backends.base import (
 )
 from nerve.agent.backends.images import validate_image_data
 from nerve.agent.interactive import defer_idle_timeout
-from nerve.inference_principal import session_inference_headers, system_inference_headers
+from nerve.inference_principal import (
+    session_inference_headers,
+    session_program_env,
+    system_inference_headers,
+)
 from nerve.skills.library_proposals import LIBRARY_TOOLS
 
 logger = logging.getLogger(__name__)
@@ -621,7 +625,13 @@ class AntigravityBackend:
             hooks=hooks,
             mcp_servers=servers or None,
             workspaces=[spec.cwd],
-            env=self.harness_env(marker),
+            env={
+                **self.harness_env(marker),
+                **session_program_env(
+                    spec.inference_principal,
+                    trigger=spec.inference_trigger, origin=spec.inference_origin,
+                ),
+            },
             save_dir=str(save_dir),
             app_data_dir=str(app_data),
             conversation_id=conversation_id,

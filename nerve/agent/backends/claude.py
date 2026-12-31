@@ -79,7 +79,7 @@ from nerve.agent.interactive import (
     _read_file_safe,
     defer_idle_timeout,
 )
-from nerve.inference_principal import custom_headers_env
+from nerve.inference_principal import session_program_env
 from nerve.observability import langfuse as lf_observability
 from nerve.utils.fs import atomic_write_text
 
@@ -1174,7 +1174,8 @@ class ClaudeBackend:
 
         ``inference_principal``, ``inference_trigger`` and
         ``inference_origin``: the principal, the trigger and the origin that
-        every model request of the process names (external mode; see
+        every model request of the process names, and those of a ``claude`` or
+        ``codex`` that its shell starts (external mode; see
         nerve.inference_principal). ``context_window``: the size at which
         the CLI compacts the conversation; ``None`` leaves it to the CLI.
         """
@@ -1285,7 +1286,7 @@ class ClaudeBackend:
                 env[env_name] = str(target)
         # The SDK merges this dict over Nerve's own environment, so an
         # inherited ANTHROPIC_CUSTOM_HEADERS is kept and extended here.
-        env.update(custom_headers_env(
+        env.update(session_program_env(
             inference_principal, trigger=inference_trigger, origin=inference_origin,
         ))
         return env

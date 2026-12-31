@@ -36,6 +36,13 @@ Nerve gives Codex for it reads each value from an environment variable of the
 Codex process (``env_http_headers``). See
 ``nerve.agent.backends.codex.backend``. One Codex process serves one session,
 so the same rule applies.
+
+A session of every backend has the values in both forms in its environment,
+``ANTHROPIC_CUSTOM_HEADERS`` and the Codex variables
+(:func:`session_program_env`). So ``claude`` sends the headers when a command
+of the session starts it, and so does ``codex`` when its configuration maps
+the headers to the variables. A hosting platform can write that configuration
+in ``/etc/codex/config.toml``.
 """
 
 from __future__ import annotations
@@ -60,6 +67,15 @@ INFERENCE_PRINCIPAL_HEADER = "X-Nerve-Inference-Principal"
 INFERENCE_TRIGGER_HEADER = "X-Nerve-Inference-Trigger"
 INFERENCE_ORIGIN_HEADER = "X-Nerve-Inference-Origin"
 CUSTOM_HEADERS_ENV = "ANTHROPIC_CUSTOM_HEADERS"
+
+# The environment variable of each header for Codex, which reads it through
+# ``env_http_headers``. Codex sends no header for an empty variable. A
+# configuration outside Nerve can name the variables too: keep the names.
+CODEX_HEADER_ENVS = {
+    INFERENCE_PRINCIPAL_HEADER: "NERVE_CODEX_INFERENCE_PRINCIPAL",
+    INFERENCE_TRIGGER_HEADER: "NERVE_CODEX_INFERENCE_TRIGGER",
+    INFERENCE_ORIGIN_HEADER: "NERVE_CODEX_INFERENCE_ORIGIN",
+}
 
 # The headers that Nerve sets, in lower case. Nerve removes an inherited line
 # for each of them.
@@ -275,3 +291,27 @@ def custom_headers_env(
     if value == inherited:
         return {}
     return {CUSTOM_HEADERS_ENV: value}
+
+
+def session_program_env(
+    principal: str | None, *, trigger: str | None = None, origin: str | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    """Environment entries for the process of a session, which its commands
+    inherit: the headers in the form of the Claude CLI
+    (:func:`custom_headers_env`) and in that of Codex
+    (:data:`CODEX_HEADER_ENVS`).
+
+    The caller merges the entries over the environment of Nerve. A Codex
+    variable without a value, and each one in local mode, gets an empty entry
+    when Nerve inherited a value, so that a session never uses the label of
+    another one.
+    """
+    env = os.environ if environ is None else environ
+    entries = custom_headers_env(principal, env, trigger=trigger, origin=origin)
+    headers = session_inference_headers(principal, trigger=trigger, origin=origin)
+    for name, variable in CODEX_HEADER_ENVS.items():
+        value = headers.get(name, "")
+        if env.get(variable, "") != value:
+            entries[variable] = value
+    return entries

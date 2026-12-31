@@ -328,6 +328,32 @@ async def test_the_harness_and_its_commands_carry_the_marker(tmp_path, fake):
 
 
 @pytest.mark.asyncio
+async def test_commands_have_the_label_of_the_session(tmp_path, fake, monkeypatch):
+    """A ``claude`` or a ``codex`` that a command starts names the session's cause."""
+    import nerve.inference_principal as principal_mod
+
+    monkeypatch.setattr(principal_mod, "_is_external_mode", lambda: True)
+    monkeypatch.setenv(principal_mod.CUSTOM_HEADERS_ENV, "X-Nerve-Inference-Origin: hook=other")
+    monkeypatch.setenv("NERVE_CODEX_INFERENCE_ORIGIN", "hook=other")
+    principal = "7b2f0f4e-6a1e-4f0b-9d55-0f5a1c2d3e4f"
+    client = await _backend(tmp_path, fake).create_client(
+        _spec(tmp_path, inference_principal=principal, inference_trigger="chat"),
+    )
+    try:
+        events = await _turn(client, "RUN_CMD env")
+        lines = next(e for e in events if isinstance(e, ev.ToolResult)).content.splitlines()
+    finally:
+        await client.disconnect()
+    assert {line for line in lines if line.startswith("NERVE_CODEX_INFERENCE_")} == {
+        f"NERVE_CODEX_INFERENCE_PRINCIPAL={principal}", "NERVE_CODEX_INFERENCE_TRIGGER=chat",
+        "NERVE_CODEX_INFERENCE_ORIGIN=",
+    }
+    start = lines.index(f"{principal_mod.CUSTOM_HEADERS_ENV}=X-Nerve-Inference-Principal: {principal}")
+    assert lines[start + 1] == "X-Nerve-Inference-Trigger: chat"
+    assert not any("hook=other" in line for line in lines)
+
+
+@pytest.mark.asyncio
 async def test_preflight_lists_endpoint_models(tmp_path, fake):
     result = await _backend(tmp_path, fake).preflight(force=True)
     assert result["available"] is True
