@@ -169,7 +169,9 @@ Filesystem-based skill system (Claude SDK compatible):
 - Progressive disclosure: name+description in system prompt, full content loaded on demand via `skill_get` tool. The
   prompt shows at most 500 characters of a description, and so does `skill_list`
 - A sub-agent of a Claude session gets the same list in its context when it starts (a `SubagentStart` hook), because the
-  runtime gives it a system prompt of its own. A fork has the session's prompt, so it gets no second list
+  runtime gives it a system prompt of its own. A long list goes through several hooks of at most 9,000 characters,
+  because Claude Code gives an agent only a preview of a hook text of more than 10,000. A fork has the session's prompt,
+  so it gets no second list
 - A new description has at most 500 characters: `skill_create`, `POST /api/skills`, a `skill_update` or
   `PUT /api/skills/{id}` that changes the description, and a proposal to the skills library (500 bytes) refuse a longer
   one. A skill that has a longer one keeps it until the description changes

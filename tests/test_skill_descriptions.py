@@ -13,7 +13,7 @@ from fastapi import HTTPException
 import nerve.config as cfg
 from nerve import notes
 from nerve.agent.backends.base import SessionSpec
-from nerve.agent.backends.claude import ClaudeBackend
+from nerve.agent.backends.claude import _MAX_HOOK_TEXT_CHARS, ClaudeBackend
 from nerve.agent.prompts import build_subagent_context, build_system_prompt
 from nerve.agent.tools.handlers.skills import skill_create_handler, skill_list_handler
 from nerve.agent.tools.registry import ToolContext
@@ -82,12 +82,12 @@ class TestASubAgent:
             cwd="/tmp", subagent_context=context,
         ))
 
-    async def _start(self, context: str, agent_type: str) -> dict:
+    async def _start(self, context: str, agent_type: str) -> list[dict]:
+        """What each hook gives a sub-agent that starts."""
         (matcher,) = self._hooks(context)["SubagentStart"]
         assert matcher.matcher is None
-        (hook,) = matcher.hooks
-        result = await hook({"agent_type": agent_type, "agent_id": "a1"}, None, None)
-        return result["hookSpecificOutput"]
+        started = {"agent_type": agent_type, "agent_id": "a1"}
+        return [(await hook(started, None, None))["hookSpecificOutput"] for hook in matcher.hooks]
 
     def test_the_context_is_the_list_of_the_system_prompt(self, tmp_path):
         context = build_subagent_context(SKILLS)
@@ -106,13 +106,24 @@ class TestASubAgent:
 
     @pytest.mark.asyncio
     async def test_it_gets_the_context_when_it_starts(self):
-        assert await self._start("the list", "general-purpose") == {
-            "hookEventName": "SubagentStart", "additionalContext": "the list",
-        }
+        assert await self._start("the list", "general-purpose") == [
+            {"hookEventName": "SubagentStart", "additionalContext": "the list"},
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_long_list_comes_in_parts_that_the_cli_does_not_cut(self):
+        context = build_subagent_context([
+            {"id": f"skill-{n}", "name": f"Skill {n}", "description": AT_LIMIT} for n in range(60)
+        ])
+        parts = [output["additionalContext"] for output in await self._start(context, "general-purpose")]
+        assert len(parts) > 1
+        assert "".join(parts) == context
+        assert all(len(part) <= _MAX_HOOK_TEXT_CHARS for part in parts)
+        assert all(part.startswith("- **Skill ") for part in parts[1:])
 
     @pytest.mark.asyncio
     async def test_a_fork_has_the_list_already(self):
-        assert await self._start("the list", "fork") == {"hookEventName": "SubagentStart"}
+        assert await self._start("the list\n" * 2000, "fork") == [{"hookEventName": "SubagentStart"}] * 2
 
 
 class TestANewDescription:

@@ -139,6 +139,11 @@ _WAKEUP_TOOL = "mcp__nerve__schedule_wakeup"
 # The ``agent_type`` of a sub-agent that is a fork of the conversation.
 _FORK_AGENT_TYPE = "fork"
 
+# The most characters of ``additionalContext`` that one hook gives. The CLI
+# writes a text of more than 10,000 into a file, and the agent gets only the
+# path and the first 2 KB.
+_MAX_HOOK_TEXT_CHARS = 9_000
+
 # The variable in which a launcher (agent.cli_launcher) finds the CLI it is to
 # start, in the CLI's own environment.
 CLI_PATH_ENV = "NERVE_AGENT_CLI_PATH"
@@ -724,6 +729,20 @@ def _edited_plan(result: Any) -> str | None:
 # ------------------------------------------------------------------ #
 #  Backend                                                             #
 # ------------------------------------------------------------------ #
+
+def _hook_texts(text: str) -> list[str]:
+    """``text`` in parts of at most :data:`_MAX_HOOK_TEXT_CHARS` characters,
+    one for each hook. A part ends at the end of a line, and a line that is
+    longer than that is a part of its own."""
+    parts: list[str] = []
+    part = ""
+    for line in text.splitlines(keepends=True):
+        if part and len(part) + len(line) > _MAX_HOOK_TEXT_CHARS:
+            parts.append(part)
+            part = ""
+        part += line
+    return [*parts, part]
+
 
 class ClaudeBackend:
     """Claude Agent SDK backend."""
@@ -1349,7 +1368,8 @@ class ClaudeBackend:
         ``spec.observe_effort``. PostToolUse: on every tool, when
         ``spec.elapsed_note`` gives one, a note with the time and how long
         the turn has run, added to the tool result. SubagentStart:
-        ``spec.subagent_context``, added to the context of the sub-agent.
+        ``spec.subagent_context``, added to the context of the sub-agent,
+        with one hook for each part of it (:func:`_hook_texts`).
         """
         session_id = spec.session_id
         captured_files: set[str] = set()
@@ -1430,14 +1450,16 @@ class ClaudeBackend:
                 }
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse"}}
 
-        async def _subagent_context_hook(hook_input, tool_use_id, context):
-            """SubagentStart: the text that Nerve gives each sub-agent. A
-            fork has the conversation and the system prompt of the session,
-            so it has the text already."""
-            output: dict = {"hookEventName": "SubagentStart"}
-            if hook_input.get("agent_type") != _FORK_AGENT_TYPE:
-                output["additionalContext"] = spec.subagent_context
-            return {"hookSpecificOutput": output}
+        def _subagent_context_hook(text: str):
+            """SubagentStart: one part of the text that Nerve gives each
+            sub-agent. A fork has the conversation and the system prompt of
+            the session, so it has the text already."""
+            async def hook(hook_input, tool_use_id, context):
+                output: dict = {"hookEventName": "SubagentStart"}
+                if hook_input.get("agent_type") != _FORK_AGENT_TYPE:
+                    output["additionalContext"] = text
+                return {"hookSpecificOutput": output}
+            return hook
 
         async def _elapsed_note_hook(hook_input, tool_use_id, context):
             """PostToolUse: the time and how long the turn has run, when a
@@ -1585,7 +1607,9 @@ class ClaudeBackend:
         }
         if spec.subagent_context:
             hooks["SubagentStart"] = [
-                HookMatcher(matcher=None, hooks=[_subagent_context_hook])
+                HookMatcher(matcher=None, hooks=[
+                    _subagent_context_hook(text) for text in _hook_texts(spec.subagent_context)
+                ])
             ]
         return hooks
 
