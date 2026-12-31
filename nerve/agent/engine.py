@@ -186,10 +186,10 @@ _SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
 #: client, another ASGI server), a session starts after this wait.
 CODEX_MCP_SERVING_WAIT_SECONDS = 30.0
 
-# Sent to the session's clients when run() refuses a turn during a drain.
 #: The sources of a turn that a schedule or a hook started, not a person.
 UNATTENDED_SOURCES = frozenset({"cron", "hook", "wakeup"})
 
+# Sent to the session's clients when run() refuses a turn during a drain.
 _NOT_ACCEPTING_TURNS_MESSAGE = (
     "Nerve is shutting down and did not run this message. "
     "Send it again when Nerve is back."
