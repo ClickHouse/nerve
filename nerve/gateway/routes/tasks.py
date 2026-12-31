@@ -424,7 +424,7 @@ async def _update_task(task_id: str, req: TaskUpdateRequest, actor: Actor) -> di
     task = await deps.db.get_task(task_id)
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
-    # A plain comparison is enough: the tools and the routes change the text
+    # A plain comparison is enough: the tools and the task routes change the text
     # under the lock that this request holds. A comment is not in the text.
     if req.expect_revision is not None and req.expect_revision != task["revision"]:
         raise HTTPException(status_code=409, detail={
