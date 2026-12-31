@@ -976,10 +976,10 @@ Each row has all of these fields. Times are ISO 8601 in UTC. `options`,
 | `channels_delivered` | JSON text of a list with `web`, `telegram`, `slack` and `webpush`: the channels that got it. `[]` before the delivery, or `null` when none are recorded |
 | `telegram_message_id`, `telegram_chat_id` | The Telegram card, as text, or `null`. The chat id is set only for a card with option buttons |
 | `created_at` | The time of creation |
-| `expires_at` | When a pending question or approval expires. `null` for a `notify` |
+| `expires_at` | When a pending question or approval expires. `null` for a `notify` and for an offer to install a library skill, which does not expire |
 | `redeliver_at` | When a snoozed approval comes back, or `null`. Use it only while the row is `pending`: an answer or a dismissal does not clear it |
 | `redelivery_count` | Number: how often the approval came back after a snooze |
-| `target_kind`, `target_id` | What an approval acts on: `mechanical-action` or `review-loop`, and the id of that action or loop. `null` for other types |
+| `target_kind`, `target_id` | What an approval acts on: `mechanical-action`, `review-loop` or `library-install`, and the id of that action, loop or library skill. `null` for other types |
 | `metadata` | JSON text of an object, `{}` when empty |
 
 Keys of `metadata` (a key that does not apply is absent, and other keys can
@@ -988,14 +988,16 @@ occur):
 - `plan_id`, `task_id`: the plan that waits for review and its task, on the
   notification that `plan_propose` and `plan_update` send.
 - `option_labels`: an object from option value to button label, on an approval.
+- `dispatch_error`: why the action of an answered approval failed, as a
+  sentence for the person.
 - `silenced_by`, `silence_reason`, `silence_pattern`: the rule that matched, on
   a `silenced` row.
 
 The [`notification` event](#server--client) has other types: `options` is a
 list or `null`, and `metadata` is an object with the keys that the sender gave,
 such as `plan_id` and `task_id`, or absent. The labels of an approval are in
-`option_labels`, beside `options`. The event has no `target_kind`, `target_id`
-or `expires_at`: read the row for them. A silenced row has `silenced: true`,
+`option_labels`, beside `options`, with `target_kind` and `target_id`. The event
+has no `expires_at`: read the row for it. A silenced row has `silenced: true`,
 and an approval that comes back after a snooze has `redelivered: true` and
 `redelivery_count`.
 
@@ -1031,7 +1033,8 @@ message. The usual values are `approve`, `decline` and `snooze_24h`. An action
 can have its own: a review loop uses, for example, `accept`, `iterate:2`,
 `abandon` and `remind_4h`. The row becomes `answered` also when the action
 fails or does not know the value. The response is then the same, and the
-`notification_answered` event has `dispatch_ok: false`.
+`notification_answered` event has `dispatch_ok: false`. When the action gives a
+reason, it is in `dispatch_error` of the event and of the row's `metadata`.
 
 A review loop closes its card while the action runs. After the answer `accept`,
 the row has `answer: "decided:accept"` and `answered_by: "review-loop"`, and two
@@ -2869,10 +2872,11 @@ files and folders of the skill folder.
 Create a new skill.
 
 ```json
-Request:  { "name": "code-review", "description": "This skill should be used when...", "content": "## Steps\n..." }
+Request:  { "name": "code-review", "description": "Use when a person asks for a code review.", "content": "## Steps\n..." }
 Response: { "id": "code-review", "name": "code-review", "created": true }
 ```
 
+A description of more than 500 characters gets HTTP 400: that is what agents see of it.
 When a platform skill has the id that the name gives, the request gets HTTP 403.
 When `workspace/skills/` already has a folder for the id, the request gets HTTP
 409 with `{"detail": "A skill with the id 'code-review' exists. Choose another name."}`,
@@ -2892,7 +2896,8 @@ A platform skill gets HTTP 403 with
 A frontmatter that Nerve cannot read gets HTTP 400 with a sentence that
 names the problem, and the file does not change: a block with no closing
 `---`, YAML that does not load or is not a mapping, a `name` or
-`description` that is not text, or an empty name. For example:
+`description` that is not text, or an empty name. A description that the
+request changes to one of more than 500 characters gets HTTP 400 too. For example:
 `{"detail": "The frontmatter has a name that is not text: YAML reads it as a list. Write the name as text, in quotes if necessary."}`.
 The Skills page shows the sentence and keeps the edits. A text with no
 frontmatter block is written: the name is the id, and the description is
@@ -4243,15 +4248,15 @@ those for another session. Events marked *global* go to every socket.
 { type: "wakeup_changed", session_id: "main", pending_wakeup_at: null, pending_wakeup_created_by_actor_id: null, pending_wakeup_caused_by_actor_id: null }
 
 // Notifications (global). silent: true (else absent) during quiet hours for an item that is not urgent: show it without sound
-// option_labels: the button text of each option of an approval. metadata: what the sender gave, for example plan_id and task_id
-{ type: "notification", notification_id: "…", notification_type: "notify" | "question" | "approval", session_id: "…", title: "…", body: "…", priority: "normal", options: [...] | null, option_labels?: { approve: "Approve" }, metadata?: { … }, silent?: true }
+// option_labels: the button text of each option of an approval. target_kind, target_id: what an approval acts on. metadata: what the sender gave, for example plan_id and task_id
+{ type: "notification", notification_id: "…", notification_type: "notify" | "question" | "approval", session_id: "…", title: "…", body: "…", priority: "normal", options: [...] | null, option_labels?: { approve: "Approve" }, target_kind?: "library-install", target_id?: "@org/ci", metadata?: { … }, silent?: true }
 // ... with redelivered and redelivery_count: a snoozed approval that comes back
 // ... with silenced and the rule: a silence rule keeps the item from the other channels. Show it without a toast and without sound
 { type: "notification", …, redelivered: true, redelivery_count: 1 }
 { type: "notification", …, silenced: true, silenced_by: "sil-…", silence_reason: "…", silence_pattern: "…" }
-{ type: "notification_answered", notification_id: "…", session_id: "…", answer: "…", answered_by: "…", answered_by_actor?: "…", answered_at?: "…" | null, actor_id: "…" | null, approval_status?: "answered" | "snoozed", dispatch_ok?: boolean, snooze_until?: "…" }
+{ type: "notification_answered", notification_id: "…", session_id: "…", answer: "…", answered_by: "…", answered_by_actor?: "…", answered_at?: "…" | null, actor_id: "…" | null, approval_status?: "answered" | "snoozed", dispatch_ok?: boolean, dispatch_error?: "…", snooze_until?: "…" }
 // answered_at: the stored answer time (ISO 8601). answered_by_actor: the user of the chat channel that answered, as the channel names it.
-// The answer to an approval has approval_status and dispatch_ok (false: its action failed). A snoozed one has snooze_until and no
+// The answer to an approval has approval_status, dispatch_ok and dispatch_error: why its action failed, or "". A snoozed one has snooze_until and no
 // answered_at. When a review loop closes its own card, the event has none of these fields.
 { type: "notification_expired", notification_id: "…", session_id: "…", notification_type: "question", title: "…" }
 // One row was dismissed. actor_id: the person who dismissed it

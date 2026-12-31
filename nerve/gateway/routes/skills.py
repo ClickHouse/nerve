@@ -377,12 +377,15 @@ async def get_skill_detail(skill_id: str):
 
 @router.post("/api/skills")
 async def create_skill(req: SkillCreateRequest):
-    """Create a new skill."""
+    """Create a new skill. A description that is too long gets HTTP 400."""
     mgr = _require_skill_manager()
-    skill = await mgr.create_skill(
-        name=req.name, description=req.description,
-        content=req.content, version=req.version,
-    )
+    try:
+        skill = await mgr.create_skill(
+            name=req.name, description=req.description,
+            content=req.content, version=req.version,
+        )
+    except SkillContentError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from None
     return {"id": skill.id, "name": skill.name, "created": True}
 
 

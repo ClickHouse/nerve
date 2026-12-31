@@ -62,6 +62,7 @@ from nerve.config import (
     SLACK_HOST_COMMANDS,
     NerveConfig,
 )
+from nerve.notifications.handlers import answered_line
 
 if TYPE_CHECKING:
     import httpx
@@ -2634,7 +2635,7 @@ class SlackChannel(BaseChannel):
             if block.get("type") == "section"
         ).strip("\n")
 
-        status = f"✅ Answered: {_md_to_slack(answer)}"
+        status = _md_to_slack(answered_line(result, answer))
         snoozed_until = self._snoozed_until(result)
         if snoozed_until:
             status = f"💤 Snoozed until {snoozed_until} — will resurface"

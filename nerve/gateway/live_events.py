@@ -463,6 +463,10 @@ class NotificationEvent(SessionEvent):
     option_labels: dict[str, str] | MISSING = Field(
         MISSING, description="The text of the button for each option of an approval",
     )
+    target_kind: str | MISSING = Field(
+        MISSING, description="What an approval acts on, with target_id for which one",
+    )
+    target_id: str | MISSING = MISSING
     metadata: dict[str, Any] | MISSING = MISSING
     silent: OnlyTrue | MISSING = MISSING
     redelivered: OnlyTrue | MISSING = MISSING
@@ -483,6 +487,7 @@ class NotificationAnsweredEvent(SessionEvent):
     actor_id: str | None
     approval_status: Literal["answered", "snoozed"] | MISSING = MISSING
     dispatch_ok: bool | MISSING = MISSING
+    dispatch_error: str | MISSING = Field(MISSING, description="Empty when the action worked")
     snooze_until: str | MISSING = MISSING
 
 

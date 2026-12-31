@@ -53,6 +53,7 @@ from nerve.channels.uploads import label_text as _label_text
 from nerve.channels.uploads import safe_file_name as _safe_file_name
 from nerve.channels.uploads import write_saved_file as _write_saved_file
 from nerve.config import NerveConfig
+from nerve.notifications.handlers import answered_line
 
 if TYPE_CHECKING:
     from nerve.channels.router import ChannelRouter
@@ -3600,8 +3601,8 @@ class TelegramChannel(BaseChannel):
             return
 
         if result:
-            status_line = f"\u2705 Answered: {answer}"
-            toast = f"Answered: {answer}"
+            status_line = answered_line(result, answer)
+            toast = status_line.removeprefix("\u2705 ")
             # A snooze keeps the row pending with redeliver_at stamped \u2014
             # confirm on the card that it will come back, instead of the
             # generic answered state (which read as "handled, gone").

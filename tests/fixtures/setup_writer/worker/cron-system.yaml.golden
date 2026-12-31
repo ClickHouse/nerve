@@ -77,7 +77,11 @@ jobs:
     4. Pick the one candidate with the strongest evidence. Propose at most one skill
     per run.
 
-    5. Create a task for it with task_create(title, content, source="skill-extractor",
+    5. If the workspace has the file config/cron/prompts/skill-extractor-library.md,
+    and it is not empty, do the step that it describes. If not, skip this step and
+    do not mention it
+
+    6. Create a task for it with task_create(title, content, source="skill-extractor",
     tags="skill-proposal"), where the content says in a few sentences what the skill
     is for, then call plan_propose(task_id, content, summary, plan_type="skill-create")
     with the plan and a summary of up to 3 short lines for the reviewer

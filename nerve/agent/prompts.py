@@ -18,6 +18,7 @@ from nerve import notes
 from nerve.agent.sessions import INTERACTIVE_SOURCES
 from nerve.identity import Actor
 from nerve.memory import loom_prompts
+from nerve.skills.descriptions import shown_description
 from nerve.skills.library_proposals import (
     LIBRARY_GUIDANCE,
     LIBRARY_TOOLS,
@@ -103,8 +104,8 @@ rationale, measurements and history go to `memory/contexts/`, not here.
 `skill_create` one skill per procedure the worker will repeat: the \
 build-and-test routine, querying the failure database or CI API, reproducing \
 a failure class, publishing a PR the way the project expects. Steps, exact \
-commands, gotchas and an example in each; a third-person description with \
-trigger phrases.
+commands, gotchas and an example in each; a description that starts with \
+"Use when" or "Use before" and names the tasks, in at most 500 characters.
 
 ### 4. Configure cron jobs
 
@@ -1175,7 +1176,8 @@ def _read_platform_notes(config_dir: Path | None) -> list[str]:
 
 
 def _format_skills_list(skill_summaries: list[dict] | None = None) -> str | None:
-    """Generate the skills section for the system prompt (progressive disclosure level 1)."""
+    """The list of skills (progressive disclosure level 1), for the system
+    prompt and for a sub-agent (:func:`build_subagent_context`)."""
     if not skill_summaries:
         return None
 
@@ -1186,7 +1188,7 @@ def _format_skills_list(skill_summaries: list[dict] | None = None) -> str | None
         "",
     ]
     for s in skill_summaries:
-        desc = s["description"][:200].rstrip(".")
+        desc = shown_description(s["description"]).rstrip(".")
         lines.append(f"- **{s['name']}** (`{s['id']}`): {desc}")
     return "\n".join(lines)
 
@@ -1375,6 +1377,15 @@ must tell the job to send the result with `notify`. After a direct edit of \
 the job file, run `nerve reload`: without it the job does not run until a \
 restart. If you proposed the job as a pull request, it starts after the \
 merge. Then tell the person the job id, its schedule and how to stop it."""
+
+
+def build_subagent_context(skill_summaries: list[dict] | None = None) -> str | None:
+    """What Nerve adds to the context of each sub-agent that the runtime
+    starts: the list of skills. A sub-agent has the skill tools, but the
+    runtime gives it a system prompt of its own, without the text of
+    :func:`build_system_prompt`. ``None`` when there is no skill."""
+    skills_section = _format_skills_list(skill_summaries)
+    return notes.defuse(skills_section) if skills_section else None
 
 
 def build_system_prompt(

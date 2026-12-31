@@ -629,13 +629,20 @@ async def lifespan(app: FastAPI):
         # picks up the live reference. We also seed the legacy module
         # global on ``nerve.agent.tools`` so older test fixtures that patch
         # ``tools._notification_service`` directly continue to work.
-        from nerve.notifications.service import NotificationService
         from nerve.agent import tools as agent_tools
+        from nerve.notifications import handlers as notification_handlers
+        from nerve.notifications.service import NotificationService
+        from nerve.skills import install_offers
 
         notification_service = NotificationService(config, db, _engine)
         _engine.set_notification_service(notification_service)
         agent_tools._notification_service = notification_service
         set_notification_service(notification_service)
+        # Before a person can answer: no dispatcher of this process runs yet.
+        await db.release_unexpiring_claims()
+        notification_handlers.register(
+            install_offers.TARGET_KIND, install_offers.dispatcher(_engine),
+        )
 
         # Start the external MCP manager and its Codex-facing loopback listener
         # before cron scheduling. The loopback listener serves the ASGI app

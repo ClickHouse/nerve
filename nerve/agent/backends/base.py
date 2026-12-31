@@ -121,6 +121,10 @@ class SessionSpec:
     # and how long the turn has run (nerve.agent.turn_clock), or None. A
     # backend that has no hook after a tool call never calls it.
     elapsed_note: ElapsedNoteFn | None = None
+    # Text that each sub-agent of the session gets in its context when it
+    # starts (nerve.agent.prompts.build_subagent_context), or None. A backend
+    # whose runtime has no hook for that never sends it.
+    subagent_context: str | None = None
     cache_ttl: str = "5m"
     # How full the context gets before the runtime compacts the conversation,
     # in tokens (nerve.agent.context_window). None: the runtime decides. A

@@ -3179,6 +3179,11 @@
             "title": "Approval Status",
             "type": "string"
           },
+          "dispatch_error": {
+            "description": "Empty when the action worked",
+            "title": "Dispatch Error",
+            "type": "string"
+          },
           "dispatch_ok": {
             "title": "Dispatch Ok",
             "type": "boolean"
@@ -3378,6 +3383,15 @@
             "const": true,
             "title": "Silent",
             "type": "boolean"
+          },
+          "target_id": {
+            "title": "Target Id",
+            "type": "string"
+          },
+          "target_kind": {
+            "description": "What an approval acts on, with target_id for which one",
+            "title": "Target Kind",
+            "type": "string"
           },
           "title": {
             "title": "Title",

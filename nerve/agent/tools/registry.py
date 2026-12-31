@@ -54,7 +54,8 @@ class ToolContext:
     never directly.
 
     ``skill_set`` is the session's read-only skills, taken when the engine
-    built the session's system prompt. ``None`` for a context that no session
+    built the session's system prompt; ``library_offer_install`` adds the
+    skills that the person installs. ``None`` for a context that no session
     prompt made (an HTTP route, an external MCP client): the skill tools then
     read every skill live.
     """
