@@ -458,25 +458,25 @@ export const useTaskStore = create<TaskState>((set, get) => ({
         set({ selectedTask: { ...sel, content: text, revision } });
       }
     };
-    const write = async (revision: number | undefined): Promise<SaveResult> => {
-      const { task } = await api.updateTask(id, { content, expect_revision: revision });
-      show(content, task.revision);
-      return 'saved';
-    };
     try {
-      try {
-        return await write(loaded?.revision);
-      } catch (e) {
-        if (apiErrorDetail(e)?.reason !== 'revision_conflict') throw e;
-        const latest: Task = await api.getTask(id);
-        // A comment or a new status changes the revision and not the text.
-        // The text of this save is there already when the answer to an
-        // earlier try was lost.
-        if (latest.content === loaded?.content || latest.content === content) {
-          return await write(latest.revision);
+      let revision = loaded?.revision;
+      for (;;) {
+        try {
+          const { task } = await api.updateTask(id, { content, expect_revision: revision });
+          show(content, task.revision);
+          return 'saved';
+        } catch (e) {
+          if (apiErrorDetail(e)?.reason !== 'revision_conflict') throw e;
+          const latest: Task = await api.getTask(id);
+          // A comment or a new status changes the revision and not the text,
+          // so the save goes on with the new revision. The text of this save
+          // is there already when the answer to an earlier try was lost.
+          if (latest.content !== loaded?.content && latest.content !== content) {
+            show(latest.content, latest.revision);
+            return 'conflict';
+          }
+          revision = latest.revision;
         }
-        show(latest.content, latest.revision);
-        return 'conflict';
       }
     } catch (e) {
       // Reported rather than rethrown: the editor needs to know the write

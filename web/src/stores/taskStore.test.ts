@@ -565,6 +565,17 @@ describe('saveTaskContent', () => {
     expect(updateTask).toHaveBeenLastCalledWith('a', { content: 'mine', expect_revision: 8 });
   });
 
+  it('reports a conflict when the text changes before the next try', async () => {
+    updateTask.mockRejectedValueOnce(conflict()).mockRejectedValueOnce(conflict());
+    getTask
+      .mockResolvedValueOnce({ ...task('a'), content: 'loaded', revision: 4 })
+      .mockResolvedValueOnce({ ...task('a'), content: 'theirs', revision: 5 });
+
+    expect(await save('mine')).toBe('conflict');
+    expect(updateTask).toHaveBeenLastCalledWith('a', { content: 'mine', expect_revision: 4 });
+    expect(selected()).toMatchObject({ content: 'theirs', revision: 5 });
+  });
+
   it.each([
     ['only the row changed, for example by a comment', 'loaded'],
     ['the text of this save is there already', 'mine'],
