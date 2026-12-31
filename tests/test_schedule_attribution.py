@@ -610,8 +610,10 @@ async def test_run_now_of_a_workflow_job_starts_the_run_for_the_person(
 @pytest.mark.asyncio
 async def test_run_now_of_a_source_records_the_person(install, monkeypatch):
     bob = install.actor_id("bob")
+    listed = []
 
     async def _run():
+        listed.append(await client.get("/api/cron/jobs", headers=install.headers("bob")))
         return SimpleNamespace(records_ingested=2, records_dropped=0, error=None)
 
     runner = SimpleNamespace(
@@ -625,11 +627,14 @@ async def test_run_now_of_a_source_records_the_person(install, monkeypatch):
         response = await client.post(
             "/api/cron/jobs/source:fake/trigger", headers=install.headers("bob"),
         )
-    assert response.status_code == 200, response.text
+        assert response.status_code == 200, response.text
 
-    # A scheduled run of the same source.
-    await service._run_source_wrapper(runner)
+        # A scheduled run of the same source.
+        await service._run_source_wrapper(runner)
 
+    # The list of the jobs during the second run.
+    (job,) = listed[1].json()["jobs"]
+    assert (job["running"]["runs"], job["last_finished"]["status"]) == (1, "success")
     system = install.system_actor_id
     assert await _cron_logs(install) == [
         ("source:fake", "success", bob, bob),

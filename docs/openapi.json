@@ -133,6 +133,69 @@
         "title": "AccountPatchRequest",
         "type": "object"
       },
+      "Actor": {
+        "properties": {
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Name"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "human",
+              "system",
+              "agent"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "username": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Username"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "display_name",
+          "username"
+        ],
+        "title": "Actor",
+        "type": "object"
+      },
+      "ActorList": {
+        "properties": {
+          "actors": {
+            "items": {
+              "$ref": "#/components/schemas/Actor"
+            },
+            "title": "Actors",
+            "type": "array"
+          }
+        },
+        "required": [
+          "actors"
+        ],
+        "title": "ActorList",
+        "type": "object"
+      },
       "ClaimRequest": {
         "description": "Exactly one of ``password`` and ``passwordless: true``.\n\n``username`` is required with a password and optional without one.",
         "properties": {
@@ -199,6 +262,911 @@
           "token"
         ],
         "title": "ClaimResponse",
+        "type": "object"
+      },
+      "CronChat": {
+        "description": "A chat of a job, with the latest run in it.",
+        "properties": {
+          "cost_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost Usd"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "first_started_at": {
+            "title": "First Started At",
+            "type": "string"
+          },
+          "going": {
+            "title": "Going",
+            "type": "boolean"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "interrupted": {
+            "title": "Interrupted",
+            "type": "boolean"
+          },
+          "job_id": {
+            "title": "Job Id",
+            "type": "string"
+          },
+          "runs": {
+            "title": "Runs",
+            "type": "integer"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "started_at": {
+            "title": "Started At",
+            "type": "string"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "success",
+                  "error",
+                  "stopped"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          }
+        },
+        "required": [
+          "id",
+          "job_id",
+          "session_id",
+          "status",
+          "started_at",
+          "finished_at",
+          "summary",
+          "error",
+          "going",
+          "interrupted",
+          "runs",
+          "first_started_at",
+          "cost_usd"
+        ],
+        "title": "CronChat",
+        "type": "object"
+      },
+      "CronChatList": {
+        "properties": {
+          "chats": {
+            "items": {
+              "$ref": "#/components/schemas/CronChat"
+            },
+            "title": "Chats",
+            "type": "array"
+          },
+          "job_id": {
+            "title": "Job Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "job_id",
+          "chats"
+        ],
+        "title": "CronChatList",
+        "type": "object"
+      },
+      "CronJob": {
+        "properties": {
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "failures": {
+            "title": "Failures",
+            "type": "integer"
+          },
+          "gates": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Gates",
+            "type": "array"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "agent",
+              "workflow"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "last_finished": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CronLastFinished"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_run": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CronLastRun"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Session Id"
+          },
+          "lock": {
+            "title": "Lock",
+            "type": "boolean"
+          },
+          "next_run": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Run"
+          },
+          "prompt_file": {
+            "title": "Prompt File",
+            "type": "string"
+          },
+          "prompt_workspace_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prompt Workspace Path"
+          },
+          "running": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CronRunning"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "schedule": {
+            "title": "Schedule",
+            "type": "string"
+          },
+          "session_mode": {
+            "title": "Session Mode",
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "system",
+              "user"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "stats_7d": {
+            "$ref": "#/components/schemas/CronJobStats"
+          },
+          "type": {
+            "const": "cron",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "schedule",
+          "description",
+          "enabled",
+          "next_run",
+          "last_run",
+          "running",
+          "last_finished",
+          "failures",
+          "stats_7d",
+          "type",
+          "kind",
+          "source",
+          "prompt_file",
+          "prompt_workspace_path",
+          "session_mode",
+          "lock",
+          "gates",
+          "last_session_id"
+        ],
+        "title": "CronJob",
+        "type": "object"
+      },
+      "CronJobEnabled": {
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "job_id": {
+            "title": "Job Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "job_id",
+          "enabled"
+        ],
+        "title": "CronJobEnabled",
+        "type": "object"
+      },
+      "CronJobEnabledRequest": {
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "title": "CronJobEnabledRequest",
+        "type": "object"
+      },
+      "CronJobList": {
+        "properties": {
+          "jobs": {
+            "items": {
+              "discriminator": {
+                "mapping": {
+                  "cron": "#/components/schemas/CronJob",
+                  "source": "#/components/schemas/CronSource"
+                },
+                "propertyName": "type"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/CronJob"
+                },
+                {
+                  "$ref": "#/components/schemas/CronSource"
+                }
+              ]
+            },
+            "title": "Jobs",
+            "type": "array"
+          }
+        },
+        "required": [
+          "jobs"
+        ],
+        "title": "CronJobList",
+        "type": "object"
+      },
+      "CronJobStats": {
+        "properties": {
+          "error": {
+            "title": "Error",
+            "type": "integer"
+          },
+          "missed": {
+            "title": "Missed",
+            "type": "integer"
+          },
+          "runs": {
+            "title": "Runs",
+            "type": "integer"
+          },
+          "success": {
+            "title": "Success",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "runs",
+          "success",
+          "error",
+          "missed"
+        ],
+        "title": "CronJobStats",
+        "type": "object"
+      },
+      "CronLastFinished": {
+        "properties": {
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "finished_at": {
+            "title": "Finished At",
+            "type": "string"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "started_at": {
+            "title": "Started At",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "success",
+              "error"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          }
+        },
+        "required": [
+          "status",
+          "started_at",
+          "finished_at",
+          "summary",
+          "error",
+          "session_id"
+        ],
+        "title": "CronLastFinished",
+        "type": "object"
+      },
+      "CronLastRun": {
+        "properties": {
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "started_at": {
+            "title": "Started At",
+            "type": "string"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "success",
+                  "error",
+                  "stopped",
+                  "missed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          }
+        },
+        "required": [
+          "status",
+          "started_at",
+          "finished_at",
+          "session_id"
+        ],
+        "title": "CronLastRun",
+        "type": "object"
+      },
+      "CronLog": {
+        "description": "A run in the log.",
+        "properties": {
+          "actor_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actor Id"
+          },
+          "as_of": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "As Of"
+          },
+          "caused_by_actor_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Caused By Actor Id"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "going": {
+            "title": "Going",
+            "type": "boolean"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "interrupted": {
+            "title": "Interrupted",
+            "type": "boolean"
+          },
+          "job_id": {
+            "title": "Job Id",
+            "type": "string"
+          },
+          "output": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output"
+          },
+          "records": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Records"
+          },
+          "session_cost_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Cost Usd"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "started_at": {
+            "title": "Started At",
+            "type": "string"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "success",
+                  "error",
+                  "stopped",
+                  "missed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          }
+        },
+        "required": [
+          "id",
+          "job_id",
+          "session_id",
+          "status",
+          "started_at",
+          "finished_at",
+          "as_of",
+          "summary",
+          "output",
+          "error",
+          "records",
+          "actor_id",
+          "caused_by_actor_id",
+          "session_cost_usd",
+          "going",
+          "interrupted"
+        ],
+        "title": "CronLog",
+        "type": "object"
+      },
+      "CronLogList": {
+        "properties": {
+          "empty": {
+            "title": "Empty",
+            "type": "integer"
+          },
+          "limit": {
+            "title": "Limit",
+            "type": "integer"
+          },
+          "logs": {
+            "items": {
+              "$ref": "#/components/schemas/CronLog"
+            },
+            "title": "Logs",
+            "type": "array"
+          },
+          "offset": {
+            "title": "Offset",
+            "type": "integer"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "logs",
+          "total",
+          "empty",
+          "limit",
+          "offset"
+        ],
+        "title": "CronLogList",
+        "type": "object"
+      },
+      "CronRotated": {
+        "properties": {
+          "job_id": {
+            "title": "Job Id",
+            "type": "string"
+          },
+          "new_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "New Session Id"
+          },
+          "old_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Old Session Id"
+          },
+          "rotated": {
+            "title": "Rotated",
+            "type": "boolean"
+          },
+          "session_age_hours": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Age Hours"
+          }
+        },
+        "required": [
+          "job_id",
+          "rotated",
+          "session_age_hours",
+          "old_session_id",
+          "new_session_id"
+        ],
+        "title": "CronRotated",
+        "type": "object"
+      },
+      "CronRunning": {
+        "properties": {
+          "runs": {
+            "title": "Runs",
+            "type": "integer"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "started_at": {
+            "title": "Started At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "runs",
+          "started_at",
+          "session_id"
+        ],
+        "title": "CronRunning",
+        "type": "object"
+      },
+      "CronSource": {
+        "description": "A source runner in the list of the jobs.",
+        "properties": {
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "failures": {
+            "title": "Failures",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "const": "source",
+            "title": "Kind",
+            "type": "string"
+          },
+          "last_finished": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CronLastFinished"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_run": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CronLastRun"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_session_id": {
+            "title": "Last Session Id",
+            "type": "null"
+          },
+          "next_run": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Run"
+          },
+          "running": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CronRunning"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "schedule": {
+            "title": "Schedule",
+            "type": "string"
+          },
+          "stats_7d": {
+            "$ref": "#/components/schemas/CronJobStats"
+          },
+          "type": {
+            "const": "source",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "schedule",
+          "description",
+          "enabled",
+          "next_run",
+          "last_run",
+          "running",
+          "last_finished",
+          "failures",
+          "stats_7d",
+          "type",
+          "kind",
+          "last_session_id"
+        ],
+        "title": "CronSource",
+        "type": "object"
+      },
+      "CronTriggered": {
+        "properties": {
+          "job_id": {
+            "title": "Job Id",
+            "type": "string"
+          },
+          "triggered": {
+            "title": "Triggered",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "job_id",
+          "triggered"
+        ],
+        "title": "CronTriggered",
         "type": "object"
       },
       "LoginRequest": {
@@ -292,6 +1260,615 @@
         "title": "MessageResponse",
         "type": "object"
       },
+      "ModelBackend": {
+        "properties": {
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          },
+          "compact": {
+            "title": "Compact",
+            "type": "boolean"
+          },
+          "context_window": {
+            "title": "Context Window",
+            "type": "boolean"
+          },
+          "daybreak_programs": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only with codex",
+            "title": "Daybreak Programs"
+          },
+          "fork": {
+            "title": "Fork",
+            "type": "boolean"
+          },
+          "id": {
+            "enum": [
+              "claude",
+              "codex",
+              "antigravity"
+            ],
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "models": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Models",
+            "type": "array"
+          },
+          "persistent_models": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only with codex",
+            "title": "Persistent Models"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Not with claude",
+            "title": "Reason"
+          },
+          "side_question": {
+            "title": "Side Question",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "model",
+          "models",
+          "available",
+          "fork",
+          "context_window",
+          "compact",
+          "side_question"
+        ],
+        "title": "ModelBackend",
+        "type": "object"
+      },
+      "ModelBackends": {
+        "properties": {
+          "default": {
+            "enum": [
+              "claude",
+              "codex",
+              "antigravity"
+            ],
+            "title": "Default",
+            "type": "string"
+          },
+          "diagnostics": {
+            "additionalProperties": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Diagnostics",
+            "type": "object"
+          },
+          "options": {
+            "items": {
+              "$ref": "#/components/schemas/ModelBackend"
+            },
+            "title": "Options",
+            "type": "array"
+          }
+        },
+        "required": [
+          "default",
+          "options",
+          "diagnostics"
+        ],
+        "title": "ModelBackends",
+        "type": "object"
+      },
+      "ModelDefaults": {
+        "properties": {
+          "antigravity": {
+            "title": "Antigravity",
+            "type": "string"
+          },
+          "claude": {
+            "title": "Claude",
+            "type": "string"
+          },
+          "codex": {
+            "title": "Codex",
+            "type": "string"
+          }
+        },
+        "required": [
+          "claude",
+          "codex",
+          "antigravity"
+        ],
+        "title": "ModelDefaults",
+        "type": "object"
+      },
+      "ModelEntry": {
+        "properties": {
+          "backend": {
+            "enum": [
+              "claude",
+              "codex",
+              "antigravity"
+            ],
+            "title": "Backend",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "provider": {
+            "enum": [
+              "anthropic",
+              "openai",
+              "google",
+              "ollama"
+            ],
+            "title": "Provider",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "provider",
+          "backend"
+        ],
+        "title": "ModelEntry",
+        "type": "object"
+      },
+      "ModelList": {
+        "properties": {
+          "backends": {
+            "$ref": "#/components/schemas/ModelBackends"
+          },
+          "context_window_default": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Context Window Default"
+          },
+          "default": {
+            "title": "Default",
+            "type": "string"
+          },
+          "defaults": {
+            "$ref": "#/components/schemas/ModelDefaults"
+          },
+          "effort_default": {
+            "title": "Effort Default",
+            "type": "string"
+          },
+          "effort_levels": {
+            "additionalProperties": {
+              "items": {
+                "enum": [
+                  "low",
+                  "medium",
+                  "high",
+                  "xhigh",
+                  "max"
+                ],
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "title": "Effort Levels",
+            "type": "object"
+          },
+          "models": {
+            "items": {
+              "$ref": "#/components/schemas/ModelEntry"
+            },
+            "title": "Models",
+            "type": "array"
+          },
+          "ollama": {
+            "$ref": "#/components/schemas/ModelOllama"
+          }
+        },
+        "required": [
+          "default",
+          "defaults",
+          "models",
+          "backends",
+          "effort_default",
+          "effort_levels",
+          "context_window_default",
+          "ollama"
+        ],
+        "title": "ModelList",
+        "type": "object"
+      },
+      "ModelOllama": {
+        "properties": {
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "routable": {
+            "title": "Routable",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled",
+          "routable",
+          "available"
+        ],
+        "title": "ModelOllama",
+        "type": "object"
+      },
+      "Notification": {
+        "properties": {
+          "answer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answer"
+          },
+          "answered_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answered At"
+          },
+          "answered_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answered By"
+          },
+          "answered_by_actor_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answered By Actor Id"
+          },
+          "body": {
+            "title": "Body",
+            "type": "string"
+          },
+          "channels_delivered": {
+            "description": "JSON text of a list of strings",
+            "title": "Channels Delivered",
+            "type": "string"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "dismissed_by_actor_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dismissed By Actor Id"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "metadata": {
+            "description": "JSON text of an object",
+            "title": "Metadata",
+            "type": "string"
+          },
+          "options": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "JSON text of a list of strings",
+            "title": "Options"
+          },
+          "priority": {
+            "description": "low, normal, high or urgent. An agent can write another text",
+            "title": "Priority",
+            "type": "string"
+          },
+          "redeliver_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Redeliver At"
+          },
+          "redelivery_count": {
+            "title": "Redelivery Count",
+            "type": "integer"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "session_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Title"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "answered",
+              "dismissed",
+              "expired",
+              "silenced"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "target_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Id"
+          },
+          "target_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Kind"
+          },
+          "telegram_chat_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Telegram Chat Id"
+          },
+          "telegram_message_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Telegram Message Id"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "type": {
+            "enum": [
+              "notify",
+              "question",
+              "approval"
+            ],
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "session_id",
+          "session_title",
+          "type",
+          "title",
+          "body",
+          "priority",
+          "status",
+          "options",
+          "answer",
+          "answered_by",
+          "answered_at",
+          "answered_by_actor_id",
+          "dismissed_by_actor_id",
+          "channels_delivered",
+          "telegram_message_id",
+          "telegram_chat_id",
+          "created_at",
+          "expires_at",
+          "redeliver_at",
+          "redelivery_count",
+          "target_kind",
+          "target_id",
+          "metadata"
+        ],
+        "title": "Notification",
+        "type": "object"
+      },
+      "NotificationAnswerRequest": {
+        "properties": {
+          "answer": {
+            "title": "Answer",
+            "type": "string"
+          }
+        },
+        "required": [
+          "answer"
+        ],
+        "title": "NotificationAnswerRequest",
+        "type": "object"
+      },
+      "NotificationAnswered": {
+        "properties": {
+          "answered": {
+            "title": "Answered",
+            "type": "boolean"
+          },
+          "notification_id": {
+            "title": "Notification Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "notification_id",
+          "answered"
+        ],
+        "title": "NotificationAnswered",
+        "type": "object"
+      },
+      "NotificationDismissed": {
+        "properties": {
+          "dismissed": {
+            "title": "Dismissed",
+            "type": "boolean"
+          },
+          "notification_id": {
+            "title": "Notification Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "notification_id",
+          "dismissed"
+        ],
+        "title": "NotificationDismissed",
+        "type": "object"
+      },
+      "NotificationDismissedCount": {
+        "properties": {
+          "dismissed": {
+            "title": "Dismissed",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "dismissed"
+        ],
+        "title": "NotificationDismissedCount",
+        "type": "object"
+      },
+      "NotificationList": {
+        "properties": {
+          "notifications": {
+            "items": {
+              "$ref": "#/components/schemas/Notification"
+            },
+            "title": "Notifications",
+            "type": "array"
+          },
+          "pending_answer_count": {
+            "title": "Pending Answer Count",
+            "type": "integer"
+          },
+          "pending_count": {
+            "title": "Pending Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "notifications",
+          "pending_count",
+          "pending_answer_count"
+        ],
+        "title": "NotificationList",
+        "type": "object"
+      },
       "PasswordChangeRequest": {
         "properties": {
           "current_password": {
@@ -315,6 +1892,814 @@
           "new_password"
         ],
         "title": "PasswordChangeRequest",
+        "type": "object"
+      },
+      "Plan": {
+        "properties": {
+          "caused_by_actor_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Caused By Actor Id"
+          },
+          "change_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Change Note"
+          },
+          "content": {
+            "title": "Content",
+            "type": "string"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "created_by_actor_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By Actor Id"
+          },
+          "feedback": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Feedback"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "impl_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Impl Session Id"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "parent_plan_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Plan Id"
+          },
+          "plan_type": {
+            "description": "generic, skill-create or skill-update. An agent can write another text",
+            "title": "Plan Type",
+            "type": "string"
+          },
+          "reviewed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reviewed At"
+          },
+          "reviewed_by_actor_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reviewed By Actor Id"
+          },
+          "reviewed_caused_by_actor_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reviewed Caused By Actor Id"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "implementing",
+              "done",
+              "failed",
+              "declined",
+              "superseded",
+              "closed",
+              "approved"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          },
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          },
+          "task_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Title"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "task_id",
+          "session_id",
+          "impl_session_id",
+          "status",
+          "plan_type",
+          "version",
+          "parent_plan_id",
+          "summary",
+          "content",
+          "feedback",
+          "change_note",
+          "model",
+          "created_at",
+          "created_by_actor_id",
+          "caused_by_actor_id",
+          "reviewed_at",
+          "reviewed_by_actor_id",
+          "reviewed_caused_by_actor_id",
+          "task_title"
+        ],
+        "title": "Plan",
+        "type": "object"
+      },
+      "PlanApproveRequest": {
+        "properties": {
+          "backend": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Backend"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          }
+        },
+        "title": "PlanApproveRequest",
+        "type": "object"
+      },
+      "PlanApproved": {
+        "properties": {
+          "impl_session_id": {
+            "title": "Impl Session Id",
+            "type": "string"
+          },
+          "plan_id": {
+            "title": "Plan Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "plan_id",
+          "impl_session_id"
+        ],
+        "title": "PlanApproved",
+        "type": "object"
+      },
+      "PlanDetail": {
+        "properties": {
+          "caused_by_actor_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Caused By Actor Id"
+          },
+          "change_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Change Note"
+          },
+          "content": {
+            "title": "Content",
+            "type": "string"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "created_by_actor_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By Actor Id"
+          },
+          "feedback": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Feedback"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "impl_session": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PlanSession"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "impl_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Impl Session Id"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "parent_plan_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Plan Id"
+          },
+          "plan_type": {
+            "description": "generic, skill-create or skill-update. An agent can write another text",
+            "title": "Plan Type",
+            "type": "string"
+          },
+          "reviewed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reviewed At"
+          },
+          "reviewed_by_actor_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reviewed By Actor Id"
+          },
+          "reviewed_caused_by_actor_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reviewed Caused By Actor Id"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "implementing",
+              "done",
+              "failed",
+              "declined",
+              "superseded",
+              "closed",
+              "approved"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          },
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          },
+          "task_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Title"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "task_id",
+          "session_id",
+          "impl_session_id",
+          "status",
+          "plan_type",
+          "version",
+          "parent_plan_id",
+          "summary",
+          "content",
+          "feedback",
+          "change_note",
+          "model",
+          "created_at",
+          "created_by_actor_id",
+          "caused_by_actor_id",
+          "reviewed_at",
+          "reviewed_by_actor_id",
+          "reviewed_caused_by_actor_id",
+          "task_title",
+          "impl_session"
+        ],
+        "title": "PlanDetail",
+        "type": "object"
+      },
+      "PlanList": {
+        "properties": {
+          "plans": {
+            "items": {
+              "$ref": "#/components/schemas/Plan"
+            },
+            "title": "Plans",
+            "type": "array"
+          }
+        },
+        "required": [
+          "plans"
+        ],
+        "title": "PlanList",
+        "type": "object"
+      },
+      "PlanReviseRequest": {
+        "properties": {
+          "feedback": {
+            "title": "Feedback",
+            "type": "string"
+          }
+        },
+        "required": [
+          "feedback"
+        ],
+        "title": "PlanReviseRequest",
+        "type": "object"
+      },
+      "PlanRevisionRequested": {
+        "properties": {
+          "plan_id": {
+            "title": "Plan Id",
+            "type": "string"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "status": {
+            "const": "revision_requested",
+            "title": "Status",
+            "type": "string"
+          },
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "plan_id",
+          "task_id",
+          "session_id",
+          "status"
+        ],
+        "title": "PlanRevisionRequested",
+        "type": "object"
+      },
+      "PlanSession": {
+        "properties": {
+          "awaiting_input": {
+            "title": "Awaiting Input",
+            "type": "boolean"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "is_running": {
+            "title": "Is Running",
+            "type": "boolean"
+          },
+          "parked": {
+            "title": "Parked",
+            "type": "boolean"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "updated_at",
+          "is_running",
+          "awaiting_input",
+          "parked"
+        ],
+        "title": "PlanSession",
+        "type": "object"
+      },
+      "PlanUpdateRequest": {
+        "properties": {
+          "feedback": {
+            "default": "",
+            "title": "Feedback",
+            "type": "string"
+          },
+          "status": {
+            "default": "",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "title": "PlanUpdateRequest",
+        "type": "object"
+      },
+      "PlanUpdated": {
+        "properties": {
+          "plan_id": {
+            "title": "Plan Id",
+            "type": "string"
+          },
+          "updated": {
+            "title": "Updated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "plan_id",
+          "updated"
+        ],
+        "title": "PlanUpdated",
+        "type": "object"
+      },
+      "PlanVersion": {
+        "description": "The row of a plan. The list of one task has no titles.",
+        "properties": {
+          "caused_by_actor_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Caused By Actor Id"
+          },
+          "change_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Change Note"
+          },
+          "content": {
+            "title": "Content",
+            "type": "string"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "created_by_actor_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By Actor Id"
+          },
+          "feedback": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Feedback"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "impl_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Impl Session Id"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "parent_plan_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Plan Id"
+          },
+          "plan_type": {
+            "description": "generic, skill-create or skill-update. An agent can write another text",
+            "title": "Plan Type",
+            "type": "string"
+          },
+          "reviewed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reviewed At"
+          },
+          "reviewed_by_actor_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reviewed By Actor Id"
+          },
+          "reviewed_caused_by_actor_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reviewed Caused By Actor Id"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "implementing",
+              "done",
+              "failed",
+              "declined",
+              "superseded",
+              "closed",
+              "approved"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          },
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "task_id",
+          "session_id",
+          "impl_session_id",
+          "status",
+          "plan_type",
+          "version",
+          "parent_plan_id",
+          "summary",
+          "content",
+          "feedback",
+          "change_note",
+          "model",
+          "created_at",
+          "created_by_actor_id",
+          "caused_by_actor_id",
+          "reviewed_at",
+          "reviewed_by_actor_id",
+          "reviewed_caused_by_actor_id"
+        ],
+        "title": "PlanVersion",
+        "type": "object"
+      },
+      "PlanVersionList": {
+        "properties": {
+          "plans": {
+            "items": {
+              "$ref": "#/components/schemas/PlanVersion"
+            },
+            "title": "Plans",
+            "type": "array"
+          }
+        },
+        "required": [
+          "plans"
+        ],
+        "title": "PlanVersionList",
         "type": "object"
       },
       "Refused_TaskCreateRefusal_": {
@@ -449,6 +2834,408 @@
           "distinct_by"
         ],
         "title": "SimilarTask",
+        "type": "object"
+      },
+      "Skill": {
+        "description": "The row of a skill. Only a library skill that is in the library document\nhas the fields from ``digest`` on.",
+        "properties": {
+          "allowed_tools": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Allowed Tools"
+          },
+          "avg_duration_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avg Duration Ms"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "digest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Digest"
+          },
+          "enabled": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "boolean"
+              }
+            ],
+            "description": "1 or 0. true or false when failed is true",
+            "title": "Enabled"
+          },
+          "failed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failed"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "installed_by": {
+            "anyOf": [
+              {
+                "enum": [
+                  "required",
+                  "default",
+                  "console",
+                  "agent"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Installed By"
+          },
+          "last_used": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Used"
+          },
+          "latest": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SkillRelease"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "locked": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Locked"
+          },
+          "managed_by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SkillLibraryManager"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "metadata": {
+            "additionalProperties": true,
+            "title": "Metadata",
+            "type": "object"
+          },
+          "model_invocable": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "boolean"
+              }
+            ],
+            "description": "As enabled",
+            "title": "Model Invocable"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "pin": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SkillPin"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source": {
+            "description": "workspace, platform, library or another read-only source",
+            "title": "Source",
+            "type": "string"
+          },
+          "success_count": {
+            "title": "Success Count",
+            "type": "integer"
+          },
+          "total_invocations": {
+            "title": "Total Invocations",
+            "type": "integer"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          },
+          "user_invocable": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "boolean"
+              }
+            ],
+            "description": "As enabled",
+            "title": "User Invocable"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              }
+            ],
+            "description": "A number only for a library skill",
+            "title": "Version"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "description",
+          "version",
+          "source",
+          "enabled",
+          "user_invocable",
+          "model_invocable",
+          "allowed_tools",
+          "metadata",
+          "created_at",
+          "updated_at",
+          "total_invocations",
+          "success_count",
+          "avg_duration_ms",
+          "last_used"
+        ],
+        "title": "Skill",
+        "type": "object"
+      },
+      "SkillLibrary": {
+        "properties": {
+          "changes_allowed": {
+            "title": "Changes Allowed",
+            "type": "boolean"
+          },
+          "managed_by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SkillLibraryManager"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "offered": {
+            "title": "Offered",
+            "type": "boolean"
+          },
+          "suspended": {
+            "items": {
+              "$ref": "#/components/schemas/SkillSuspension"
+            },
+            "title": "Suspended",
+            "type": "array"
+          }
+        },
+        "required": [
+          "offered",
+          "managed_by",
+          "changes_allowed",
+          "suspended"
+        ],
+        "title": "SkillLibrary",
+        "type": "object"
+      },
+      "SkillLibraryManager": {
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "url"
+        ],
+        "title": "SkillLibraryManager",
+        "type": "object"
+      },
+      "SkillList": {
+        "properties": {
+          "library": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SkillLibrary"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only with a library document"
+          },
+          "skills": {
+            "items": {
+              "$ref": "#/components/schemas/Skill"
+            },
+            "title": "Skills",
+            "type": "array"
+          }
+        },
+        "required": [
+          "skills"
+        ],
+        "title": "SkillList",
+        "type": "object"
+      },
+      "SkillPin": {
+        "properties": {
+          "in_effect": {
+            "title": "In Effect",
+            "type": "boolean"
+          },
+          "reason": {
+            "enum": [
+              "",
+              "withdrawn",
+              "required"
+            ],
+            "title": "Reason",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "in_effect",
+          "reason"
+        ],
+        "title": "SkillPin",
+        "type": "object"
+      },
+      "SkillRelease": {
+        "properties": {
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "digest": {
+            "title": "Digest",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "digest",
+          "name",
+          "description"
+        ],
+        "title": "SkillRelease",
+        "type": "object"
+      },
+      "SkillSuspension": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "reason"
+        ],
+        "title": "SkillSuspension",
         "type": "object"
       },
       "Task": {
@@ -1749,6 +4536,25 @@
         "summary": "Enable Account"
       }
     },
+    "/api/actors": {
+      "get": {
+        "description": "Every actor this instance knows, for resolving a list of rows at once.\n\nReturns one row per person plus the system principal, allowing a client to\nresolve all names in a session list with one request.",
+        "operationId": "list_actors_api_actors_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActorList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Actors"
+      }
+    },
     "/api/auth/login": {
       "post": {
         "description": "Authenticate a local account and return a session token.",
@@ -1826,6 +4632,236 @@
         "summary": "Chat"
       }
     },
+    "/api/cron/jobs": {
+      "get": {
+        "description": "List all registered cron/source jobs with schedule and next run.",
+        "operationId": "list_cron_jobs_api_cron_jobs_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CronJobList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Cron Jobs"
+      }
+    },
+    "/api/cron/jobs/{job_id}/chats": {
+      "get": {
+        "description": "The chats of a job, newest first: one for each session that its runs\nran in, with the latest run in it and the number of runs\n(see ``CronStore.get_cron_chats``). ``going`` tells whether that run is\nin progress, ``interrupted`` whether it was left without a result.",
+        "operationId": "get_cron_chats_api_cron_jobs__job_id__chats_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 5,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CronChatList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Cron Chats"
+      }
+    },
+    "/api/cron/jobs/{job_id}/enabled": {
+      "put": {
+        "description": "Switch a cron job on or off: write ``enabled`` into its YAML file and\nreload. A person's action: a system or MCP token gets 403.",
+        "operationId": "set_cron_job_enabled_api_cron_jobs__job_id__enabled_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CronJobEnabledRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CronJobEnabled"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Set Cron Job Enabled"
+      }
+    },
+    "/api/cron/jobs/{job_id}/rotate": {
+      "post": {
+        "description": "Force-rotate a persistent cron session's context.",
+        "operationId": "rotate_cron_session_api_cron_jobs__job_id__rotate_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CronRotated"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Rotate Cron Session"
+      }
+    },
+    "/api/cron/jobs/{job_id}/trigger": {
+      "post": {
+        "description": "Manually trigger a specific cron job or source runner.\n\nThe run log records the person as actor and cause. A job's turn runs as\nthe system actor on their behalf.",
+        "operationId": "trigger_cron_job_api_cron_jobs__job_id__trigger_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CronTriggered"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Trigger Cron Job"
+      }
+    },
+    "/api/cron/logs": {
+      "get": {
+        "description": "Runs newest first. ``hide_empty`` leaves out the source runs that found\nnothing new; ``empty`` is their number, whether hidden or not.\n``session_id`` keeps the runs in that session. ``going`` tells of each\nrun whether it is in progress, ``interrupted`` whether it was left\nwithout a result.",
+        "operationId": "get_cron_logs_api_cron_logs_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "job_id",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Job Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "hide_empty",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Hide Empty",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "session_id",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CronLogList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Cron Logs"
+      }
+    },
     "/api/external-agents/{name}/disable": {
       "post": {
         "description": "Pause sync for ``name`` without removing it from config.",
@@ -1892,6 +4928,364 @@
         ]
       }
     },
+    "/api/models": {
+      "get": {
+        "description": "List selectable chat models for the composer's model picker.\n\nReturns:\n    {\n      \"default\": \"<anthropic model id>\",\n      \"models\": [{\"id\", \"provider\"}...],\n      \"ollama\": {\"enabled\", \"routable\", \"available\"},\n      \"effort_default\": \"<agent.effort>\",\n      \"effort_levels\": {\"<model id>\": [\"low\", ...]},\n      \"context_window_default\": <agent.context_window in tokens> | null\n    }\n\n``effort_levels`` feeds the composer's effort picker: the levels each\nClaude model accepts, weakest first, and ``[]`` for an Ollama model\n(effort doesn't apply to it). A model it doesn't list (Codex) takes every\nlevel. ``effort_default`` is what a chat left on Default runs at. The\nCodex option of ``backends`` lists in ``persistent_models`` the models\nthat also take the effort ``persistent`` (Persistent mode).\n\n``compact`` of a ``backends`` option says whether a chat on that backend\ncan be compacted on request: the composer offers ``/compact`` only there.\n``side_question`` says the same of a side question (``/btw``).\n\n``context_window`` of a ``backends`` option says whether a chat on that\nbackend can get its own context window: the composer offers the choice\nonly there. ``context_window_default`` is what a chat left on Default\ngets, in tokens; ``null`` leaves the size to the runtime.\n\n``provider`` is ``\"anthropic\"``, ``\"openai\"``, ``\"google\"`` or ``\"ollama\"``; the\nfrontend formats display labels. Discovery is best-effort \u2014 if the\nOllama server is unreachable the list simply contains no Ollama entries.",
+        "operationId": "list_models_api_models_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Models"
+      }
+    },
+    "/api/notifications": {
+      "get": {
+        "operationId": "list_notifications_api_notifications_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Status",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "type",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Type",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "session_id",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Session Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Notifications"
+      }
+    },
+    "/api/notifications/dismiss-all": {
+      "post": {
+        "operationId": "dismiss_all_notifications_api_notifications_dismiss_all_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationDismissedCount"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Dismiss All Notifications"
+      }
+    },
+    "/api/notifications/{notification_id}/answer": {
+      "post": {
+        "operationId": "answer_notification_api_notifications__notification_id__answer_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "notification_id",
+            "required": true,
+            "schema": {
+              "title": "Notification Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NotificationAnswerRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationAnswered"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Answer Notification"
+      }
+    },
+    "/api/notifications/{notification_id}/dismiss": {
+      "post": {
+        "operationId": "dismiss_notification_api_notifications__notification_id__dismiss_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "notification_id",
+            "required": true,
+            "schema": {
+              "title": "Notification Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationDismissed"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Dismiss Notification"
+      }
+    },
+    "/api/plans": {
+      "get": {
+        "operationId": "list_plans_api_plans_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Status",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "task_id",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Plans"
+      }
+    },
+    "/api/plans/{plan_id}": {
+      "get": {
+        "operationId": "get_plan_api_plans__plan_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "plan_id",
+            "required": true,
+            "schema": {
+              "title": "Plan Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Plan"
+      },
+      "patch": {
+        "operationId": "update_plan_api_plans__plan_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "plan_id",
+            "required": true,
+            "schema": {
+              "title": "Plan Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlanUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanUpdated"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Update Plan"
+      }
+    },
+    "/api/plans/{plan_id}/approve": {
+      "post": {
+        "description": "Approve a plan and spawn an implementation session.\n\nThin wrapper around the shared ``approve_plan`` service so the WebUI,\nMCP tool, and Telegram all spawn identically-briefed implementation\nsessions. Helper exceptions map to HTTP status codes.",
+        "operationId": "approve_plan_route_api_plans__plan_id__approve_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "plan_id",
+            "required": true,
+            "schema": {
+              "title": "Plan Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/PlanApproveRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Req"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanApproved"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Approve Plan Route"
+      }
+    },
+    "/api/plans/{plan_id}/revise": {
+      "post": {
+        "description": "Send revision feedback to the persistent planner session.\n\nThin wrapper around ``request_plan_revision`` \u2014 the shared helper\nhandles validation, persistence, and dispatch. Errors are mapped to\nHTTP status codes so the UI can surface meaningful messages instead\nof silently dropping non-pending revision attempts.",
+        "operationId": "revise_plan_api_plans__plan_id__revise_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "plan_id",
+            "required": true,
+            "schema": {
+              "title": "Plan Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlanReviseRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanRevisionRequested"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Revise Plan"
+      }
+    },
     "/api/setup/claim": {
       "post": {
         "description": "Atomically complete setup of the sole account, then sign the client in.",
@@ -1919,6 +5313,25 @@
           }
         },
         "summary": "Claim"
+      }
+    },
+    "/api/skills": {
+      "get": {
+        "description": "List all skills with usage stats and where each one comes from.",
+        "operationId": "list_skills_api_skills_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SkillList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Skills"
       }
     },
     "/api/system/restart": {
@@ -2250,6 +5663,35 @@
           }
         },
         "summary": "List Task Events"
+      }
+    },
+    "/api/tasks/{task_id}/plans": {
+      "get": {
+        "operationId": "get_task_plans_api_tasks__task_id__plans_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanVersionList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Task Plans"
       }
     },
     "/api/tasks/{task_id}/start": {

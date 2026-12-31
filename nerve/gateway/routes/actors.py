@@ -11,13 +11,30 @@ into attribution display.
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+from typing import Literal
 
+from fastapi import APIRouter, Depends
+from pydantic import BaseModel
+
+from nerve import identity
 from nerve.gateway.auth import require_auth
 from nerve.gateway.routes._deps import get_deps
-from nerve.identity import Actor
 
 router = APIRouter()
+
+
+# The answer. The route names it with ``responses``, as in tasks.py.
+
+
+class Actor(BaseModel):
+    id: str
+    kind: Literal["human", "system", "agent"]
+    display_name: str | None
+    username: str | None
+
+
+class ActorList(BaseModel):
+    actors: list[Actor]
 
 
 def actor_out(row: dict) -> dict:
@@ -35,8 +52,8 @@ def actor_out(row: dict) -> dict:
     }
 
 
-@router.get("/api/actors")
-async def list_actors(actor: Actor = Depends(require_auth)):
+@router.get("/api/actors", responses={200: {"model": ActorList}})
+async def list_actors(actor: identity.Actor = Depends(require_auth)):
     """Every actor this instance knows, for resolving a list of rows at once.
 
     Returns one row per person plus the system principal, allowing a client to

@@ -959,7 +959,7 @@ Each row has all of these fields. Times are ISO 8601 in UTC. `options`,
 | `session_title` | The title of that session, or `null` when it has no title or does not exist |
 | `type` | `notify`, `question` or `approval` |
 | `title`, `body` | Text, can be `""`. `body` is Markdown |
-| `priority` | `low`, `normal`, `high` or `urgent` |
+| `priority` | `low`, `normal`, `high` or `urgent`. An agent can write another text: treat it as `normal` |
 | `status` | One of the `status` values above. A snoozed approval is `pending` |
 | `options` | JSON text of a list of strings: the options of a question, or the option values of an approval. `null` for a `notify` and for a question without options |
 | `answer` | The answer as text, or `null`. On a card that a review loop closed: `decided:` and the decision, such as `decided:accept`, or `superseded` when a new card took its place |
@@ -1152,6 +1152,8 @@ every label and moves no stored row.
 
 `kind` is `human`, `system`, or `agent` for another agent that the gateway
 admits on the MCP endpoint in external mode.
+
+`display_name` can be `null`.
 
 `username` is the login name of the account behind a human actor, or `null` for
 the system principal and for an account that has not been given one. It is here
@@ -2756,13 +2758,21 @@ List all skills with aggregated usage statistics.
 Response: {
   "skills": [{
     "id": "my-skill", "name": "my-skill", "description": "Query database...",
-    "version": "1.0.0", "enabled": true, "source": "workspace",
+    "version": "1.0.0", "source": "workspace",
+    "enabled": 1, "user_invocable": 1, "model_invocable": 1,
+    "allowed_tools": ["Bash", "Read"], "metadata": {},
+    "created_at": "2026-03-01T10:00:00.000000+00:00", "updated_at": "2026-03-01T10:00:00.000000+00:00",
     "total_invocations": 5, "success_count": 5,
-    "avg_duration_ms": 12, "last_used": "2026-03-06T21:00:00"
-  }],
-  "library": null
+    "avg_duration_ms": 12.0, "last_used": "2026-03-06 21:00:00"
+  }]
 }
 ```
+
+`enabled`, `user_invocable` and `model_invocable` are `1` or `0`. In the row of a
+library skill with `failed` `true` (see below) they are `true` or `false`, and
+`created_at` and `updated_at` are `null`. `allowed_tools` is `null` when the
+skill names no tools. `metadata` has the keys of the frontmatter that Nerve does
+not use. `avg_duration_ms` and `last_used` are `null` before the first use.
 
 `source` is `workspace` for a skill in `workspace/skills/` and `platform` for a
 read-only skill in `skills/` in the config directory
@@ -3737,12 +3747,17 @@ so `cost_usd / runs` is the average cost per run. Jobs without usage are
 omitted.
 
 #### `GET /api/cron/jobs`
-The cron jobs and source runners, with their schedule and next run. Each job
-also has:
+The cron jobs and source runners, with their schedule and next run. The list is
+empty when the cron service does not run. Each job also has:
 
 | Field | Meaning |
 |---|---|
-| `kind` | `agent`, `workflow` (a workflow-run job) or `source` |
+| `type`, `kind` | `cron` with `agent` or `workflow` (a workflow-run job), or `source` with `source` |
+| `source` | The file of the job: `system` (`system.yaml`) or `user` (`jobs.yaml`). Not on a source |
+| `next_run` | The time of the next run, or `null` when none is scheduled |
+| `session_mode`, `lock`, `prompt_file` | As in the job's file. `prompt_file` is `""` for a job without one. Not on a source |
+| `gates` | A list of texts: the [run gates](cron.md#run-gates) of the job in words. Not on a source |
+| `last_session_id` | The chat of the job with the latest activity, or `null`. Always `null` on a source |
 | `prompt_workspace_path` | The job's `prompt_file` as a path from the workspace root, or `null` when the Files page cannot open it (no prompt file, a missing file, a file outside the workspace, or one that `files.exclude` hides). Not on a source |
 | `last_run` | `{status, started_at, finished_at, session_id}` of the latest run, or `null`. `status` is `null` while the run goes on, and `stopped` when somebody stopped the run (see [Stopped runs](cron.md#stopped-runs)). `session_id` is the chat of the run, or `null` when the run has no chat that still exists |
 | `running` | The run that goes on, or `null`: `{runs, started_at, session_id}`. `runs` is how many runs of the job go on (a run that somebody starts can overlap a scheduled one); `started_at` and `session_id` are of the one that started last. It tells what the cron service has in progress. `last_run` does not tell it: of two runs that overlap, the later one can end first, and a run that a process left without a result when it stopped has `status` `null` for good |
@@ -3832,6 +3847,11 @@ scheduled run, and the person for a run that a person started with
 `POST /api/cron/jobs/{job_id}/trigger`. Both are `null` on older rows. See
 [Attribution](accounts.md#attribution).
 
+`status` is `success`, `error`, `stopped`, `missed`, or `null` without a result.
+`output` is the end of the last message of an agent run (about 2000 characters),
+or what a source or workflow run did. `error` says why a run did not succeed.
+Both can be `null`.
+
 `as_of` is set on the catch-up of an agent or workflow job: the moment, in
 UTC, that its gates were asked about (see
 [`agent_activity`](cron.md#agent_activity)). It is `null` for every other run.
@@ -3857,6 +3877,19 @@ person. Returns 404 for an unknown job.
 ```json
 Response: { "job_id": "morning-briefing", "triggered": true }
 ```
+
+#### `POST /api/cron/jobs/{job_id}/rotate`
+Close the current chat of a persistent job and start an empty one, which the
+next run uses. The old chat stays in the history. Returns 404 for an unknown job
+and for a job that is not persistent.
+
+```json
+Response: { "job_id": "monitor", "rotated": true, "session_age_hours": 5.25,
+  "old_session_id": "cron:monitor:20260301-080000-0a1b2c3d", "new_session_id": "cron:monitor:20260301-131500-4e5f6a7b" }
+```
+
+When the job has no chat yet, `rotated` is `false` and the two ids are `null`.
+`session_age_hours` is `null` when the chat was never connected.
 
 #### `GET /api/cron/schedule`
 The next moment the instance will start work on its own, and what each job's
