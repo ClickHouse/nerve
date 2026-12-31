@@ -16,11 +16,13 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock
 
+import nerve.config as config_module
 from nerve.agent.backends.base import BackendCapabilities, TransportDiedError
 from nerve.agent.backends.claude import translate_message
 from nerve.agent.engine import AgentEngine
 from nerve import notes
 from nerve.config import NerveConfig
+from nerve.skills.manager import SkillManager
 
 # The two notes of the block. These tests open no global database, so the
 # key is the same when the module loads and when a test runs.
@@ -260,3 +262,16 @@ async def test_flag_off_restores_inline_session_context(tmp_path, db):
     assert engine._pending_preambles == {}
     meta = json.loads((await db.get_session(sid))["metadata"] or "{}")
     assert "preamble_sent" not in meta
+
+
+@pytest.mark.asyncio
+async def test_a_sub_agent_gets_the_skill_list_of_the_system_prompt(tmp_path, db, monkeypatch):
+    monkeypatch.setattr(config_module, "_config", NerveConfig(lockdown=False))
+    engine, backend = _engine(tmp_path, db)
+    engine._skill_manager = SkillManager(engine.config.workspace, db)
+    await engine._skill_manager.create_skill("deploy", "Use before you deploy the app.")
+    await engine.run("s-skills", "hello", source="web", channel="web", actor=None)
+
+    (spec,) = backend.specs
+    assert "(`deploy`): Use before you deploy the app" in spec.subagent_context
+    assert spec.subagent_context in spec.system_prompt

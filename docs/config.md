@@ -3979,7 +3979,7 @@ Nerve then does these steps:
   folder, or a folder 5 names deep) refuses the proposal. The name and the
   description come from the frontmatter of `SKILL.md` (the name is the
   folder name when the frontmatter has none): 1 to 256 bytes and at most
-  1024 bytes. A frontmatter with a YAML alias (`*name`, also in a merge
+  500 bytes. A frontmatter with a YAML alias (`*name`, also in a merge
   key) refuses the proposal before Nerve loads the YAML. A frontmatter that
   Nerve cannot read refuses the proposal (`candidate_invalid`) with a
   sentence that names the problem: a block with no closing `---`, YAML that

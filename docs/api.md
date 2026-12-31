@@ -2845,10 +2845,11 @@ files and folders of the skill folder.
 Create a new skill.
 
 ```json
-Request:  { "name": "code-review", "description": "This skill should be used when...", "content": "## Steps\n..." }
+Request:  { "name": "code-review", "description": "Use when a person asks for a code review.", "content": "## Steps\n..." }
 Response: { "id": "code-review", "name": "code-review", "created": true }
 ```
 
+A description of more than 500 characters gets HTTP 400: that is what agents see of it.
 When a platform skill has the id that the name gives, the request gets HTTP 403.
 When `workspace/skills/` already has a folder for the id, the request gets HTTP
 409 with `{"detail": "A skill with the id 'code-review' exists. Choose another name."}`,
@@ -2868,7 +2869,8 @@ A platform skill gets HTTP 403 with
 A frontmatter that Nerve cannot read gets HTTP 400 with a sentence that
 names the problem, and the file does not change: a block with no closing
 `---`, YAML that does not load or is not a mapping, a `name` or
-`description` that is not text, or an empty name. For example:
+`description` that is not text, or an empty name. A description that the
+request changes to one of more than 500 characters gets HTTP 400 too. For example:
 `{"detail": "The frontmatter has a name that is not text: YAML reads it as a list. Write the name as text, in quotes if necessary."}`.
 The Skills page shows the sentence and keeps the edits. A text with no
 frontmatter block is written: the name is the id, and the description is

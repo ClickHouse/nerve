@@ -681,9 +681,11 @@ SKILL_CREATE_SCHEMA = {
         "description": {
             "type": "string",
             "description": (
-                "Third-person description with trigger phrases. Example: "
-                "'This skill should be used when the user asks to \"deploy the app\", "
-                "\"push to staging\", or \"release a new version\".'"
+                "When to use the skill, in at most 500 characters: it is all that an agent sees "
+                "before it loads the skill. Start with \"Use when\" or \"Use before\" and name the "
+                "tasks, then say what the skill gives. Example: 'Use before you deploy the app, "
+                "push to staging, or release a new version. Gives the checks, the commands and "
+                "the rollback.'"
             ),
         },
         "content": {
