@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { Task } from '../../api/client';
-import { useTaskStore } from '../../stores/taskStore';
+import { useTaskStore, type SaveResult } from '../../stores/taskStore';
 import { Button, IconButton } from '../ui';
-import { Calendar, Edit3, ExternalLink, Eye, History, Save } from '../ui/icons';
+import { AlertTriangle, Calendar, Edit3, ExternalLink, Eye, History, Save } from '../ui/icons';
 import { StatusSelect } from './StatusControls';
 import { useAttribution } from '../../hooks/useActorAttribution';
 import { AgentCreatorMark } from '../Chat/ActorLabel';
@@ -29,15 +29,14 @@ export function TaskDetailBody({ task }: { task: Task }) {
   const [showHistory, setShowHistory] = useState(false);
   const [localContent, setLocalContent] = useState('');
   const [dirty, setDirty] = useState(false);
-  const [saveError, setSaveError] = useState(false);
+  const [lastSave, setLastSave] = useState<SaveResult>('saved');
 
   // Adopt the loaded markdown, but never clobber unsaved edits.
   //
-  // Defensive rather than a fix for something reachable today: the only
-  // writers of `content` are the initial fetch and the user's own save,
-  // because a task_updated broadcast carries the `tasks` row and that table
-  // has no content column. The guard is here so that stops being a thing
-  // anyone has to know before adding one.
+  // The writers of `content` are the initial fetch, the user's own save, and
+  // a save that found a newer text: the store then has that text, and the
+  // editor keeps the user's until they choose. A task_updated broadcast
+  // carries the `tasks` row, which has no content column.
   useEffect(() => {
     if (task.content != null && !dirty) {
       setLocalContent(task.content);
@@ -45,15 +44,26 @@ export function TaskDetailBody({ task }: { task: Task }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [task.content]);
 
-  const handleSave = useCallback(async () => {
-    if (!dirty) return;
+  const save = useCallback(async () => {
     // Keep `dirty` set when the save fails. It is what keeps the Save button
     // on screen, so the retry stays available and the editor cannot look
     // settled while the content is still only in the browser.
-    const saved = await saveTaskContent(task.id, localContent);
-    setSaveError(!saved);
-    if (saved) setDirty(false);
-  }, [task.id, dirty, localContent, saveTaskContent]);
+    const result = await saveTaskContent(task.id, localContent);
+    setLastSave(result);
+    if (result === 'saved') setDirty(false);
+  }, [task.id, localContent, saveTaskContent]);
+
+  // After a conflict, only the button that says so saves over the new text.
+  const conflict = lastSave === 'conflict';
+  const handleSave = useCallback(async () => {
+    if (dirty && !conflict) await save();
+  }, [dirty, conflict, save]);
+
+  const loadNewText = () => {
+    setLocalContent(task.content ?? '');
+    setDirty(false);
+    setLastSave('saved');
+  };
 
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
     if ((e.metaKey || e.ctrlKey) && e.key === 's') {
@@ -120,9 +130,9 @@ export function TaskDetailBody({ task }: { task: Task }) {
           >
             <History size={13} />
           </IconButton>
-          {dirty && (
+          {dirty && !conflict && (
             <>
-              {saveError && (
+              {lastSave === 'failed' && (
                 <span role="alert" className="text-xs text-error">
                   Save failed — not saved yet.
                 </span>
@@ -157,6 +167,25 @@ export function TaskDetailBody({ task }: { task: Task }) {
         </div>
       </div>
 
+      {conflict && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center gap-2 px-5 py-2 border-b border-warning-border bg-warning-bg text-warning text-xs shrink-0"
+        >
+          <AlertTriangle size={14} className="shrink-0" aria-hidden="true" />
+          <span className="flex-1 min-w-[12rem]">
+            This task changed in the meantime, so your text is not saved. Load the new text and
+            lose yours, or save yours over it.
+          </span>
+          <Button variant="secondary" size="xs" onClick={loadNewText} disabled={saving}>
+            Load the new text
+          </Button>
+          <Button variant="warning" size="xs" onClick={() => void save()} disabled={saving}>
+            {saving ? 'Saving...' : 'Save over it'}
+          </Button>
+        </div>
+      )}
+
       <TaskPlan taskId={task.id} refreshKey={task.updated_at} />
 
       {showHistory && (
@@ -173,7 +202,12 @@ export function TaskDetailBody({ task }: { task: Task }) {
         // box is this pane's own.
         <textarea
           value={localContent}
-          onChange={(e) => { setLocalContent(e.target.value); setDirty(true); setSaveError(false); }}
+          onChange={(e) => {
+            setLocalContent(e.target.value);
+            setDirty(true);
+            // Typing ends the message of a failed save, not a conflict.
+            if (!conflict) setLastSave('saved');
+          }}
           onKeyDown={handleKeyDown}
           className="flex-1 min-h-0 p-5 bg-bg-sunken text-sm text-text font-mono leading-relaxed outline-none resize-none"
           spellCheck={false}

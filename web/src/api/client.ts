@@ -725,6 +725,8 @@ export interface Task {
   updated_at: string;
   /** Number of comments. Server-maintained. */
   comment_count?: number;
+  /** Rises with each change of the task. An edit sends it as `expect_revision`. */
+  revision?: number;
   /** The session that created the task; null when it was not a session. */
   created_session_id?: string | null;
   /** That session's title (its id when untitled); null once it is deleted. */
@@ -1962,11 +1964,13 @@ export const api = {
   }),
   /**
    * Partial update. Server reads `deadline` and `tags` by *presence*: omit
-   * the key to leave the field alone, pass '' to clear it.
+   * the key to leave the field alone, pass '' to clear it. With
+   * `expect_revision`, a task that has another revision is a 409 whose
+   * `detail.reason` is `revision_conflict`, and nothing is written.
    */
   updateTask: (id: string, data: {
     status?: string; note?: string; content?: string; title?: string;
-    deadline?: string; tags?: string;
+    deadline?: string; tags?: string; expect_revision?: number;
   }) => request<{ task: Task; task_id: string; updated: boolean }>(`/tasks/${id}`, {
     method: 'PATCH', body: JSON.stringify(data),
   }),

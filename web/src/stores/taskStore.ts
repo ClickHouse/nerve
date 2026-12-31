@@ -1,10 +1,16 @@
 import { create } from 'zustand';
-import { api, type Task } from '../api/client';
+import { api, apiErrorDetail, type Task } from '../api/client';
 
 export type { Task };
 
 export type TaskSort = 'deadline' | 'updated_at' | 'created_at';
 export type TaskViewMode = 'board' | 'list';
+
+/**
+ * How a content save ended. `conflict`: the text of the task changed after it
+ * was loaded, and nothing was written. `selectedTask` then has the new text.
+ */
+export type SaveResult = 'saved' | 'conflict' | 'failed';
 
 export const TASKS_PAGE_SIZE = 50;
 
@@ -83,6 +89,7 @@ interface TaskState {
   createInStatus: string | null;
 
   // Detail view
+  /** Its `revision` is the one of its `content`, not of the latest event. */
   selectedTask: Task | null;
   detailLoading: boolean;
   saving: boolean;
@@ -104,8 +111,8 @@ interface TaskState {
   setShowCreateDialog: (show: boolean, status?: string | null) => void;
 
   loadTask: (id: string) => Promise<void>;
-  /** Resolves `false` when the write failed, so the caller can keep the edit. */
-  saveTaskContent: (id: string, content: string) => Promise<boolean>;
+  /** Never rejects: the caller keeps the edit unless the result is `saved`. */
+  saveTaskContent: (id: string, content: string) => Promise<SaveResult>;
   clearSelectedTask: () => void;
 }
 
@@ -297,7 +304,9 @@ export const useTaskStore = create<TaskState>((set, get) => ({
 
     if (selectedTask?.id === task.id) {
       // Keep any locally-loaded markdown; the broadcast carries the row only.
-      set({ selectedTask: { ...selectedTask, ...task } });
+      // The revision belongs to that markdown, so it stays too: a save must
+      // not pass for an edit of a text that nobody here has seen.
+      set({ selectedTask: { ...selectedTask, ...task, revision: selectedTask.revision } });
       // The sessions of the task are in the detail only, so read it again
       // and take its `sessions`. The content stays as it is on screen.
       api.getTask(task.id)
@@ -430,18 +439,37 @@ export const useTaskStore = create<TaskState>((set, get) => ({
 
   saveTaskContent: async (id: string, content: string) => {
     set({ saving: true });
-    try {
-      await api.updateTask(id, { content });
+    const selected = get().selectedTask;
+    const loaded = selected?.id === id ? selected : null;
+    const show = (text: string | undefined, revision: number | undefined) => {
       const sel = get().selectedTask;
-      if (sel && sel.id === id) {
-        set({ selectedTask: { ...sel, content } });
+      if (sel?.id === id) set({ selectedTask: { ...sel, content: text, revision } });
+    };
+    const write = async (revision: number | undefined): Promise<SaveResult> => {
+      const { task } = await api.updateTask(id, { content, expect_revision: revision });
+      show(content, task.revision);
+      return 'saved';
+    };
+    try {
+      try {
+        return await write(loaded?.revision);
+      } catch (e) {
+        if (apiErrorDetail(e)?.reason !== 'revision_conflict') throw e;
+        const latest: Task = await api.getTask(id);
+        // A comment or a new status changes the revision and not the text.
+        // The text of this save is there already when the answer to an
+        // earlier try was lost.
+        if (latest.content === loaded?.content || latest.content === content) {
+          return await write(latest.revision);
+        }
+        show(latest.content, latest.revision);
+        return 'conflict';
       }
-      return true;
     } catch (e) {
       // Reported rather than rethrown: the editor needs to know the write
       // failed so it can hold on to the text, not to handle the error itself.
       console.error('Failed to save task:', e);
-      return false;
+      return 'failed';
     } finally {
       set({ saving: false });
     }

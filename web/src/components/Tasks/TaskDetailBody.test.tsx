@@ -6,13 +6,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MockInstance } from 'vitest';
 
 import { api, type Task } from '../../api/client';
+import { ApiError } from '../../api/hosted';
 import { useActorStore } from '../../stores/actorStore';
 import { useTaskStatusStore } from '../../stores/taskStatusStore';
+import { useTaskStore } from '../../stores/taskStore';
 import { TaskDetailBody } from './TaskDetailBody';
 
-vi.mock('../../api/client', () => ({
+vi.mock('../../api/client', async () => ({
+  ...await vi.importActual<typeof import('../../api/client')>('../../api/client'),
   api: {
     updateTask: vi.fn(),
+    getTask: vi.fn(),
     getTaskPlans: vi.fn(async () => ({ plans: [] })),
     listTaskComments: vi.fn(async () => ({ comments: [] })),
   },
@@ -166,6 +170,82 @@ describe('TaskDetailBody failed saves', () => {
     // edit is still unsaved so Save has to stay.
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(saveButton()).toBeInTheDocument();
+  });
+});
+
+describe('TaskDetailBody conflicts', () => {
+  const updateTask = vi.mocked(api.updateTask);
+
+  /** The page: the body shows the task of the store. */
+  function Page() {
+    const selected = useTaskStore((s) => s.selectedTask);
+    return selected && <TaskDetailBody task={selected} />;
+  }
+
+  /** The person adds " mine" while somebody else changed the text. */
+  async function saveIntoConflict() {
+    updateTask.mockReset();
+    updateTask.mockRejectedValueOnce(new ApiError(409, JSON.stringify({
+      detail: { message: 'The task changed', reason: 'revision_conflict', task: task('') },
+    })));
+    vi.mocked(api.getTask).mockResolvedValueOnce({ ...task('# theirs'), revision: 8 });
+    useTaskStore.setState({ selectedTask: { ...task('# original'), revision: 3 } });
+    render(<Page />);
+    await startEditing();
+    await userEvent.type(editor(), ' mine');
+    await userEvent.keyboard('{Control>}s{/Control}');
+    expect(await screen.findByRole('alert')).toHaveTextContent(/changed in the meantime/i);
+  }
+
+  afterEach(() => {
+    useTaskStore.setState({ selectedTask: null });
+  });
+
+  it('keeps the text of the person and does not save over the new text by accident', async () => {
+    await saveIntoConflict();
+    expect(editor()).toHaveValue('# original mine');
+
+    await userEvent.type(editor(), '!');
+    await userEvent.keyboard('{Control>}s{/Control}');
+
+    expect(updateTask).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument();
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+    expect(editor()).toHaveValue('# original mine!');
+  });
+
+  it('loads the new text', async () => {
+    await saveIntoConflict();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Load the new text' }));
+
+    expect(editor()).toHaveValue('# theirs');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(saveButton()).not.toBeInTheDocument();
+
+    // The next edit starts from the new text.
+    updateTask.mockResolvedValueOnce({
+      task: { ...task(''), revision: 9 }, task_id: 't1', updated: true,
+    });
+    await userEvent.type(editor(), '!');
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(updateTask).toHaveBeenLastCalledWith('t1', { content: '# theirs!', expect_revision: 8 });
+  });
+
+  it('saves over the new text', async () => {
+    await saveIntoConflict();
+    updateTask.mockResolvedValueOnce({
+      task: { ...task(''), revision: 9 }, task_id: 't1', updated: true,
+    });
+
+    await userEvent.click(screen.getByRole('button', { name: 'Save over it' }));
+
+    expect(updateTask).toHaveBeenLastCalledWith('t1', {
+      content: '# original mine', expect_revision: 8,
+    });
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+    expect(editor()).toHaveValue('# original mine');
+    expect(saveButton()).not.toBeInTheDocument();
   });
 });
 
