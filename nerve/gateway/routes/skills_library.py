@@ -27,6 +27,7 @@ from nerve.gateway.diff import compute_binary_file_diff, compute_file_diff
 from nerve.gateway.routes._deps import get_deps
 from nerve.gateway.routes.skills import SHADOWED_SKILL_IDS
 from nerve.identity import Actor
+from nerve.skills import install_offers
 from nerve.skills.library import (
     DIGEST_RE,
     REASON_AGENT_REQUEST_LIMIT,
@@ -341,6 +342,7 @@ async def install_library_item(item_id: str, actor: Actor = Depends(require_auth
         await engine.install_library_item(item_id, principal)
     except LibraryWriteError as e:
         raise _write_error(e) from None
+    await install_offers.settle(engine.notification_service, item_id, actor)
     return await _change_answer(engine, item_id)
 
 

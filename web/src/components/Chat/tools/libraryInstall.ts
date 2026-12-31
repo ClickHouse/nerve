@@ -10,6 +10,10 @@
  * answers `{install: [ids]}`: the ticked ids, or none for Not now. On success
  * the tool result is lines for the agent, a blank line, and one line of JSON
  * (see `LibraryInstallResult`). An error result has no JSON line.
+ *
+ * Where nobody can answer the card (a scheduled run, Slack), the server does
+ * not wait. It sends each item as an approval notification and names them in
+ * the result (`sent`); the answer is in the row of the notification.
  */
 
 import { toolBaseName } from '../../../utils/toolNames';
@@ -27,15 +31,16 @@ export interface LibraryOfferItem {
   tags: string[];
 }
 
-export type LeftOutWhy = 'installed' | 'not_offered';
+export type LeftOutWhy = 'installed' | 'not_offered' | 'waiting' | 'offered_before';
 
 export interface LibraryInstallResult {
   /**
    * - `installed`: the person clicked Install;
    * - `declined`: the person clicked Not now;
+   * - `sent`: each item waits as a notification;
    * - `nothing_to_offer`: no card was shown, every item was left out.
    */
-  outcome: 'installed' | 'declined' | 'nothing_to_offer';
+  outcome: 'installed' | 'declined' | 'sent' | 'nothing_to_offer';
   /** The items of the card, with the library's data. */
   items: LibraryOfferItem[];
   installed: string[];
@@ -43,6 +48,8 @@ export interface LibraryInstallResult {
   notOn: Array<{ id: string; message: string }>;
   failed: Array<{ id: string; message: string }>;
   notChosen: string[];
+  /** The notification of each item of a `sent` offer. */
+  sent: Array<{ id: string; notificationId: string }>;
   /** Items the server took off the card before it was shown. */
   leftOut: Array<{ id: string; why: LeftOutWhy }>;
 }
@@ -54,8 +61,8 @@ export type ItemState =
   | { kind: 'failed'; message: string }
   | { kind: 'not_installed' };
 
-const OUTCOMES: ReadonlySet<string> = new Set(['installed', 'declined', 'nothing_to_offer']);
-const LEFT_OUT_WHY: ReadonlySet<string> = new Set<LeftOutWhy>(['installed', 'not_offered']);
+const OUTCOMES: ReadonlySet<string> = new Set(['installed', 'declined', 'sent', 'nothing_to_offer']);
+const LEFT_OUT_WHY: ReadonlySet<string> = new Set<LeftOutWhy>(['installed', 'not_offered', 'waiting', 'offered_before']);
 
 /** The tool's name on a chat card: `mcp__nerve__library_offer_install` (bare too). */
 export function isLibraryOfferTool(tool: string): boolean {
@@ -150,6 +157,11 @@ function resultFrom(raw: string): LibraryInstallResult | null {
     notOn: messages(value.not_on),
     failed,
     notChosen: strings(value.not_chosen),
+    sent: Array.isArray(value.sent)
+      ? value.sent.flatMap(s => (isRecord(s) && str(s.id) && str(s.notification_id)
+        ? [{ id: str(s.id), notificationId: str(s.notification_id) }]
+        : []))
+      : [],
     leftOut,
   };
 }

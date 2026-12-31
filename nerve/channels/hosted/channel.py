@@ -234,6 +234,7 @@ from nerve.channels.hosted.providers import (
 )
 from nerve.channels.observation import ObservationPolicy
 from nerve.channels.uploads import label_text, safe_file_name, write_saved_file
+from nerve.notifications.handlers import answered_line
 
 if TYPE_CHECKING:
     from nerve.channels.router import ChannelRouter
@@ -2069,7 +2070,7 @@ class HostedChannel(BaseChannel):
         """The card text with its answer line, and who answered."""
         original = self._notification_texts.get(key) or render_content(event.content)
         snoozed = _snoozed_until(result)
-        status = f"💤 Snoozed until {snoozed}, will resurface" if snoozed else f"✅ Answered: {answer}"
+        status = f"💤 Snoozed until {snoozed}, will resurface" if snoozed else answered_line(result, answer)
         limit = self._limits(event.connection_id).text_characters
         if original:
             original = truncate_text(original, max(1, limit - _STATUS_ROOM))

@@ -461,6 +461,7 @@ class NotificationService:
         priority: str = "high",
         expires_at: str | None = None,
         expiry_hours: int | None = None,
+        expires: bool = True,
     ) -> dict:
         """File an actionable ``approval``-kind notification.
 
@@ -470,6 +471,9 @@ class NotificationService:
         ``{"label": ..., "value": ...}`` dicts; when omitted, the
         dispatcher's canonical option set is used (Approve / Decline /
         Snooze 24h for the mechanical-action dispatcher).
+
+        With ``expires`` False the row waits until a person answers or
+        dismisses it.
 
         Returns ``{"notification_id": <id>, "status": "sent"}``.
         """
@@ -497,7 +501,7 @@ class NotificationService:
             for opt in options
         }
 
-        if expires_at is None:
+        if expires_at is None and expires:
             hours = (
                 expiry_hours
                 or self.config.notifications.default_expiry_hours
@@ -527,6 +531,7 @@ class NotificationService:
         await self._fanout(
             notification_id, session_id, "approval", title, body,
             priority, options=option_values, option_labels=option_labels,
+            extra_web={"target_kind": target_kind, "target_id": target_id},
         )
 
         return {"notification_id": notification_id, "status": "sent"}
@@ -925,6 +930,7 @@ class NotificationService:
             settled = await self.db.answer_notification(
                 notification_id, answer, answered_by, actor=actor,
                 attribution=attribution_for(answerer),
+                dispatch_error=result.error,
             )
         if not settled:
             # The expiry sweep can take a claimed row while its dispatcher
@@ -945,6 +951,7 @@ class NotificationService:
             "answer": answer,
             "approval_status": "snoozed" if snoozed else "answered",
             "dispatch_ok": result.ok,
+            "dispatch_error": result.error,
             "actor_id": answerer_id,
             **attribution,
         }

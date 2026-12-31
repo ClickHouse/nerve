@@ -1,4 +1,4 @@
-import { act, render as renderAlone, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render as renderAlone, screen, waitFor, within } from '@testing-library/react';
 import type { ReactElement } from 'react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
@@ -355,6 +355,21 @@ describe('NotificationsPage options', () => {
     renderPage();
     expect((await screen.findByText('Answer:')).parentElement).toHaveTextContent('Answer: Decline');
   });
+
+  it('gives the reason of a failed install under the answer, and no internal kind', async () => {
+    listNotifications.mockResolvedValue({
+      notifications: [notification({
+        type: 'approval', title: 'Install the skill Deck?', options: ['approve', 'decline'], answer: 'approve',
+        target_kind: 'library-install', target_id: '@nerve/deck',
+        metadata: { option_labels: { approve: 'Install' }, dispatch_error: 'The library did not answer.' },
+      })],
+      pending_count: 0, pending_answer_count: 0,
+    });
+    renderPage();
+    expect(await screen.findByRole('alert')).toHaveTextContent('The library did not answer.');
+    expect(screen.getByText('Answer:').parentElement).toHaveTextContent('Answer: Install');
+    expect(screen.queryByText(/library-install/)).not.toBeInTheDocument();
+  });
 });
 
 describe('NotificationsPage dismiss', () => {
@@ -511,6 +526,46 @@ describe('NotificationToast options', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  describe('when the action of the answer failed', () => {
+    const OFFER = {
+      ...ASK, notification_id: 'offer', notification_type: 'approval', title: 'Install the skill Deck?',
+      options: ['approve', 'decline'], option_labels: { approve: 'Install', decline: "Don't install" },
+    };
+    const FAILED = notification({
+      id: 'offer', type: 'approval', title: OFFER.title, options: OFFER.options, answer: 'approve',
+      metadata: { dispatch_error: 'The library did not answer.' },
+    });
+
+    it('stays open with the reason, until the person closes it', () => {
+      vi.useFakeTimers();
+      try {
+        renderAt(<NotificationToast />);
+        push(OFFER);
+        act(() => {
+          useNotificationStore.getState().handleWSNotificationAnswered({
+            notification_id: 'offer', answer: 'approve', answered_by: 'web', dispatch_ok: false,
+            dispatch_error: 'The library did not answer.',
+          });
+        });
+        act(() => { vi.advanceTimersByTime(60000); });
+        expect(screen.getByRole('alert')).toHaveTextContent('The library did not answer.');
+        fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+        expect(screen.queryByText(OFFER.title)).not.toBeInTheDocument();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('opens for an answer given on the page', async () => {
+      listNotifications.mockResolvedValue({ notifications: [], pending_count: 0, pending_answer_count: 0 });
+      answerNotification.mockResolvedValue({ answered: true });
+      getNotification.mockResolvedValue(FAILED);
+      renderAt(<NotificationToast />);
+      await act(async () => { await useNotificationStore.getState().answerNotification('offer', 'approve'); });
+      expect(await screen.findByRole('alert')).toHaveTextContent('The library did not answer.');
+    });
   });
 
   it('folds to the answer from another place, then closes', () => {

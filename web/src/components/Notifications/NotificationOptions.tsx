@@ -1,8 +1,8 @@
 import { Fragment, useId, useState } from 'react';
-import { ChevronDown, ChevronUp, Clock } from '../ui/icons';
+import { AlertTriangle, ChevronDown, ChevronUp, Clock } from '../ui/icons';
 import { Button } from '../ui';
 import { ActorAttribution } from '../Chat/ActorLabel';
-import { useNotificationStore, type Notification } from '../../stores/notificationStore';
+import { dispatchError, useNotificationStore, type Notification } from '../../stores/notificationStore';
 import { formatMessageTime } from '../../utils/messageTime';
 import { notificationOptions } from './askOptions';
 import { AnswerIcon, OptionList } from './OptionList';
@@ -16,7 +16,8 @@ const CLOSED_TEXT: Record<string, string> = {
 /**
  * The answer part of a question or an approval, the same in the chat, on the
  * Notifications page and in a toast: the options while it waits, then one
- * line with the answer and "Show options" to open the list, read-only.
+ * line with the answer and "Show options" to open the list, read-only. When
+ * the action of an approval failed, the reason shows under the answer.
  * `onAnswered` runs when the server took an answer given here.
  */
 export function NotificationOptions({ notif, onAnswered }: {
@@ -66,10 +67,13 @@ export function NotificationOptions({ notif, onAnswered }: {
   if (!answered && !closed) return null;
   const answer = notif.answer ?? '';
   const chosen = options.find(o => o.value === answer);
+  const error = answered ? dispatchError(notif) : '';
   return (
     <div className="mt-3">
       <div className="flex items-start gap-2">
-        {answered
+        {error ? (
+          <AlertTriangle size={14} className="shrink-0 mt-0.5 text-error" aria-hidden="true" />
+        ) : answered
           ? <AnswerIcon mark={chosen?.mark} />
           : <Clock size={14} className="shrink-0 mt-0.5 text-text-faint" aria-hidden="true" />}
         <div className="flex-1 min-w-0">
@@ -79,6 +83,7 @@ export function NotificationOptions({ notif, onAnswered }: {
                 <span className="sr-only">Answer: </span>
                 {chosen?.label ?? answer}
               </p>
+              {error && <p role="alert" className="text-xs text-error break-words">{error}</p>}
               <AnswerMeta notif={notif} />
             </>
           ) : (

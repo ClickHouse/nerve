@@ -25,9 +25,10 @@ import signal
 import time
 import weakref
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterable, Iterator
 from dataclasses import dataclass, field, replace as dc_replace
 from datetime import datetime, timedelta, timezone
+from types import MappingProxyType
 from typing import Any
 
 from nerve import __version__ as nerve_version
@@ -88,6 +89,7 @@ from nerve.agent.interactive import (
 from nerve.agent.plan_summary import summarize_plan
 from nerve.agent.prompts import (
     build_session_preamble,
+    build_subagent_context,
     build_system_prompt,
     memory_unavailable_note,
     prepend_session_preamble,
@@ -183,6 +185,9 @@ _SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
 #: when the gateway's startup ends. Without the signal of that bind (a test
 #: client, another ASGI server), a session starts after this wait.
 CODEX_MCP_SERVING_WAIT_SECONDS = 30.0
+
+#: The sources of a turn that a schedule or a hook started, not a person.
+UNATTENDED_SOURCES = frozenset({"cron", "hook", "wakeup"})
 
 # Sent to the session's clients when run() refuses a turn during a drain.
 _NOT_ACCEPTING_TURNS_MESSAGE = (
@@ -782,6 +787,8 @@ class AgentEngine:
         # The channel of the run that holds each session's run lock. A
         # client that the run starts gives it to its idle watcher.
         self._run_channels: dict[str, str] = {}
+        # The source of the run of each session that runs now.
+        self._run_sources: dict[str, str] = {}
         # The clock of each session's current turn, for the notes after a
         # tool call (see _start_turn_clock). Kept until the next turn
         # starts, so that background agents of a turn that ended still get
@@ -978,6 +985,13 @@ class AgentEngine:
         """Return the channel name currently driving ``session_id`` (or None)."""
         return self._active_channel.get(session_id)
 
+    def runs_unattended(self, session_id: str) -> bool:
+        """Whether a schedule or a hook started the running turn of
+        ``session_id``, so that nobody may be there to answer. The client of
+        the session does not tell: a cron job can use the client that a
+        message in the web chat built."""
+        return self._run_sources.get(session_id) in UNATTENDED_SOURCES
+
     async def mark_no_reply(self, session_id: str) -> bool:
         """Mark the session's running turn as one that posts no reply in its
         channel conversation (the ``no_reply`` tool).
@@ -1055,11 +1069,29 @@ class AgentEngine:
 
     def session_skill_set(self, session_id: str) -> SessionSkillSet | None:
         """The read-only skills of a session: the ones that the skill index
-        of its system prompt was built from. ``None`` when no prompt was
-        built for the session in this process. Kept in memory only: after a
-        restart, a resumed session gets a new set when its prompt is built
-        again."""
+        of its system prompt was built from, and the ones that a person
+        installed in it since (:meth:`add_session_skills`). ``None`` when no
+        prompt was built for the session in this process. Kept in memory
+        only: after a restart, a resumed session gets a new set when its
+        prompt is built again."""
         return self._session_skill_sets.get(session_id)
+
+    def add_session_skills(self, session_id: str, skill_ids: Iterable[str]) -> SessionSkillSet | None:
+        """Add read-only skills of the last scan to a session, so that its
+        current turn can load a skill that a person installed in it. A skill
+        that the session has already keeps its release. The system prompt and
+        the client stay as they are: the next turn takes the change as it
+        takes each change of the library. Gives the skills of the session
+        (:meth:`session_skill_set`)."""
+        held = self._session_skill_sets.get(session_id)
+        if held is None or self._skill_manager is None:
+            return held
+        scanned = self._skill_manager.session_skill_set().skills
+        added = {i: scanned[i] for i in skill_ids if i in scanned and i not in held.skills}
+        if added:
+            held = SessionSkillSet(MappingProxyType({**held.skills, **added}))
+            self._session_skill_sets[session_id] = held
+        return held
 
     async def skill_command_note(self, session_id: str, skill_id: Any) -> str:
         """The note for a message that starts a skill, for
@@ -1205,6 +1237,14 @@ class AgentEngine:
         except Exception:  # noqa: BLE001 - the page says what is left to do
             logger.exception("Library skill %s is installed, but not turned on", item_id)
             raise LibraryWriteError(REASON_NOT_TURNED_ON) from None
+
+    async def library_item_on(self, item_id: str) -> bool:
+        """Whether the agent has the library item and it is on."""
+        catalog = self._library.catalog if self._library is not None else None
+        held = catalog.item(item_id) if catalog is not None else None
+        if held is None or not held.usable or self._skill_manager is None:
+            return False
+        return await self._skill_manager.is_enabled(item_id)
 
     async def remove_library_item(self, item_id: str, principal: str) -> None:
         """Remove the install of a library item from this agent through the
@@ -2684,13 +2724,14 @@ class AgentEngine:
             # exclusions, so the prompt never names a tool this session's
             # MCP server does not serve). In static mode the id and the
             # frozen recall are ignored here and go into the preamble below.
+            skill_summaries = self._collect_skill_summaries()
             system_prompt = build_system_prompt(
                 workspace=self.config.workspace,
                 session_id=session_id,
                 source=source,
                 timezone_name=self.config.timezone,
                 recalled_memories=recalled_memories or None,
-                skill_summaries=self._collect_skill_summaries(),
+                skill_summaries=skill_summaries,
                 excluded_tools=backend.excluded_tools(),
                 static=static_prompt,
                 memory_note=memory_note,
@@ -2797,6 +2838,7 @@ class AgentEngine:
                 snapshot=self._save_file_snapshot,
                 observe_effort=_observe_effort_cb,
                 elapsed_note=lambda agent: self._elapsed_note(session_id, agent),
+                subagent_context=build_subagent_context(skill_summaries),
                 cache_ttl=cache_ttl,
                 context_window=context_window,
                 max_turns=self.config.agent.max_turns,
@@ -6429,6 +6471,7 @@ class AgentEngine:
             # No await from here to the try: its finally removes it.
             if channel is not None:
                 self._run_channels[session_id] = channel
+            self._run_sources[session_id] = source
             try:
                 if compact:
                     return await self._compact_inner(session_id, channel)
@@ -6452,6 +6495,7 @@ class AgentEngine:
                 await self._end_steering(session_id, run_ended=True)
                 self.sessions.mark_not_running(session_id)
                 self._run_channels.pop(session_id, None)
+                self._run_sources.pop(session_id, None)
                 self._active_channel.pop(session_id, None)
                 # Backstop: if _run_inner exited without broadcasting
                 # done/stopped/error (post-stream DB exception, hung

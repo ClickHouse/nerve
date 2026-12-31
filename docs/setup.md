@@ -1246,8 +1246,9 @@ brings these parts up to date when they are still what an earlier release wrote
 - In `AGENTS.md`, the sentence "Tools are listed in `TOOLS.md`; ..." becomes
   "Call Nerve's tools as `mcp__nerve__<name>`." (with Loom: "... and Loom's
   as `mcp__loom__<name>`.") when `TOOLS.md` has no tool list.
-- `config/cron/prompts/skill-reviser-library.md`, only on an agent with a
-  hosted skills library, is also written when it is missing (see
+- `config/cron/prompts/skill-extractor-library.md` and
+  `skill-reviser-library.md`, only on an agent with a
+  hosted skills library, are also written when they are missing (see
   [cron.md](cron.md#built-in-system-crons)).
 
 A section or a file that was edited stays as it is, and so does the rest of

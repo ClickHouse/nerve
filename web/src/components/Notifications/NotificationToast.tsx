@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useNotificationStore, type Notification } from '../../stores/notificationStore';
+import { dispatchError, useNotificationStore, type Notification } from '../../stores/notificationStore';
 import { IconButton } from '../ui';
 import { Bell, HelpCircle, ShieldCheck, X } from '../ui/icons';
 import { BrowserAlertOffer } from './BrowserAlertOffer';
@@ -34,20 +34,25 @@ export function NotificationToast() {
 /**
  * One toast. A question or an approval stays open until it is answered here
  * or dismissed. An answer from another place folds it to the answer, and it
- * then closes after the same time as a plain notification.
+ * then closes after the same time as a plain notification, unless the action
+ * of the answer failed: the reason stays until the person closes it.
  */
 function Toast({ notif }: { notif: Notification }) {
   const dismissToast = useNotificationStore(s => s.dismissToast);
   const navigate = useNavigate();
-  const waitsForAnswer = notif.type !== 'notify' && notif.status === 'pending';
+  const staysOpen = (notif.type !== 'notify' && notif.status === 'pending') || !!dispatchError(notif);
 
   useEffect(() => {
-    if (waitsForAnswer) return;
+    if (staysOpen) return;
     const timer = setTimeout(() => dismissToast(notif.id), TOAST_DURATION);
     return () => clearTimeout(timer);
-  }, [waitsForAnswer, notif.id, dismissToast]);
+  }, [staysOpen, notif.id, dismissToast]);
 
   const close = () => dismissToast(notif.id);
+  const answered = () => {
+    const row = useNotificationStore.getState().toastQueue.find(n => n.id === notif.id);
+    if (!row || !dispatchError(row)) close();
+  };
   const Icon = notif.type === 'approval' ? ShieldCheck : notif.type === 'question' ? HelpCircle : Bell;
   const iconColor = notif.type === 'approval' ? 'text-hue-violet' : notif.type === 'question' ? 'text-hue-blue' : 'text-accent';
 
@@ -74,7 +79,7 @@ function Toast({ notif }: { notif: Notification }) {
             <NotificationBody body={notif.body} className="text-xs text-text-muted mt-0.5 line-clamp-3" />
           )}
           <NotificationLinks notif={notif} size="xs" onOpen={close} />
-          <NotificationOptions notif={notif} onAnswered={close} />
+          <NotificationOptions notif={notif} onAnswered={answered} />
           <BrowserAlertOffer notif={notif} />
         </div>
       </div>

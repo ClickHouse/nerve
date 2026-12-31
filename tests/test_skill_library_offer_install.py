@@ -18,26 +18,30 @@ import httpx
 import pytest
 import pytest_asyncio
 
+import nerve.config as cfg
 from nerve.agent.interactive import (
     InteractiveToolHandler,
+    get_handler,
     register_handler,
     unregister_handler,
 )
 from nerve.agent.prompts import onboarding_prompt
+from nerve.agent.tools.claude_sdk_adapter import build_session_mcp_server
 from nerve.agent.tools.handlers import build_default_registry
 from nerve.agent.tools.handlers.library import (
-    INSTALL_FAILED_SENTENCE,
-    INSTALL_SENTENCES,
     LOCKED,
     NO_CARD,
     NO_LIBRARY,
     NOT_PERSON,
     library_offer_install_handler,
 )
+from nerve.agent.tools.handlers.skills import skill_get_handler
 from nerve.agent.tools.registry import ToolContext
 from nerve.channels.router import ChannelRouter
+from nerve.config import NerveConfig
 from nerve.identity import ACTOR_KIND_HUMAN, ACTOR_KIND_SYSTEM, Actor
 from nerve.memory import loom_prompts
+from nerve.skills.install_offers import INSTALL_FAILED_SENTENCE, INSTALL_SENTENCES
 from nerve.skills.library import (
     REASON_ITEM_NOT_AVAILABLE,
     REASON_LIMIT_EXCEEDED,
@@ -48,6 +52,9 @@ from nerve.skills.library import (
 )
 from nerve.skills.library_browse import LibraryBrowser
 from nerve.skills.library_proposals import LIBRARY_GUIDANCE, OFFER_INSTALL_TOOL
+from tests.test_mcp_server import _invoke_call_tool
+from tests.test_skill_library import _engine, _initialize, _session
+from tests.test_skill_library_browse import BrowsingGateway
 from tests.test_skill_library_proposals import _config, _document, _json, _library
 
 SID = "web-0001"
@@ -124,7 +131,8 @@ async def rig(tmp_path, external):
     )
     engine = SimpleNamespace(
         library=library, library_browser=LibraryBrowser(library), config=_config(),
-        install_library_item=AsyncMock(),
+        install_library_item=AsyncMock(), add_session_skills=lambda session_id, skill_ids: None,
+        runs_unattended=lambda session_id: False,
     )
     yield SimpleNamespace(engine=engine, browse=browse, library=library)
     await library.close()
@@ -134,9 +142,9 @@ def _ctx(rig) -> ToolContext:
     return ToolContext(session_id=SID, engine=rig.engine, db=MagicMock(), cause=CAUSE)
 
 
-async def _offer(hub, rig, args: dict) -> tuple[asyncio.Task, dict]:
+async def _offer(hub, rig, args: dict, ctx: ToolContext | None = None) -> tuple[asyncio.Task, dict]:
     """Start the call and wait until the card is out."""
-    task = asyncio.create_task(library_offer_install_handler(_ctx(rig), args))
+    task = asyncio.create_task(library_offer_install_handler(ctx or _ctx(rig), args))
     for _ in range(400):
         if hub.has_pending:
             break
@@ -184,6 +192,7 @@ class TestTheCard:
         assert payload == {
             "outcome": "installed", "items": event["tool_input"]["items"],
             "installed": [DECK], "not_on": [], "failed": [], "not_chosen": [MEETING],
+            "sent": [],
             "left_out": [
                 {"id": HANDOVER, "why": "installed"},
                 {"id": RELEASE, "why": "installed"},
@@ -271,7 +280,7 @@ class TestTheCard:
         assert not result.is_error and not hub.messages
         assert _payload(result) == {
             "outcome": "nothing_to_offer", "items": [], "installed": [], "not_on": [], "failed": [],
-            "not_chosen": [],
+            "not_chosen": [], "sent": [],
             "left_out": [{"id": HANDOVER, "why": "installed"}, {"id": UNKNOWN, "why": "not_offered"}],
         }
         assert rig.browse.queries == [{"id": [UNKNOWN]}]
@@ -303,8 +312,9 @@ class TestWhereNoCardShows:
         assert result.is_error and result.structured["error"]["code"] == NO_LIBRARY
         assert not hub.messages and rig.browse.queries == []
 
-    async def test_without_the_web_chat(self, rig):
-        """No hub (a cron run), or a hub of a channel without cards."""
+    async def test_without_the_web_chat_and_without_notifications(self, rig):
+        """No hub (an outside client), or a hub of a channel without cards.
+        With notifications the offer goes there (test_skill_install_offers)."""
         result = await library_offer_install_handler(_ctx(rig), {"items": [MEETING], "reason": "x"})
         assert result.is_error and result.structured["error"]["code"] == NO_CARD
         handler = InteractiveToolHandler(SID, AsyncMock(), interactive_capable=False)
@@ -405,3 +415,103 @@ class TestTheOnboardingStart:
         monkeypatch.delenv("NERVE_AUTH_MODE")
         library.catalog = parse_library(_json("document.json"))
         assert onboarding._library_on(SimpleNamespace(config=_config(), library=library)) is False
+
+
+@pytest.mark.asyncio
+class TestTheSessionGetsTheSkill:
+    """An installed skill works in the turn that installed it. The engine,
+    the library, the scan and the tools are the real ones."""
+
+    @pytest_asyncio.fixture
+    async def chat(self, tmp_path, db, external, monkeypatch):
+        """An agent with two chats and one skill, and a library with two
+        more. ``call`` calls a tool of a chat as a Claude client does: its
+        server keeps one context while the client lives."""
+        monkeypatch.setattr(cfg, "_config", NerveConfig(lockdown=False))
+        gateway = BrowsingGateway()
+        gateway.publish("plan")
+        for slug in ("deck", "memo"):
+            gateway.publish(slug, installed_by="available", scope="org")
+        engine, backend = _engine(tmp_path, db, gateway)
+        await _initialize(engine)
+        servers = {}
+        for sid in (SID, "web-0002"):
+            await _session(engine, db, sid)
+            servers[sid] = build_session_mcp_server(engine.registry, backend.tool_contexts[-1])["instance"]
+
+        async def call(sid, tool, **args) -> str:
+            result = await _invoke_call_tool(servers[sid], tool, args)
+            return result.content[0].text
+
+        async def install(*ids) -> str:
+            hub = get_handler(SID)
+            task = asyncio.create_task(call(SID, OFFER_INSTALL_TOOL, items=list(ids), reason="They fit."))
+            async with asyncio.timeout(5):
+                while not hub.has_pending:
+                    await asyncio.sleep(0.005)
+            (interaction_id,) = hub._pending
+            hub.resolve(interaction_id, {"install": list(ids)}, answered_by=CLICKER)
+            return await task
+
+        yield SimpleNamespace(gateway=gateway, engine=engine, backend=backend, call=call, install=install)
+        await engine.shutdown()
+
+    async def test_the_agent_loads_it_in_the_same_turn(self, chat):
+        assert "not found" in await chat.call(SID, "skill_get", name=DECK)
+        result = await chat.install(DECK)
+        assert f"You can load these now with `skill_get`: {DECK}." in result
+        assert "later turn" not in result
+        assert "Use deck 1." in await chat.call(SID, "skill_get", name=DECK)
+        assert DECK in await chat.call(SID, "skill_list")
+        # Codex: a new context at each call.
+        context = chat.engine._build_tool_context(SID)
+        assert "Use deck 1." in (await skill_get_handler(context, {"name": DECK})).text_content
+
+    async def test_the_next_turn_builds_the_client_again_as_before(self, chat):
+        built = dict(chat.engine._client_catalogs)
+        await chat.install(DECK)
+        assert chat.engine._client_catalogs == built
+        assert chat.engine._library_generation == built[SID][1] + 1
+        assert len(chat.backend.specs) == 2
+
+    async def test_another_session_keeps_its_skills(self, chat):
+        before = chat.engine.session_skill_set("web-0002")
+        await chat.install(DECK)
+        assert chat.engine.session_skill_set("web-0002") is before
+        assert "not available in this session" in await chat.call("web-0002", "skill_get", name=DECK)
+
+    async def test_a_skill_of_the_session_keeps_its_release(self, chat):
+        old = chat.engine.session_skill_set(SID).get("@nerve/plan")
+        chat.gateway.publish("plan", version=2)
+        await chat.install(DECK)
+        assert chat.engine._library.catalog.item("@nerve/plan").version == 2
+        assert chat.engine.add_session_skills(SID, ["@nerve/plan"]).get("@nerve/plan") is old
+        assert "Use plan 1." in await chat.call(SID, "skill_get", name="@nerve/plan")
+
+    async def test_a_skill_that_is_not_on_is_not_added(self, chat, monkeypatch):
+        monkeypatch.setattr(chat.engine._skill_manager, "turn_on", AsyncMock(side_effect=RuntimeError("no")))
+        result = await chat.install(DECK)
+        assert f"Installed, but not on: {DECK}." in result and "skill_get" not in result
+        assert chat.engine.session_skill_set(SID).get(DECK) is None
+
+    async def test_a_skill_that_is_not_in_the_scan_comes_later(self, chat):
+        """The archive of one of the two did not arrive."""
+        digest = chat.gateway.items["@org/memo"]["digest"]
+        chat.gateway.blob_status[digest.removeprefix("sha256:")] = 503
+        result = await chat.install(DECK, "@org/memo")
+        assert f"You can load these now with `skill_get`: {DECK}." in result
+        assert "These reach this session at a later turn, and every new session: @org/memo." in result
+        assert set(chat.engine.session_skill_set(SID).skills) == {"@nerve/plan", DECK}
+
+    async def test_the_cache_and_the_report_hold_it(self, chat, monkeypatch):
+        await chat.install(DECK)
+        digest = chat.engine.session_skill_set(SID).get(DECK).digest
+        assert (DECK, digest, "1") in chat.engine._library_in_use()
+        # Also when the last scan does not have it.
+        monkeypatch.setattr(chat.engine, "_skill_manager", None)
+        assert digest in chat.engine._held_library_digests()
+
+    async def test_a_session_without_a_client_gets_nothing(self, chat):
+        await chat.engine._discard_client(SID)
+        assert chat.engine.add_session_skills(SID, ["@nerve/plan"]) is None
+        assert chat.engine.session_skill_set(SID) is None

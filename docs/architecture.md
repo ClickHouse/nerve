@@ -133,7 +133,9 @@ Async notification system for agent→user communication:
 - **NotificationService** — centralized fanout to configurable channels (web + Telegram by default), answer routing, periodic expiry
 - **Multi-channel delivery** — web UI via `__global__` WebSocket broadcast channel, Telegram via direct bot API with inline keyboard buttons, Slack via Block Kit action buttons
 - **Answer routing**: answers from any channel (web UI, Telegram inline button or a reply to the card, Slack button, `/reply` command) are persisted and either unblock a waiting tool or injected as a user message into the originating session. A web answer records the person in `answered_by_actor_id`, and the relayed message is written by that person; the agent's work in that turn has the session's cause. A channel answer keeps the provider user ID in metadata. A hosted channel answer in external mode records the person that the channel gateway resolved, as a web answer does; another channel answer records no actor. An approval dispatcher (`nerve/notifications/handlers.py`) receives the person who answered as its `actor` keyword argument, `None` for a channel answer with no actor
+  A dispatcher whose action failed can return an `error`, a sentence for the person: the service stores it on the row (`metadata.dispatch_error`), and every answered card shows it
   A dispatcher that asks for a snooze can return an `after_snooze` callback; the service awaits it with the result of its snooze write (False when the card was no longer pending)
+- **Expiry**: a question or an approval expires after `notifications.default_expiry_hours`. An approval that is sent with `propose_action(expires=False)` waits until a person answers or dismisses it, as an offer to install a library skill does (`nerve/skills/install_offers.py`). At start, `release_unexpiring_claims` makes such a row answerable again when the process ended during its action
 - **Dismissal**: a dismissed question or approval ends without an answer, as at expiry: a `notification_dismissed` broadcast, edited Telegram and Slack cards, an internal note to the session that asked a question, and an `approval-dismissed` audit record for an approval
 - **Web UI**: `/notifications` page with status/type filters, inline answer options, dismiss (also for questions and approvals), dismiss-all (`notify` rows only); real-time toast overlay for new notifications; NavRail badge for pending count. The page, the toast and the `ask_user` card in the chat show the same option list (see [web-ui.md](web-ui.md#tool-call-rendering))
 
@@ -166,10 +168,18 @@ Filesystem-based skill system (Claude SDK compatible):
 - Skills stored as `workspace/skills/<name>/SKILL.md` with YAML frontmatter
 - Optional `references/`, `scripts/`, `assets/` subdirectories
 - SQLite index for metadata + usage statistics (`skills`, `skill_usage` tables)
-- Progressive disclosure: name+description in system prompt, full content loaded on demand via `skill_get` tool
+- Progressive disclosure: name+description in system prompt, full content loaded on demand via `skill_get` tool. The
+  prompt shows at most 500 characters of a description, and so does `skill_list`
+- A sub-agent of a Claude session gets the same list in its context when it starts (a `SubagentStart` hook), because the
+  runtime gives it a system prompt of its own. A long list goes through several hooks of at most 9,000 characters,
+  because Claude Code gives an agent only a preview of a hook text of more than 10,000. A fork has the session's prompt,
+  so it gets no second list
+- A new description has at most 500 characters: `skill_create`, `POST /api/skills`, a `skill_update` or
+  `PUT /api/skills/{id}` that changes the description, and a proposal to the skills library (500 bytes) refuse a longer
+  one. A skill that has a longer one keeps it until the description changes
 - Agent can create/update skills dynamically via `skill_create`/`skill_update` MCP tools
-- Automated extraction: `skill-extractor` cron identifies repeated workflows and proposes at most one new skill per run via task+plan system; the plan states the evidence and the direction, and the session that implements the approved plan writes the skill. The job does not run while three or more of its proposals wait for review
-- Automated revision: `skill-reviser` cron reviews existing skills for accuracy, completeness, and quality. With a hosted skills library, it also proposes to replace a copy of a library skill, to share a skill that is used often, and to correct a library skill. It only proposes plans; the session that implements an approved plan does the steps (see [cron.md](cron.md#built-in-system-crons))
+- Automated extraction: `skill-extractor` cron identifies repeated workflows and proposes at most one new skill per run via task+plan system; the plan states the evidence and the direction, and the session that implements the approved plan writes the skill. The job does not run while three or more of its proposals wait for review. With a hosted skills library, it offers a library skill that does the work and proposes no new one
+- Automated revision: `skill-reviser` cron reviews existing skills for accuracy, completeness, and quality. With a hosted skills library, it also proposes to replace a copy of a library skill, to share a skill that is used often, and to update a library skill. It only proposes plans; the session that implements an approved plan does the steps (see [cron.md](cron.md#built-in-system-crons))
 - An approved skill plan (`skill-create` / `skill-update`) is implemented by an `impl-<id>` session, like any plan, which creates or updates the skill with `skill_create`/`skill_update`
 - `skill_create` and `POST /api/skills` refuse an id that already has a folder in
   `workspace/skills/`, also a folder with no `SKILL.md`. They never write into
@@ -367,10 +377,17 @@ folder `<NERVE_HOME>/library/cache/<digest>/`.
   candidate in `POST <mcp_gateway_url>/library/proposals` with the HTTP
   client of `GatewayLibrary`, and keeps the proposal id with the session.
   The decisions come back in the library document.
-  `library_offer_install` pauses through the session's interaction hub
+  `library_offer_install` sends each skill as an approval notification
+  (`nerve/skills/install_offers.py`) in a turn that a schedule or a hook
+  started (`AgentEngine.runs_unattended`) and where no card can show. Else it
+  pauses through the session's interaction hub
   (interaction type `library_install`) and, on Install, calls
   `AgentEngine.install_library_item` with the actor of the WebSocket
-  connection that answered (`InteractionOutcome.answered_by`).
+  connection that answered (`InteractionOutcome.answered_by`). Then
+  `AgentEngine.add_session_skills` adds each skill that is on, from the last
+  scan, to the skills of the session, so that `skill_get` gives it in the same
+  turn. A skill that the session has keeps its release, and the next turn
+  builds the client again as after each change of the library.
 - **Make own copy** (`SkillManager.make_own_copy`) is local: it writes the
   files of the served release into a hidden folder beside `skills/`, with a
   frontmatter that Nerve builds from the document, renames it to
