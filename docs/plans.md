@@ -195,7 +195,7 @@ The plan is marked `implementing` on approval and `failed` if the first implemen
 
 ## Database
 
-Plans are stored in the `plans` SQLite table (schema v12):
+Plans are stored in the `plans` SQLite table (schema v12; v62 adds `summary`, v85 adds `change_note`):
 
 | Column | Type | Description |
 |--------|------|-------------|
