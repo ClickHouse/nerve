@@ -3686,6 +3686,10 @@ class PlatformConfig:
     the gateway starts; ``""`` switches it off. Read once at startup. The
     reporter holds the interval to 5-300 s and the lease lifetime to
     10-3600 s. See docs/platform-activity.md.
+
+    ``report_attention`` is another report, over a hosted channel stream:
+    which chats wait for a person (nerve/platform/attention.py). It does
+    nothing until the platform offers to take it.
     """
 
     # Resolved when the config is built, not when the class is defined, so a
@@ -3693,6 +3697,7 @@ class PlatformConfig:
     activity_socket: str = field(default_factory=lambda: DEFAULT_PLATFORM_ACTIVITY_SOCKET)
     activity_interval_seconds: int = 30
     lease_ttl_seconds: int = 120
+    report_attention: bool = True
 
     @classmethod
     @_coerced
@@ -3704,6 +3709,7 @@ class PlatformConfig:
             activity_socket=os.path.expanduser(socket) if socket else "",
             activity_interval_seconds=d.get("activity_interval_seconds", 30),
             lease_ttl_seconds=d.get("lease_ttl_seconds", 120),
+            report_attention=d.get("report_attention", True),
         )
 
 

@@ -412,6 +412,37 @@ async def test_hosted_channels_start_while_slack_is_switched_off(harness, monkey
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_the_attention_report_runs_with_the_hosted_channels(harness, monkeypatch, enabled):
+    """It stops before the streams that it reports on, and with its setting off it never runs."""
+    import nerve.channels.hosted.runtime as hosted_module
+    import nerve.platform.attention as attention_module
+
+    hosted, report = _Recorder(), _Recorder()
+    hosted.operations = object()
+    streams_were_up: list[bool] = []
+    stop = report.stop
+
+    async def stop_report():
+        streams_were_up.append(hosted.stops == 0)
+        await stop()
+
+    report.stop = stop_report
+    built: list[tuple] = []
+    monkeypatch.setattr(hosted_module, "HostedChannelRuntime", lambda *a, **k: hosted)
+    monkeypatch.setattr(attention_module, "AttentionReporter", lambda *args: built.append(args) or report)
+    monkeypatch.setattr(harness["server"], "_hosted_channels", None)
+    harness["config"].slack.mode = "hosted"
+    harness["config"].platform.report_attention = enabled
+
+    async with harness["server"].lifespan(MagicMock()):
+        assert report.starts == enabled
+        assert [args[0] for args in built] == [hosted.operations] * enabled
+
+    assert report.stops == enabled and streams_were_up == [True] * enabled
+
+
+@pytest.mark.asyncio
 async def test_usable_hosted_settings_start_the_email_channel_while_email_is_off(harness, monkeypatch):
     """A reload can switch email on only if its channel exists."""
     from nerve.config import HostedChannelsConfig
