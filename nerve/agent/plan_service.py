@@ -731,17 +731,17 @@ async def start_task(
 
     Behavior contract:
         - The last check of the task and the start are under the task's
-          lock, so concurrent starts, or a start and an approval, make
-          exactly one chat.
+          lock, so two starts at the same time, or a start and an approval,
+          make one chat while the first one runs.
         - Moves the task to ``in_progress`` with a note that links the chat.
-        - If creating the chat or updating the task fails, the chat is
-          deleted. The note can stay in the text of the task.
+        - If updating the task fails, no turn runs and the empty chat stays:
+          a person can have written in it. The work can start again. The
+          note can be in the text of the task.
         - Dispatches ``engine.run()`` in the background as the system actor,
-          as ``approve_plan`` does. From then on nothing deletes the chat.
-          When a drain refuses that turn, the task goes back to the status
-          it had, with a note. A turn that fails leaves the task
-          ``in_progress``: the chat shows the error, and the work can start
-          again.
+          as ``approve_plan`` does. When a drain refuses that turn, the task
+          goes back to the status it had, with a note. A turn that fails
+          leaves the task ``in_progress``: the chat shows the error, and the
+          work can start again.
     """
     from dataclasses import replace
     from nerve.agent.tools import _legacy_ctx
@@ -762,22 +762,21 @@ async def start_task(
             f"task {notes.words(task_id)}, start",
             _build_start_prompt(task, await _task_text(task_ctx, task), note.strip()),
         )
-        try:
-            await engine.sessions.get_or_create(
-                session_id, title=task["title"], source="web", **options,
-                actor=actor, cause=actor, origin=task_origin(task_id),
+        await engine.sessions.get_or_create(
+            session_id, title=task["title"], source="web", **options,
+            actor=actor, cause=actor, origin=task_origin(task_id),
+        )
+        result = await task_update_handler(task_ctx, {
+            "task_id": task_id,
+            "status": "in_progress",
+            "note": f"Work started in session {session_link(session_id)}.",
+        })
+        if result.is_error:
+            # The status can be deleted after the check above.
+            raise TaskStartRefused(
+                "invalid_status",
+                "The task did not get the status in_progress, so no work started.",
             )
-            await task_update_handler(task_ctx, {
-                "task_id": task_id,
-                "status": "in_progress",
-                "note": f"Work started in session {session_link(session_id)}.",
-            })
-        except Exception:
-            # The request fails, so nobody has the chat. Nerve deletes it.
-            await db.delete_session(
-                session_id, attribution=attribution_for(db.system_actor, actor),
-            )
-            raise
 
         async def _put_back() -> None:
             await _undo_refused_start(db, task_ctx, task, session_id)

@@ -82,10 +82,6 @@ class _Start:
         async with self.db.db.execute("SELECT id FROM sessions ORDER BY rowid") as cursor:
             return [row[0] async for row in cursor]
 
-    async def deletions(self) -> list[dict]:
-        async with self.db.db.execute("SELECT * FROM session_deletions") as cursor:
-            return [dict(row) async for row in cursor]
-
     async def settle(self) -> None:
         """Let the background turns end."""
         self.runs.end.set()
@@ -379,7 +375,6 @@ async def test_without_the_status_in_progress_nothing_starts(task):
         "reason": "invalid_status",
     }
     assert await task.snapshot() == before
-    assert await task.deletions() == []
     assert task.runs.calls == []
 
 
@@ -470,11 +465,9 @@ async def test_a_chat_that_cannot_be_made_changes_nothing(task, monkeypatch):
     assert (await task.start()).status_code == 200
 
 
-async def test_a_task_that_cannot_be_moved_leaves_no_chat(task, monkeypatch):
-    """Only the chat is undone. An edit of the file in the meantime stays."""
+async def test_a_task_that_cannot_be_moved_leaves_an_empty_chat(task, monkeypatch):
+    """A person can have found the chat and written in it, so it stays."""
     async def broken(**kwargs):
-        with (await task.file()).open("a", encoding="utf-8") as file:
-            file.write("\nby somebody else")
         raise RuntimeError("task store unavailable")
 
     with monkeypatch.context() as patch:
@@ -482,14 +475,34 @@ async def test_a_task_that_cannot_be_moved_leaves_no_chat(task, monkeypatch):
         with pytest.raises(RuntimeError):
             await task.start()
     assert (await task.row())["status"] == "pending"
-    assert (await task.text()).endswith("\nby somebody else")
-    assert await task.chats() == []
+    [empty] = await task.chats()
     assert task.runs.calls == []
-    # Nerve deleted the chat, for the person who started the work.
-    [deletion] = await task.deletions()
-    assert deletion["actor_id"] == task.db.system_actor.actor_id
-    assert deletion["caused_by_actor_id"] == task.install.actor_id
-    assert (await task.start()).status_code == 200
+
+    again = await task.start()
+    assert again.status_code == 200
+    assert await task.chats() == [empty, again.json()["session_id"]]
+
+
+async def test_a_status_that_is_deleted_during_the_start_refuses_it(task, monkeypatch):
+    status, text, _ = await task.snapshot()
+    real = task.engine.sessions.get_or_create
+
+    async def get_or_create(*args, **kwargs):
+        await task.db.delete_task_status_def("in_progress")
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(task.engine.sessions, "get_or_create", get_or_create)
+    response = await task.start()
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == {
+        "message": "The task did not get the status in_progress, so no work started.",
+        "reason": "invalid_status",
+    }
+    assert (await task.snapshot())[:2] == (status, text)
+    assert len(await task.chats()) == 1
+    await task.settle()
+    assert task.runs.calls == []
 
 
 async def test_a_drain_after_the_answer_puts_the_task_back(task, monkeypatch):
