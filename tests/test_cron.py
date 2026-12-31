@@ -1779,7 +1779,7 @@ class TestAnEntryOfAnEarlierRelease:
         "Cron job memory-maintenance: its prompt in jobs.yaml is "
         "what an earlier release shipped; the job is loaded as that file has it"
     )
-    # And the skill-reviser prompt from before the job named the library.
+    # And the skill-reviser prompt from before the job named the plan type.
     SKILL_REVISER = MEMORY_MAINTENANCE.replace("memory-maintenance", "skill-reviser")
     SKILL_REVISER_IN_JOBS = MEMORY_MAINTENANCE_IN_JOBS.replace("memory-maintenance", "skill-reviser")
 

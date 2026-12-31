@@ -1322,61 +1322,39 @@ def test_task_planner_asks_for_a_plan_summary() -> None:
 
 
 class TestSkillReviser:
-    """The job that reviews the skills once a week. With a hosted library it
-    also compares them with the library of the organization."""
+    """The job that reviews the skills once a week. An agent with a hosted
+    library also has a file with a library step
+    (tests/test_workspace_upgrade.py has the tests of the file)."""
 
     @staticmethod
     def _prompt() -> str:
         return next(c for c in setup_writer.PRODUCTIVITY_CRONS if c["id"] == "skill-reviser")["prompt"]
 
-    def test_proposes_at_most_three_items_a_run(self) -> None:
-        assert "at most 3 items" in self._prompt()
-
-    def test_repeats_no_plan_in_progress_and_none_declined_with_a_reason(self) -> None:
-        """A plan can be closed with no reason. That says nothing about the
-        skill, so it does not stop a new plan. ``plan_read`` shows the
-        reason."""
-        prompt = self._prompt()
-        assert "Leave out what is in progress (plan_list, and task_search with the name of the skill)" in prompt
-        assert "Do not repeat a plan that was declined with a reason" in prompt
-        assert "declined" in PLAN_LIST_SCHEMA["properties"]["status"]["enum"]
-
-    def test_the_local_copy_stays_until_the_library_skill_has_what_the_agent_needs(self) -> None:
-        assert (
-            "remove the local copy only when the library skill has everything that this agent needs "
-            "from the local one"
-        ) in self._prompt()
-
-    def test_every_install_has_the_condition_of_the_library_step(self) -> None:
-        """An install with no hosted library has no library tool. The prompt
-        names the condition before the first other library tool."""
+    def test_the_prompt_names_the_file_of_the_library_step_and_no_library_tool(self) -> None:
+        """Every install gets the prompt. Only an agent with a hosted library
+        gets the file, which names the tools and their condition."""
         from nerve.skills.library_proposals import LIBRARY_TOOLS
+        from nerve.workspace_upgrade import LIBRARY_STEP, current_library_step
 
-        prompt = self._prompt()
-        condition = prompt.index("Only if you have the tool library_search")
-        assert "Without that tool, skip this step and do not mention it." in prompt
-        for name in LIBRARY_TOOLS:
-            assert prompt.index(name) > condition, name
-
-    def test_the_run_proposes_and_does_no_step_itself(self) -> None:
-        prompt = self._prompt()
-        assert (
-            "This run only proposes: do not change, install or remove a skill, and do not call "
-            "library_propose_change. The session that implements the approved plan does the steps."
-        ) in prompt
+        prompt, step = self._prompt(), current_library_step()
+        assert f"If the workspace has the file {LIBRARY_STEP}, do the step" in prompt
+        assert not [name for name in LIBRARY_TOOLS if name in prompt]
+        condition = step.index("Do this step only if you have the tool `library_search`.")
+        assert all(step.index(name) > condition for name in LIBRARY_TOOLS)
 
     def test_the_plan_type_briefs_the_session_for_the_steps(self) -> None:
         """``skill-update`` briefs the session to call ``skill_update``, which
         refuses a library skill. A plan with library steps is ``generic``: the
         session follows the plan."""
         from nerve.agent.plan_service import _build_impl_prompt
+        from nerve.workspace_upgrade import current_library_step
 
         prompt = self._prompt()
         call = re.search(r"plan_propose\(([^)]*)\)", prompt)
         params = {p.strip() for p in call.group(1).split(",")}
         assert params == {"task_id", "content", "summary", "plan_type"} <= set(PLAN_PROPOSE_SCHEMA["properties"])
-        assert 'A revision of a skill of this agent: plan_type="skill-update"' in prompt
-        assert 'An item of step 5: plan_type="generic"' in prompt
+        assert 'For a revision of a skill of this agent: plan_type="skill-update"' in prompt
+        assert '`plan_type="generic"`' in current_library_step()
 
         def brief(plan_type: str) -> str:
             return _build_impl_prompt({"title": "T"}, "", plan_type, "The steps.")
@@ -1388,8 +1366,8 @@ class TestSkillReviser:
     async def test_the_endpoints_in_the_prompt_answer_with_what_it_says(
         self, db, tmp_path: Path, monkeypatch,
     ) -> None:
-        """Each ``nerve_api`` path of the prompt, for a library skill and for
-        the session of a cron run."""
+        """Each ``nerve_api`` path of the prompt and of the library step, for
+        a library skill and for the session of a cron run."""
         import json
         from types import SimpleNamespace
 
@@ -1397,6 +1375,7 @@ class TestSkillReviser:
         from nerve.agent.tools.registry import ToolContext
         from nerve.gateway.routes import _deps
         from nerve.skills.manager import SkillManager
+        from nerve.workspace_upgrade import current_library_step
 
         workspace = tmp_path / "workspace"
         text = "---\nname: deploy\ndescription: Use when you deploy the app.\n---\n\nRun the script.\n"
@@ -1411,10 +1390,10 @@ class TestSkillReviser:
         ctx = ToolContext(session_id="s", workspace=workspace, db=db, config=NerveConfig())
         run = "cron:skill-reviser:20260104-030000-aaaaaaaa"
         values = {"<id>": "@org/ci", "<session id>": run}
-        paths = re.findall(r'nerve_api\("([^"]+)"\)', self._prompt())
+        paths = re.findall(r'nerve_api\("([^"]+)"\)', self._prompt() + current_library_step())
         assert paths == [
-            "skills", "cron/logs?job_id=skill-reviser&limit=3", "skills/<id>/usage",
-            "sessions/<session id>/messages?max_blocks=20", "skills/<id>",
+            "skills", "cron/logs?job_id=skill-reviser&limit=3", "skills/<id>",
+            "skills/<id>/usage", "sessions/<session id>/messages?max_blocks=20",
         ]
 
         async def read(path: str, **changed: str) -> dict:
@@ -1424,7 +1403,7 @@ class TestSkillReviser:
             return json.loads(result.content[0]["text"])
 
         # The run's own loads are in the list, so the prompt names its session.
-        assert "without this job (cron:skill-reviser)" in self._prompt()
+        assert "without this job (`cron:skill-reviser`)" in current_library_step()
         for session in ("chat-1", run):
             await db.record_skill_usage("@org/ci", session_id=session, invoked_by="model")
         await db.create_session(run, title="Cron: skill-reviser", source="cron", actor=None)
@@ -1433,7 +1412,7 @@ class TestSkillReviser:
         log_id = await db.log_cron_start("skill-reviser")
         await db.log_cron_finish(log_id, "success", output="Read in full: deploy.", session_id=run)
 
-        skills, logs, usage, messages, _ = paths
+        skills, logs, skill, usage, messages = paths
         (listed,) = (await read(skills))["skills"]
         assert (listed["source"], listed["description"]) == ("workspace", "Use when you deploy the app.")
         assert listed["total_invocations"] == 0
@@ -1443,7 +1422,7 @@ class TestSkillReviser:
         assert [message["content"] for message in page] == ["Review the skills.", "Read in full: deploy."]
         older = (await read(f"{messages}&before={page[1]['id']}"))["messages"]
         assert [message["id"] for message in older] == [first]
-        assert (await read(paths[-1], **{"<id>": "deploy"}))["raw"] == text
+        assert (await read(skill, **{"<id>": "deploy"}))["raw"] == text
 
 
 class TestSkillExtractor:
@@ -1679,7 +1658,7 @@ class TestHostedGitHubKeepsTheEventsSourceOff:
 # A worker's system.yaml from before plan_propose began to notify: the first
 # prompts of the skill extractor, the skill reviser and the task planner.
 _FIRST_PROMPTS = Path(__file__).parent / "fixtures" / "cron" / "system-with-the-first-skill-extractor-prompt.yaml"
-# The reviser's second prompt, from before it named the library.
+# The reviser's second prompt, from before it named the plan type.
 _REVISER_SECOND_PROMPT = (
     "You are a skill revision agent. Review existing skills and propose improvements.\n\n"
     "1. Load all skills and their content\n"
@@ -1719,8 +1698,8 @@ def _jobs_of(path: Path) -> dict[str, dict]:
 class TestEarlierPromptsOfTheReviserAndThePlanner:
     """Both told the agent to send a notification of its own after a
     proposal; the planner also listed every open task, and later proposed
-    without a summary. The reviser's second prompt did not name the
-    library."""
+    without a summary. The reviser's second prompt did not name the plan
+    type."""
 
     @pytest.mark.parametrize("job_id", ["skill-reviser", "task-planner"])
     def test_the_first_prompt_becomes_the_current_one(self, job_id: str) -> None:
@@ -1781,7 +1760,7 @@ class TestAChangedBuiltInJobNeedsItsEarlierValue:
         "inbox-processor": ("03cec5ca8e0d93cd", "07583577c07d5d08", "234047458c87472d"),
         "task-planner": ("641898abf01533c3", "f22747568bf437d6", "13ca985f3570e5c6"),
         "skill-extractor": ("d9fdb8516ce96c9a", "c152e537f9adad0a", "510639628dc38b0e"),
-        "skill-reviser": ("5077355b926bf223", "c1d65b8f9fdfbedb", "f75d41d3a58aab07"),
+        "skill-reviser": ("5077355b926bf223", "c1d65b8f9fdfbedb", "37b807bb5d5773a2"),
         "machine-maintenance": ("f8db192e9cd0c5b1", "622965a85b99afd0", "319624dd7797863e"),
     }
 

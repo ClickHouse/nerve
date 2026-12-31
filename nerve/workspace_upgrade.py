@@ -15,6 +15,10 @@ The parts:
 * ``AGENTS.md``: the sentence that says the tools are listed in ``TOOLS.md``
   (:data:`SUPERSEDED_AGENTS_SENTENCES`). It is replaced only when
   ``TOOLS.md`` has no ``### Tools`` list.
+* ``config/cron/prompts/skill-reviser-library.md``: the library step of the
+  job ``skill-reviser``, only for an agent with a hosted skills library. It is
+  written when it is missing, and replaced when its text is one that a
+  release shipped (:data:`SHIPPED_LIBRARY_STEP`).
 
 Nothing is written under lockdown or in a workspace that is a git
 repository: there the files change through the repository. ``nerve doctor``
@@ -155,6 +159,16 @@ SUPERSEDED_AGENTS_SENTENCES: dict[str, str] = {
         "Each session gets Nerve's tools with their descriptions.",
 }
 
+#: The library step of ``skill-reviser``, from the root of the workspace. The
+#: prompt of the job names it.
+LIBRARY_STEP = "config/cron/prompts/skill-reviser-library.md"
+# The SHA-256 of each text of the library step that a release wrote. When the
+# template changes, add the digest of the new text here
+# (tests/test_workspace_upgrade.py fails until it is).
+SHIPPED_LIBRARY_STEP = frozenset({
+    "6b87a046374950cbf81975ce8be4c3bfa9de8bc916a3c9b590725a85e6ee59e8",
+})
+
 
 def nerve_platform_span(text: str) -> tuple[int, int] | None:
     """The start and end offsets of the ``## Nerve platform`` section of a
@@ -272,17 +286,51 @@ def _write(path: Path, text: str) -> None:
     atomic_write_text(path, text, mode=None)
 
 
+def current_library_step() -> str:
+    """The library step of ``skill-reviser`` that this release writes."""
+    from nerve.workspace import template_file
+
+    return template_file("cron", Path(LIBRARY_STEP).name).read_text(encoding="utf-8")
+
+
+def _write_library_step(workspace: Path, lockdown: bool) -> bool:
+    """Write :data:`LIBRARY_STEP` where it is missing or is what an earlier
+    release wrote. Whether it was written."""
+    path = workspace / LIBRARY_STEP
+    if not path.parent.parent.is_dir():
+        return False  # no config/cron: the workspace is not set up yet
+    current = current_library_step()
+    if path.exists():
+        held = _read(path)
+        if held is None or held == current or section_digest(held) not in SHIPPED_LIBRARY_STEP:
+            return False
+    if _writes_refused(workspace, path, lockdown):
+        return False
+    try:
+        path.parent.mkdir(exist_ok=True)
+        _write(path, current)
+    except OSError as e:
+        logger.warning("Workspace: could not write %s: %s", path, e)
+        return False
+    logger.info("Workspace: wrote this release's %s", LIBRARY_STEP)
+    return True
+
+
 def upgrade_workspace_files(
-    workspace: Path, memory_backend: str, *, lockdown: bool = False,
+    workspace: Path, memory_backend: str, *, lockdown: bool = False, library: bool = False,
 ) -> list[str]:
     """Replace the parts of ``TOOLS.md`` and ``AGENTS.md`` that are still
-    what an earlier release wrote (see the module docstring). Returns the
-    names of the files that were written. A file that cannot be read or
-    written is left as it is, with a log line."""
+    what an earlier release wrote, and with ``library`` (the agent can have a
+    hosted skills library) write the library step of ``skill-reviser`` (see
+    the module docstring). Returns the names of the files that were written.
+    A file that cannot be read or written is left as it is, with a log
+    line."""
     from nerve.setup_writer import workspace_mode
 
     workspace = Path(workspace)
     written: list[str] = []
+    if library and _write_library_step(workspace, lockdown):
+        written.append(LIBRARY_STEP)
     tools_path = workspace / "TOOLS.md"
     tools = _read(tools_path)
     if tools is not None:

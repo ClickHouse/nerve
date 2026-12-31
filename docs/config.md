@@ -3868,13 +3868,10 @@ gateway that offers a library. The first document and the loss of the
 document build live clients again, so that their tool lists follow. With
 the library off, a session has none of the tools, the system prompt does
 not name them, and a call from a client with an earlier tool list is
-refused before Nerve reads a file or sends a request. The templates of the
-workspace, which every install gets, do not name them either. Of the built-in
-jobs, only the prompt of
-[`skill-reviser`](cron.md#built-in-system-crons) names them, in a step that
-the job skips when the session does not have `library_search`. The MCP
-gateway's catalog has no server for the library: the agent reaches the
-library through these tools of Nerve only.
+refused before Nerve reads a file or sends a request. The text that every
+install gets (the templates of the workspace and the built-in jobs) does not
+name them either. The MCP gateway's catalog has no server for the library:
+the agent reaches the library through these tools of Nerve only.
 
 **The tool `library_search`** searches the skills that the organization
 offers to the agent, also the skills that the agent does not have, with
@@ -3941,7 +3938,8 @@ proposal is a step of a plan that the person reviews. It also says that a
 person installs a skill on the Skills page, that only a skill with an
 `@org/` ID takes a proposal of a change, and that a proposal publishes
 nothing until people of the organization review it in the console. With the library off,
-the system prompt has no part of this section.
+the system prompt has no part of this section. The stored prompts of the
+jobs do not change.
 
 **The candidate.** The agent writes the candidate in a folder of the
 workspace, normally `library-proposals/<slug>/`, from the text of the

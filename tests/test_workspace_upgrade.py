@@ -11,7 +11,10 @@ import pytest
 from nerve.config import NerveConfig
 from nerve.workspace import initialize_workspace
 from nerve.workspace_upgrade import (
+    LIBRARY_STEP,
+    SHIPPED_LIBRARY_STEP,
     SHIPPED_NERVE_PLATFORM,
+    current_library_step,
     current_nerve_platform,
     has_tool_list,
     nerve_platform_section,
@@ -148,3 +151,61 @@ def test_the_doctor_report_carries_the_warning(tmp_path):
     workspace = _old_workspace(tmp_path)
     config = NerveConfig.from_dict({"workspace": str(workspace)})
     assert "TOOLS.md has a grouped tool list (### Tools)" in doctor_report(config)
+
+
+# --- The library step of skill-reviser -------------------------------------
+
+
+def _set_up_workspace(tmp_path: Path) -> Path:
+    (tmp_path / "config" / "cron").mkdir(parents=True)
+    return tmp_path
+
+
+def test_this_release_library_step_is_listed_as_shipped():
+    digest = section_digest(current_library_step())
+    assert digest in SHIPPED_LIBRARY_STEP, (
+        f"add {digest!r} to SHIPPED_LIBRARY_STEP in nerve/workspace_upgrade.py"
+    )
+
+
+def test_an_agent_with_a_library_gets_the_library_step_once(tmp_path):
+    workspace = _set_up_workspace(tmp_path)
+
+    assert upgrade_workspace_files(workspace, "memu", library=True) == [LIBRARY_STEP]
+    assert (workspace / LIBRARY_STEP).read_text(encoding="utf-8") == current_library_step()
+    assert upgrade_workspace_files(workspace, "memu", library=True) == []
+
+
+def test_an_earlier_library_step_is_replaced(tmp_path, monkeypatch):
+    workspace = _set_up_workspace(tmp_path)
+    (workspace / LIBRARY_STEP).parent.mkdir()
+    (workspace / LIBRARY_STEP).write_text("An earlier release.\n", encoding="utf-8")
+    monkeypatch.setattr(
+        "nerve.workspace_upgrade.SHIPPED_LIBRARY_STEP",
+        SHIPPED_LIBRARY_STEP | {section_digest("An earlier release.\n")},
+    )
+
+    assert upgrade_workspace_files(workspace, "memu", library=True) == [LIBRARY_STEP]
+    assert (workspace / LIBRARY_STEP).read_text(encoding="utf-8") == current_library_step()
+
+
+@pytest.mark.parametrize("text", ["Only look for duplicates.\n", ""])
+def test_an_edited_or_empty_library_step_stays(tmp_path, text):
+    workspace = _set_up_workspace(tmp_path)
+    (workspace / LIBRARY_STEP).parent.mkdir()
+    (workspace / LIBRARY_STEP).write_text(text, encoding="utf-8")
+
+    assert upgrade_workspace_files(workspace, "memu", library=True) == []
+    assert (workspace / LIBRARY_STEP).read_text(encoding="utf-8") == text
+
+
+@pytest.mark.parametrize("where", ["no library", "lockdown", "git", "not set up"])
+def test_the_library_step_is_not_written(tmp_path, where):
+    workspace = tmp_path if where == "not set up" else _set_up_workspace(tmp_path)
+    if where == "git":
+        (workspace / ".git").mkdir()
+
+    assert upgrade_workspace_files(
+        workspace, "memu", lockdown=where == "lockdown", library=where != "no library",
+    ) == []
+    assert not (workspace / LIBRARY_STEP).exists()
