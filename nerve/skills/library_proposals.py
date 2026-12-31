@@ -155,9 +155,10 @@ skill: a person installs it on the Skills page of Nerve.
 - A scheduled run that looks for repeated work can find that a library skill, \
 not on this agent, covers it. Then propose a plan to install that skill, with \
 `plan_type="generic"`: which skill, and where the work occurred. The plan is \
-one of the proposals of the run, with the same limit and tags. Its one step: \
-the session that implements it offers the skill with `{OFFER_INSTALL_TOOL}`. \
-Do not propose again a skill that was proposed before.
+one of the proposals of the run, with the same limit and tags. Its steps, for \
+the session that implements it: offer the skill with `{OFFER_INSTALL_TOOL}`, \
+then close the task with `task_done` when the person answered, also when they \
+did not install it. Do not propose again a skill that was proposed before.
 - You can propose a change only to a skill with an `@org/` ID. Such a skill is \
 read only on this agent. To change it, do the steps in the descriptions of \
 `{LIST_TOOL}` and `{PROPOSE_TOOL}`.

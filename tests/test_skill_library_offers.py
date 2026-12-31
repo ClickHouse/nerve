@@ -130,7 +130,9 @@ class TestThePrompt:
         (rule,) = [r for r in LIBRARY_GUIDANCE.split("\n- ") if r.startswith("A scheduled run that looks for")]
         # Not "skill-create", which briefs the session to write a new skill.
         assert '`plan_type="generic"`' in rule
-        assert "offers the skill with `library_offer_install`" in rule
+        assert "offer the skill with `library_offer_install`" in rule
+        # The brief for a generic plan does not say to close the task.
+        assert "close the task with `task_done`" in rule
 
 
 class TestTheRead:
