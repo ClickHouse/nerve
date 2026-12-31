@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type R
 import { BookOpen, Check, ExternalLink, Loader2, Minus, Tag, X } from '../../ui/icons';
 import type { ToolCallBlockData } from '../../../types/chat';
 import { useChatStore } from '../../../stores/chatStore';
+import { dispatchError, useNotificationStore, type Notification } from '../../../stores/notificationStore';
 import { Badge, Button, Checkbox } from '../../ui';
 import { MarkdownContent } from '../MarkdownContent';
 import { firstLine, resultText } from './formQuestions';
@@ -16,6 +17,8 @@ const TITLE = 'Skills from the library';
 const LEFT_OUT_LABEL: Record<LeftOutWhy, string> = {
   installed: 'Already installed',
   not_offered: 'Not offered',
+  waiting: 'Offered before, waits for an answer',
+  offered_before: 'Offered before',
 };
 
 /**
@@ -30,6 +33,8 @@ const LEFT_OUT_LABEL: Record<LeftOutWhy, string> = {
  *   skills: the server installs them in the name of the person who clicks.
  *   Not now sends none. Escape never leaves the card: the app-wide Escape
  *   stops a running turn, and the turn is running: it waits for this card.
+ * - An offer that the server sent as notifications (`sent`) shows Install and
+ *   Don't install for each skill, for as long as its notification waits.
  * - The library's data (name, description, tags) is plain text. The call's
  *   reason shows above the card as chat text: it is the agent's words.
  */
@@ -72,6 +77,14 @@ export function LibraryInstallBlock({ block, fallback = null }: {
   ) : null;
 
   if (result?.outcome === 'nothing_to_offer') return <NothingToOffer result={result} />;
+  if (result?.outcome === 'sent') {
+    return (
+      <div className="my-2">
+        {reason}
+        <SentCard result={result} />
+      </div>
+    );
+  }
   if (result) {
     const items = resultItems(result, seen);
     if (items.length === 0 && result.leftOut.length === 0) return <>{fallback}</>;
@@ -283,6 +296,144 @@ function StateBadge({ state }: { state: ItemState }) {
   }
 }
 
+/** The state of an offered item in its notification; null while it waits. */
+function stateOfOffer(notif: Notification): ItemState | null {
+  if (notif.status === 'pending') return null;
+  if (notif.status !== 'answered' || notif.answer !== 'approve') return { kind: 'not_installed' };
+  const message = dispatchError(notif);
+  return message ? { kind: 'failed', message } : { kind: 'installed' };
+}
+
+/** The card of an offer that waits as notifications: each skill with its own answer. */
+function SentCard({ result }: { result: LibraryInstallResult }) {
+  return (
+    <div role="group" aria-label={TITLE} className="border border-border rounded-lg bg-surface overflow-hidden">
+      <CardHeader />
+      <ul aria-label="Skills">
+        {result.items.map(item => (
+          <SentRow
+            key={item.id}
+            item={item}
+            notificationId={result.sent.find(s => s.id === item.id)?.notificationId ?? null}
+            alone={result.items.length === 1}
+          />
+        ))}
+      </ul>
+      <LeftOutList leftOut={result.leftOut} />
+    </div>
+  );
+}
+
+/**
+ * One skill of a sent offer. It reads the notification of the skill, so an
+ * answer from any place (this card, the Notifications page, a chat channel)
+ * shows here.
+ */
+function SentRow({ item, notificationId, alone }: {
+  item: LibraryOfferItem;
+  notificationId: string | null;
+  /** The only skill of the card: its Install is the main button. */
+  alone: boolean;
+}) {
+  const notif = useNotificationStore(s => (notificationId ? s.byId[notificationId] : null));
+  const fetchNotification = useNotificationStore(s => s.fetchNotification);
+  const answerNotification = useNotificationStore(s => s.answerNotification);
+  useEffect(() => {
+    if (notificationId) fetchNotification(notificationId);
+  }, [notificationId, fetchNotification]);
+  const [sending, setSending] = useState<'approve' | 'decline' | null>(null);
+  const [failed, setFailed] = useState(false);
+  const nameId = useId();
+
+  const answer = async (value: 'approve' | 'decline') => {
+    if (!notificationId) return;
+    setSending(value);
+    setFailed(false);
+    const ok = await answerNotification(notificationId, value);
+    setSending(null);
+    setFailed(!ok);
+  };
+
+  const state = notif ? stateOfOffer(notif) : null;
+  const waiting = notif?.status === 'pending';
+  return (
+    <li className="border-t border-border-subtle px-4 py-3">
+      <ItemHead item={item} state={state} nameId={nameId} />
+      {waiting && item.description && (
+        // Library data: plain text, never Markdown.
+        <p className="mt-1.5 text-xs text-text-muted leading-relaxed whitespace-pre-line break-words">
+          {item.description}
+        </p>
+      )}
+      {waiting && (
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <Button
+            variant={alone ? 'primary' : 'accentSoft'}
+            size="md"
+            disabled={sending !== null}
+            aria-describedby={nameId}
+            onClick={() => answer('approve')}
+          >
+            {sending === 'approve'
+              ? <Loader2 size={13} className="animate-spin" aria-hidden="true" />
+              : <Check size={13} aria-hidden="true" />}
+            {sending === 'approve' ? 'Installing…' : 'Install'}
+          </Button>
+          <Button
+            variant="secondary"
+            size="md"
+            disabled={sending !== null}
+            aria-describedby={nameId}
+            onClick={() => answer('decline')}
+          >
+            Don't install
+          </Button>
+          {failed && <span role="alert" className="text-xs text-error">Could not send the answer. Try again.</span>}
+        </div>
+      )}
+    </li>
+  );
+}
+
+/** The top of a skill that takes no tick: the name, its state, the link, and why an install failed. */
+function ItemHead({ item, state, nameId }: {
+  item: LibraryOfferItem;
+  state: ItemState | null;
+  nameId?: string;
+}) {
+  return (
+    <>
+      <div className="flex items-start gap-3">
+        <div className="flex-1 min-w-0"><ItemTitle item={item} nameId={nameId} /></div>
+        <span className="shrink-0 flex items-center gap-3">
+          {state && <StateBadge state={state} />}
+          <ViewLink item={item} />
+        </span>
+      </div>
+      {state?.kind === 'failed' && state.message && (
+        <p className="mt-1 text-xs text-error leading-relaxed break-words">{state.message}</p>
+      )}
+      {state?.kind === 'installed_off' && state.message && (
+        <p className="mt-1 text-xs text-text-muted leading-relaxed break-words">{state.message}</p>
+      )}
+    </>
+  );
+}
+
+function LeftOutList({ leftOut }: { leftOut: LibraryInstallResult['leftOut'] }) {
+  if (leftOut.length === 0) return null;
+  return (
+    <ul aria-label="Left out" className="border-t border-border-subtle px-4 py-2 space-y-1">
+      {leftOut.map(entry => (
+        <li key={entry.id} className="flex flex-wrap items-baseline gap-x-2 text-xs text-text-faint">
+          <span className="font-mono break-all">{entry.id}</span>
+          <span>{LEFT_OUT_LABEL[entry.why]}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 /**
  * A card that takes no answer: an outcome per item, or none (closed, or
  * answered elsewhere and the result not in yet).
@@ -298,38 +449,14 @@ function ResolvedCard({ items, stateFor, leftOut = [], footer }: {
       <CardHeader />
       {items.length > 0 && (
         <ul aria-label="Skills">
-          {items.map(item => {
-            const state = stateFor(item.id);
-            return (
-              <li key={item.id} className="border-t border-border-subtle px-4 py-2.5">
-                <div className="flex items-start gap-3">
-                  <div className="flex-1 min-w-0"><ItemTitle item={item} /></div>
-                  <span className="shrink-0 flex items-center gap-3">
-                    {state && <StateBadge state={state} />}
-                    <ViewLink item={item} />
-                  </span>
-                </div>
-                {state?.kind === 'failed' && state.message && (
-                  <p className="mt-1 text-xs text-error leading-relaxed break-words">{state.message}</p>
-                )}
-                {state?.kind === 'installed_off' && state.message && (
-                  <p className="mt-1 text-xs text-text-muted leading-relaxed break-words">{state.message}</p>
-                )}
-              </li>
-            );
-          })}
-        </ul>
-      )}
-      {leftOut.length > 0 && (
-        <ul aria-label="Left out" className="border-t border-border-subtle px-4 py-2 space-y-1">
-          {leftOut.map(entry => (
-            <li key={entry.id} className="flex flex-wrap items-baseline gap-x-2 text-xs text-text-faint">
-              <span className="font-mono break-all">{entry.id}</span>
-              <span>{LEFT_OUT_LABEL[entry.why]}</span>
+          {items.map(item => (
+            <li key={item.id} className="border-t border-border-subtle px-4 py-2.5">
+              <ItemHead item={item} state={stateFor(item.id)} />
             </li>
           ))}
         </ul>
       )}
+      <LeftOutList leftOut={leftOut} />
       {footer && <div className="px-4 py-1.5 border-t border-border-subtle">{footer}</div>}
     </div>
   );

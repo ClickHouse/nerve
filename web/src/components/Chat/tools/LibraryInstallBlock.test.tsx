@@ -1,6 +1,7 @@
 import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Notification } from '../../../stores/notificationStore';
 import type { ToolCallBlockData } from '../../../types/chat';
 
 vi.mock('../../../api/client', async (orig) => ({
@@ -17,8 +18,10 @@ vi.mock('../../../api/websocket', () => ({
   },
 }));
 
+const { api } = await import('../../../api/client');
 const { ws } = await import('../../../api/websocket');
 const { useChatStore } = await import('../../../stores/chatStore');
+const { useNotificationStore } = await import('../../../stores/notificationStore');
 const { LibraryInstallBlock } = await import('./LibraryInstallBlock');
 const { ToolCallBlock } = await import('../ToolCallBlock');
 
@@ -389,6 +392,84 @@ describe('library_offer_install: the outcome', () => {
       fallback={<p>plain tool call</p>}
     />);
     expect(screen.getByText('plain tool call')).toBeInTheDocument();
+  });
+});
+
+describe('library_offer_install: an offer that waits as notifications', () => {
+  const NID = { [PR_REVIEW.id]: 'approval-1', [DECK.id]: 'approval-2' };
+
+  function notification(id: string, overrides: Partial<Notification> = {}): Notification {
+    return {
+      id, session_id: 's1', session_title: 'Cron: skill-extractor', type: 'approval', title: 'Install the skill?',
+      body: '', priority: 'normal', status: 'pending', options: ['approve', 'decline'], answer: null,
+      answered_by: null, answered_at: null, created_at: '2026-01-01T00:00:00Z', expires_at: null,
+      target_kind: 'library-install', ...overrides,
+    };
+  }
+
+  function sent(items: Item[], left_out: object[] = []) {
+    return offer([...items.map(i => i.id), '@org/handover-notes'], {
+      status: 'complete',
+      result: resultOf({
+        outcome: 'sent', items, installed: [], failed: [], not_chosen: [], left_out,
+        sent: items.map(i => ({ id: i.id, notification_id: NID[i.id] })),
+      }),
+    });
+  }
+
+  beforeEach(() => {
+    useNotificationStore.setState({ notifications: [], toastQueue: [], byId: {}, pendingCount: 0 });
+    vi.mocked(api.listNotifications).mockResolvedValue({ notifications: [], pending_count: 0, pending_answer_count: 0 });
+    vi.mocked(api.getNotification).mockImplementation(async id => notification(id));
+    vi.mocked(api.answerNotification).mockReset().mockResolvedValue({ ok: true } as never);
+  });
+
+  it('takes an answer for each skill, and shows the state of each', async () => {
+    render(<LibraryInstallBlock block={sent([PR_REVIEW, DECK], [{ id: '@org/handover-notes', why: 'waiting' }])} />);
+    const review = within(rowOf('PR review'));
+    expect(await review.findByText(PR_REVIEW.description)).toBeInTheDocument();
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+    expect(screen.getByRole('list', { name: 'Left out' })).toHaveTextContent('Offered before, waits for an answer');
+
+    vi.mocked(api.getNotification).mockImplementation(async id => (
+      notification(id, id === 'approval-1' ? { status: 'answered', answer: 'approve' } : {})
+    ));
+    await userEvent.click(review.getByRole('button', { name: 'Install' }));
+    expect(api.answerNotification).toHaveBeenCalledExactlyOnceWith('approval-1', 'approve');
+    expect(await review.findByText('Installed')).toBeInTheDocument();
+    expect(review.queryByRole('button')).not.toBeInTheDocument();
+    expect(within(rowOf('Deck')).getByRole('button', { name: "Don't install" })).toBeEnabled();
+  });
+
+  it('shows an answer from another place, with the reason of a failed install', async () => {
+    render(<LibraryInstallBlock block={sent([PR_REVIEW])} />);
+    const review = within(rowOf('PR review'));
+    await review.findByRole('button', { name: 'Install' });
+    act(() => useNotificationStore.getState().handleWSNotificationAnswered({
+      notification_id: 'approval-1', answer: 'approve', answered_by: 'slack', dispatch_ok: false,
+      dispatch_error: FAILED_MESSAGE,
+    }));
+    expect(review.getByText('Failed')).toBeInTheDocument();
+    expect(review.getByText(FAILED_MESSAGE)).toBeInTheDocument();
+    expect(review.queryByRole('button')).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['declined', { status: 'answered', answer: 'decline' }],
+    ['dismissed', { status: 'dismissed' }],
+  ])('shows a %s skill as not installed', async (_name, state) => {
+    vi.mocked(api.getNotification).mockImplementation(async id => notification(id, state));
+    render(<LibraryInstallBlock block={sent([DECK])} />);
+    expect(await within(rowOf('Deck')).findByText('Not installed')).toBeInTheDocument();
+    expect(screen.queryByRole('button')).not.toBeInTheDocument();
+  });
+
+  it('says that the answer was not sent', async () => {
+    vi.mocked(api.answerNotification).mockRejectedValue(new Error('offline'));
+    render(<LibraryInstallBlock block={sent([DECK])} />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Install' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not send the answer. Try again.');
+    expect(screen.getByRole('button', { name: 'Install' })).toBeEnabled();
   });
 });
 
