@@ -96,6 +96,10 @@ def operation_options(kind: str, payload: Any) -> tuple[str, ...]:
     if kind == "send" and getattr(payload, "also_in_conversation", False):
         return (SEND_ALSO_IN_CONVERSATION,)
     return ()
+# The operation of the platform's connection that carries what waits for a
+# person on the agent (:class:`PlatformAttentionOperation`). After a lost
+# answer Nerve sends the newest list, so it is not in RETRY_SAFE_OPERATIONS.
+PLATFORM_ATTENTION = "platform_attention"
 # Operations that the gateway may run again without a second provider effect.
 RETRY_SAFE_OPERATIONS = frozenset({
     "file_read", HISTORY_READ, "typing", CONVERSATION_LIST, CONVERSATION_LOOKUP,
@@ -115,9 +119,10 @@ REPO_WATCH_PROVIDER = "github_repos"
 # The provider of the mail that members send to the agent. Its subscription
 # names only the provider, with empty filters.
 EMAIL_PROVIDER = "email"
-# The provider of the platform's own connection. It advertises only
-# ``platform_notify`` (:class:`PlatformNotifyOperation`): in external mode the
-# platform delivers Web Push for the agent.
+# The provider of the platform's own connection. It advertises
+# ``platform_notify`` (:class:`PlatformNotifyOperation`), with which the
+# platform delivers Web Push for the agent in external mode,
+# :data:`PLATFORM_ATTENTION`, or both.
 PLATFORM_PROVIDER = "platform"
 PLATFORM_NOTIFY = "platform_notify"
 # The bounds of a ``platform_notify`` payload that the gateway enforces.
@@ -129,6 +134,17 @@ MAX_PLATFORM_AGENT_NAME_BYTES = 256
 _PLATFORM_NOTIFICATION_ID = re.compile(rf"[A-Za-z0-9._:-]{{1,{MAX_PLATFORM_NOTIFICATION_ID_BYTES}}}")
 # The type and the priority of a ``platform_notify``: a lowercase token.
 _PLATFORM_TOKEN = re.compile(rf"[a-z][a-z0-9_]{{0,{MAX_PLATFORM_TOKEN_BYTES - 1}}}")
+# The kinds of an item of a ``platform_attention``, and the bounds of the
+# payload. The gateway closes the stream on a value outside them, but
+# :data:`MAX_ATTENTION_BYTES` is a rule for the sender: a payload of that size
+# fits the smallest frame.
+ATTENTION_KINDS = ("input", "question", "approval", "review", "plan")
+MAX_ATTENTION_ITEMS = 20
+MAX_ATTENTION_CHAT_ID_BYTES = 128
+MAX_ATTENTION_TITLE_BYTES = 240
+MAX_ATTENTION_COUNT = 999
+MAX_ATTENTION_GENERATION = 2**53 - 1
+MAX_ATTENTION_BYTES = 12 * 1024
 # The provider that says the agent accepts one record of each comment, review
 # and description of a GitHub thread (:data:`THREAD_ITEM_RECORD_TYPE`). Its
 # subscription names only the provider, with empty filters, as for email.
@@ -1151,6 +1167,62 @@ class PlatformNotifyOperation:
 
 
 @_record
+class PlatformAttentionItem:
+    """One chat that waits for a person, for one reason.
+
+    ``title`` is ``None`` for a chat without a title that may be sent.
+    ``since`` is the time of the oldest of the ``count``. ``expires_at`` is
+    when the last of them stops waiting without an answer, and ``None`` when
+    one never does. Both members are left out when they are ``None``.
+    """
+
+    chat_id: str = ""
+    title: str | None = omit_empty(None)
+    kind: str = ""
+    count: int = 0
+    since: datetime = ZERO_TIME
+    expires_at: datetime | None = omit_empty(None)
+
+
+@_record
+class PlatformAttentionOperation:
+    """Everything that waits for a person on the agent, never a change of it.
+
+    The platform keeps the list with the highest ``generation``. ``more``
+    says that more waits than ``items`` holds. Both are always sent, and
+    ``items`` is empty when nothing waits.
+    """
+
+    generation: int = 0
+    reported_at: datetime = ZERO_TIME
+    more: bool = False
+    items: tuple[PlatformAttentionItem, ...] = ()
+
+    def validate(self) -> None:
+        """Check each member, as the gateway does. No error text has a value."""
+        if not 1 <= self.generation <= MAX_ATTENTION_GENERATION:
+            reject(RejectionReason.LIMIT_EXCEEDED, "platform attention generation is out of range")
+        if len(self.items) > MAX_ATTENTION_ITEMS:
+            reject(RejectionReason.LIMIT_EXCEEDED, "platform attention has too many items")
+        if len({(item.chat_id, item.kind) for item in self.items}) != len(self.items):
+            malformed("platform attention repeats a chat and kind")
+        times = [self.reported_at]
+        for item in self.items:
+            if not valid_identifier(item.chat_id, MAX_ATTENTION_CHAT_ID_BYTES):
+                malformed("platform attention chat ID is missing, too long, or not valid")
+            if item.title is not None and not valid_identifier(item.title, MAX_ATTENTION_TITLE_BYTES):
+                malformed("platform attention title is empty, too long, or not valid")
+            if item.kind not in ATTENTION_KINDS:
+                reject(RejectionReason.KIND_UNSUPPORTED, "platform attention kind is unknown")
+            if not 1 <= item.count <= MAX_ATTENTION_COUNT:
+                reject(RejectionReason.LIMIT_EXCEEDED, "platform attention count is out of range")
+            times += [item.since] if item.expires_at is None else [item.since, item.expires_at]
+        # The year of an RFC 3339 time has four digits, and the zero time is no time.
+        if any(time.tzinfo is None or time.year < 1000 for time in times):
+            malformed("platform attention has a time that is not valid")
+
+
+@_record
 class ConversationListOperation:
     """A list of the channels that the agent can name.
 
@@ -1206,6 +1278,7 @@ class Operation:
     file_send: FileSendOperation | None = omit_empty(None)
     typing: TypingOperation | None = omit_empty(None)
     platform_notify: PlatformNotifyOperation | None = omit_empty(None)
+    platform_attention: PlatformAttentionOperation | None = omit_empty(None)
     conversation_list: ConversationListOperation | None = omit_empty(None)
     conversation_lookup: ConversationLookupOperation | None = omit_empty(None)
     history_read: HistoryReadOperation | None = omit_empty(None)
@@ -1226,6 +1299,24 @@ class TransferResult:
 
 
 @_record
+class AttentionResult:
+    """What the platform did with a list, and the generation that it keeps.
+
+    ``stored`` and ``current`` mean that it keeps this list. ``stale`` means
+    that it keeps another one, of the same or of a higher generation.
+    """
+
+    outcome: str = ""
+    generation: int = 0
+
+    def answers(self, generation: int) -> bool:
+        """Whether this can be the answer to the list with *generation*."""
+        if self.outcome == "stale":
+            return generation <= self.generation <= MAX_ATTENTION_GENERATION
+        return self.outcome in ("stored", "current") and self.generation == generation
+
+
+@_record
 class OperationResult:
     """The outcome of an operation and its output.
 
@@ -1241,6 +1332,7 @@ class OperationResult:
     transfer: TransferResult | None = omit_empty(None)
     conversations: tuple[ConversationReference, ...] = omit_empty(())
     author: AuthorReference | None = omit_empty(None)
+    attention: AttentionResult | None = omit_empty(None)
     retry_after_millis: int = omit_empty(0)
     reason_code: str = omit_empty()
 
@@ -1256,14 +1348,18 @@ def validate_operation_result(operation: Operation, result: OperationResult) -> 
         malformed("only a successful read carries a transfer")
     if result.conversations and result.outcome != "succeeded":
         malformed("only a successful operation carries conversations")
+    if (result.attention is not None) != (
+        operation.kind == PLATFORM_ATTENTION and result.outcome == "succeeded"
+    ):
+        malformed("only a platform attention that succeeded carries an attention result, and it always does")
     if result.outcome != "succeeded":
         return
     if operation.kind == "send" and result.target is None:
         malformed("successful send has no message target")
     if operation.kind == "notify":
         _validate_notify_target(result.target)
-    if operation.kind == PLATFORM_NOTIFY and result.target is not None:
-        malformed("successful platform notify carries a message target")
+    if operation.kind in (PLATFORM_NOTIFY, PLATFORM_ATTENTION) and result.target is not None:
+        malformed("successful platform operation carries a message target")
     if operation.kind in READ_OPERATIONS and result.transfer is None:
         malformed("successful read has no transfer")
     if operation.kind == HISTORY_READ and (
