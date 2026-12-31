@@ -20,6 +20,7 @@ from nerve.db import Database
 from nerve.db.migrations import v066_task_created_session
 from nerve.gateway.auth import create_session_token, hash_password, pin_jwt_secret
 from nerve.gateway.routes import init_deps, register_all_routes
+from nerve.session_origin import plan_origin, task_origin
 
 _SECRET = "test-secret-for-task-sessions-pad-32-bytes"
 
@@ -332,3 +333,34 @@ async def test_the_session_tasks_route_lists_created_implemented_and_updated_tas
     relations = {t["id"]: t["relation"] for t in response.json()["tasks"]}
     assert relations == {created: "created", updated: "updated", implemented: "implemented"}
     assert missing.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_a_chat_started_for_a_task_implements_it(install):
+    """The origin of the chat is the link: the chat did not change the task."""
+    async with install.client() as client:
+        task_id = await install.rest_task(client, "Fix the login form")
+        chats = {
+            "chat-start": task_origin(task_id),
+            # A planner session has the task in its origin too.
+            "chat-planner": plan_origin("plan-1", task_id),
+            "chat-other": task_origin("another-task"),
+        }
+        for session_id, origin in chats.items():
+            await install.engine.sessions.get_or_create(
+                session_id, title=session_id, actor=None, origin=origin,
+            )
+
+        detail = await client.get(f"/api/tasks/{task_id}", headers=install.headers())
+        tasks = {
+            session_id: (await client.get(
+                f"/api/sessions/{session_id}/tasks", headers=install.headers(),
+            )).json()["tasks"]
+            for session_id in chats
+        }
+
+    assert detail.json()["sessions"] == [
+        {"id": "chat-start", "title": "chat-start", "relation": "implemented"},
+    ]
+    assert [(t["id"], t["relation"]) for t in tasks["chat-start"]] == [(task_id, "implemented")]
+    assert tasks["chat-planner"] == [] and tasks["chat-other"] == []

@@ -32,6 +32,7 @@ from nerve.session_origin import (
     origin_tag,
     plan_origin,
     session_origin,
+    task_origin,
 )
 from tests import test_cause_attribution
 from tests.test_cause_attribution import _client, _pending_plan, _record_runs
@@ -122,6 +123,7 @@ def test_derive_origin(row, channel_key, expected):
     (Origin("external", {"client": "codex"}), "Started in codex"),
     (Origin("external"), "Started in an external client"),
     (Origin("chat", {"fork_of": "p1"}), "Forked from another chat"),
+    (task_origin("task-1"), "Started from a task"),
     (Origin("chat"), "Started in the web chat"),
     (Origin("system"), "Started by Nerve"),
     (Origin("unknown"), "Started from an unknown origin"),
@@ -144,6 +146,7 @@ def test_origin_label(origin, label):
     # A trigger without a tag, and a session without the detail.
     (Origin("chat"), None),
     (Origin("chat", {"fork_of": "p1"}), None),
+    (task_origin("task-1"), None),
     (Origin("system"), None),
     (Origin("unknown", {"channel": "1"}), None),
     (Origin("cron", {"run_later": "1h"}), None),
