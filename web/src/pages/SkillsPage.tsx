@@ -285,6 +285,10 @@ function OwnSection({ skills }: { skills: Skill[] }) {
   );
 }
 
+/** The most characters of a new description: what agents see of it
+ * (nerve/skills/descriptions.py). */
+const MAX_DESCRIPTION_CHARS = 500;
+
 function CreateSkillDialog() {
   const { createSkill, actionLoading, setShowCreateDialog } = useSkillsStore();
   const navigate = useNavigate();
@@ -338,7 +342,8 @@ function CreateSkillDialog() {
             value={description} onChange={e => setDescription(e.target.value)}
             resizable
             className="min-h-[60px]"
-            placeholder='This skill should be used when the user asks to "review code"...'
+            maxLength={MAX_DESCRIPTION_CHARS}
+            placeholder="Use when the user asks for a code review. Gives the checklist and the commands."
           />
         </div>
         <div>

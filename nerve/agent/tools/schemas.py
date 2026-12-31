@@ -681,9 +681,11 @@ SKILL_CREATE_SCHEMA = {
         "description": {
             "type": "string",
             "description": (
-                "Third-person description with trigger phrases. Example: "
-                "'This skill should be used when the user asks to \"deploy the app\", "
-                "\"push to staging\", or \"release a new version\".'"
+                "When to use the skill, in at most 500 characters: it is all that an agent sees "
+                "before it loads the skill. Start with \"Use when\" or \"Use before\" and name the "
+                "tasks, then say what the skill gives. Example: 'Use before you deploy the app, "
+                "push to staging, or release a new version. Gives the checks, the commands and "
+                "the rollback.'"
             ),
         },
         "content": {
@@ -1194,7 +1196,7 @@ LIBRARY_OFFER_INSTALL_SCHEMA = {
             "maxItems": LIBRARY_OFFER_MAX_ITEMS,
             "description": (
                 "The IDs of the skills to offer, as library_search gives them (@org/<slug> or "
-                f"@nerve/<slug>), 1 to {LIBRARY_OFFER_MAX_ITEMS}. They go on one card"
+                f"@nerve/<slug>), 1 to {LIBRARY_OFFER_MAX_ITEMS}"
             ),
         },
         "reason": {
@@ -1202,6 +1204,15 @@ LIBRARY_OFFER_INSTALL_SCHEMA = {
             "description": (
                 "One short sentence for the person: why these skills fit their work. At most "
                 f"{LIBRARY_OFFER_REASON_MAX} characters"
+            ),
+        },
+        "wait": {
+            "type": "boolean",
+            "description": (
+                "Optional. Leave it out: the call waits in the web chat, and does not wait in a "
+                "scheduled turn. false: send the offer as a notification and go on, when your work "
+                "does not need the skill now. true: show the card and wait, also in a scheduled turn "
+                "of a web chat"
             ),
         },
     },

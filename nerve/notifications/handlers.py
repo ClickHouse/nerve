@@ -7,7 +7,9 @@ their target type (a mechanical-action proposal, a plan, etc.) and
 return a structured ``DispatchResult`` so the service can audit-log the
 outcome uniformly.
 
-One dispatcher ships today: ``mechanical-action``. Snoozed approvals
+This module has the dispatcher of ``mechanical-action``. The kinds
+``review-loop`` (``nerve.workflows.review_loop``) and ``library-install``
+(``nerve.skills.install_offers``) register theirs. Snoozed approvals
 are re-surfaced by the notification service's periodic maintenance
 tick (``NotificationService.redeliver_due``); a future ``plan``
 dispatcher can register here without service changes.
@@ -31,6 +33,7 @@ Design notes:
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import shutil
@@ -72,6 +75,9 @@ class DispatchResult:
       the row's ``redeliver_at`` (and pushes ``expires_at`` past it) so
       the periodic maintenance tick re-surfaces the card. None for
       approve / decline.
+    - ``error``: for the person who answered: why the action failed, as a
+      sentence. The service stores it on the row, and the answered card
+      shows it.
     - ``after_snooze``: for a result that asks for a snooze, an async
       callable that the service awaits with the result of its snooze write:
       True when the row was snoozed, False when it was no longer pending
@@ -83,7 +89,33 @@ class DispatchResult:
     ok: bool
     audit_event: dict[str, Any] = field(default_factory=dict)
     snooze_until: str | None = None
+    error: str = ""
     after_snooze: Callable[[bool], Awaitable[None]] | None = None
+
+
+def _metadata(notification: dict[str, Any]) -> dict[str, Any]:
+    try:
+        parsed = json.loads(notification.get("metadata") or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def dispatch_error(notification: dict[str, Any]) -> str:
+    """Why the action of an answered approval failed
+    (:attr:`DispatchResult.error`), or an empty text."""
+    return str(_metadata(notification).get("dispatch_error") or "")
+
+
+def answered_line(notification: dict[str, Any], answer: str) -> str:
+    """The line that a chat card gets when it is answered: the label of the
+    chosen option, or why the action failed."""
+    error = dispatch_error(notification)
+    if error:
+        return f"⚠️ {error}"
+    labels = _metadata(notification).get("option_labels")
+    label = labels.get(answer) if isinstance(labels, dict) else None
+    return f"✅ Answered: {label or answer}"
 
 
 # ----------------------------------------------------------------------

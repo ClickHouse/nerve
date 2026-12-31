@@ -212,6 +212,8 @@ PRODUCTIVITY_CRONS = [
         # a later run finds the task whatever became of the proposal: no tool
         # lists tasks by their source, and a search needs words to look for.
         # The limit is there because task_list stops at 100 without one.
+        # Step 5 is for an agent with a hosted skills library. Only such an
+        # agent has the file: nerve.workspace_upgrade writes it at each start.
         "prompt": (
             "You are a skill extraction agent. Find a workflow that is repeated in recent activity and propose one new skill for it.\n\n"
             "1. Recall recent behavior patterns and events\n"
@@ -222,7 +224,9 @@ PRODUCTIVITY_CRONS = [
             "whether the proposal waits for review, was declined, or ended with no skill\n"
             "3. Look for repeated tool sequences, domain knowledge clusters, and reusable patterns\n"
             "4. Pick the one candidate with the strongest evidence. Propose at most one skill per run.\n"
-            "5. Create a task for it with "
+            "5. If the workspace has the file config/cron/prompts/skill-extractor-library.md, and it is not "
+            "empty, do the step that it describes. If not, skip this step and do not mention it\n"
+            "6. Create a task for it with "
             "task_create(title, content, source=\"skill-extractor\", tags=\"skill-proposal\"), "
             "where the content says in a few sentences what the skill is for, "
             "then call plan_propose(task_id, content, summary, plan_type=\"skill-create\") "
@@ -1637,6 +1641,32 @@ _SKILL_EXTRACTOR_STEPS_BEFORE_DAILY = (
     "4. For each candidate (max 2): create a task and propose a plan with the full SKILL.md\n\n"
     "If no candidates found, say so and stop.\n"
 )
+# skill-extractor before it had a library step.
+_SKILL_EXTRACTOR_BEFORE_LIBRARY_STEP = (
+    "You are a skill extraction agent. Find a workflow that is repeated in recent activity and propose one new skill for it.\n\n"
+    "1. Recall recent behavior patterns and events\n"
+    "2. Check the existing skills (skill_list) and what was proposed before: "
+    "task_list with status \"all\", tag \"skill-proposal\" and limit 1000 lists the tasks of earlier proposals; "
+    "plan_list shows the plans in review and, with status \"declined\", the declined ones. "
+    "Propose nothing that a skill already covers or that was proposed before, "
+    "whether the proposal waits for review, was declined, or ended with no skill\n"
+    "3. Look for repeated tool sequences, domain knowledge clusters, and reusable patterns\n"
+    "4. Pick the one candidate with the strongest evidence. Propose at most one skill per run.\n"
+    "5. Create a task for it with "
+    "task_create(title, content, source=\"skill-extractor\", tags=\"skill-proposal\"), "
+    "where the content says in a few sentences what the skill is for, "
+    "then call plan_propose(task_id, content, summary, plan_type=\"skill-create\") "
+    "with the plan and a summary of up to 3 short lines for the reviewer\n\n"
+    "The plan is for a person who decides whether the skill is worth having. Write in it:\n"
+    "- What: the workflow, in one or two sentences, and when the skill would be used\n"
+    "- Evidence: where the workflow occurred (the sessions, tasks or dates) and what was repeated each time\n"
+    "- Direction: what the skill should cover, what it should leave out, and what is known to go wrong\n\n"
+    "Do not write the skill in the plan: no SKILL.md, no frontmatter, no step-by-step instructions. "
+    "The session that implements the approved plan writes the skill from the evidence.\n\n"
+    "If no workflow occurred more than once, say so and stop.\n"
+    "plan_propose notifies the user with a link to the plan. "
+    "Do not send another notification about it.\n"
+)
 # What the reviser's two earlier prompts share: all but the last sentence.
 _EARLIER_SKILL_REVISER_STEPS = (
     "You are a skill revision agent. Review existing skills and propose improvements.\n\n"
@@ -1727,6 +1757,7 @@ _SUPERSEDED_CRON_VALUES: dict[str, dict[str, tuple[str, ...]]] = {
             _SKILL_EXTRACTOR_STEPS_BEFORE_DAILY
             + "plan_propose notifies the user with a link to each plan. "
             "Do not send another notification about it.\n",
+            _SKILL_EXTRACTOR_BEFORE_LIBRARY_STEP,
         ),
     },
     # The schedule and the description of the two jobs below never changed.

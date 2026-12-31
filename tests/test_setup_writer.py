@@ -1311,6 +1311,21 @@ class TestSkillExtractorWaitsForItsProposalsToBeDecided:
         assert activity["type"] == "agent_activity"
 
 
+def test_skill_extractor_names_the_file_of_its_library_step_and_no_library_tool() -> None:
+    """As for skill-reviser: every install gets the prompt, and only an agent
+    with a hosted library gets the file, which names the tools."""
+    from nerve.skills.library_proposals import LIBRARY_TOOLS, OFFER_INSTALL_TOOL, SEARCH_TOOL
+    from nerve.workspace_upgrade import EXTRACTOR_LIBRARY_STEP, current_library_step
+
+    prompt = next(c for c in setup_writer.PRODUCTIVITY_CRONS if c["id"] == "skill-extractor")["prompt"]
+    step = current_library_step(EXTRACTOR_LIBRARY_STEP)
+    assert f"If the workspace has the file {EXTRACTOR_LIBRARY_STEP}, and it is not empty, do the step" in prompt
+    assert prompt.index(EXTRACTOR_LIBRARY_STEP) < prompt.index("task_create(")
+    assert not [name for name in LIBRARY_TOOLS if name in prompt]
+    condition = step.index(f"Do this step only if you have the tool `{SEARCH_TOOL}`.")
+    assert condition < step.index(f"`{OFFER_INSTALL_TOOL}`")
+
+
 def test_task_planner_asks_for_a_plan_summary() -> None:
     """The plan page shows the summary under the plan title. The planner
     prompt asks for it with the parameter names of the tool schema."""
@@ -1334,10 +1349,10 @@ class TestSkillReviser:
         """Every install gets the prompt. Only an agent with a hosted library
         gets the file, which names the tools and their condition."""
         from nerve.skills.library_proposals import LIBRARY_TOOLS
-        from nerve.workspace_upgrade import LIBRARY_STEP, current_library_step
+        from nerve.workspace_upgrade import REVISER_LIBRARY_STEP, current_library_step
 
-        prompt, step = self._prompt(), current_library_step()
-        assert f"If the workspace has the file {LIBRARY_STEP}, and it is not empty, do the step" in prompt
+        prompt, step = self._prompt(), current_library_step(REVISER_LIBRARY_STEP)
+        assert f"If the workspace has the file {REVISER_LIBRARY_STEP}, and it is not empty, do the step" in prompt
         assert not [name for name in LIBRARY_TOOLS if name in prompt]
         condition = step.index("Do this step only if you have the tool `library_search`.")
         assert all(step.index(name) > condition for name in LIBRARY_TOOLS)
@@ -1347,15 +1362,15 @@ class TestSkillReviser:
         refuses a library skill. A plan with library steps is ``generic``: the
         session follows the plan."""
         from nerve.agent.plan_service import _build_impl_prompt
-        from nerve.workspace_upgrade import current_library_step
+        from nerve.workspace_upgrade import REVISER_LIBRARY_STEP, current_library_step
 
         prompt = self._prompt()
         call = re.search(r"plan_propose\(([^)]*)\)", prompt)
         params = {p.strip() for p in call.group(1).split(",")}
         assert params == {"task_id", "content", "summary", "plan_type"} <= set(PLAN_PROPOSE_SCHEMA["properties"])
         assert 'For a revision of a skill of this agent: plan_type="skill-update"' in prompt
-        assert '`plan_type="generic"`' in current_library_step()
-        assert "The last step is always `task_done`" in current_library_step()
+        assert '`plan_type="generic"`' in current_library_step(REVISER_LIBRARY_STEP)
+        assert "The last step is always `task_done`" in current_library_step(REVISER_LIBRARY_STEP)
 
         def brief(plan_type: str) -> str:
             return _build_impl_prompt({"title": "T"}, "", plan_type, "The steps.")
@@ -1377,7 +1392,7 @@ class TestSkillReviser:
         from nerve.agent.tools.registry import ToolContext
         from nerve.gateway.routes import _deps
         from nerve.skills.manager import SkillManager
-        from nerve.workspace_upgrade import current_library_step
+        from nerve.workspace_upgrade import REVISER_LIBRARY_STEP, current_library_step
 
         workspace = tmp_path / "workspace"
         text = "---\nname: deploy\ndescription: Use when you deploy the app.\n---\n\nRun the script.\n"
@@ -1392,7 +1407,7 @@ class TestSkillReviser:
         ctx = ToolContext(session_id="s", workspace=workspace, db=db, config=NerveConfig())
         run = "cron:skill-reviser:20260104-030000-aaaaaaaa"
         values = {"<id>": "@org/ci", "<session id>": run}
-        paths = re.findall(r'nerve_api\("([^"]+)"\)', self._prompt() + current_library_step())
+        paths = re.findall(r'nerve_api\("([^"]+)"\)', self._prompt() + current_library_step(REVISER_LIBRARY_STEP))
         assert paths == [
             "skills", "cron/logs?job_id=skill-reviser&limit=3", "skills/<id>",
             "skills/<id>/usage", "skills/<id>", "sessions/<session id>/messages?max_blocks=20",
@@ -1405,7 +1420,7 @@ class TestSkillReviser:
             return json.loads(result.content[0]["text"])
 
         # The run's own loads are in the list, so the prompt names its session.
-        assert "without this job (`cron:skill-reviser`)" in current_library_step()
+        assert "without this job (`cron:skill-reviser`)" in current_library_step(REVISER_LIBRARY_STEP)
         for session in ("chat-1", run):
             await db.record_skill_usage("@org/ci", session_id=session, invoked_by="model")
         await db.create_session(run, title="Cron: skill-reviser", source="cron", actor=None)
@@ -1761,7 +1776,7 @@ class TestAChangedBuiltInJobNeedsItsEarlierValue:
         "memory-maintenance": ("d9fdb8516ce96c9a", "fce1b81d52afe073", "44c0b8e44106752d"),
         "inbox-processor": ("03cec5ca8e0d93cd", "07583577c07d5d08", "234047458c87472d"),
         "task-planner": ("641898abf01533c3", "f22747568bf437d6", "13ca985f3570e5c6"),
-        "skill-extractor": ("d9fdb8516ce96c9a", "c152e537f9adad0a", "510639628dc38b0e"),
+        "skill-extractor": ("d9fdb8516ce96c9a", "c152e537f9adad0a", "46a27bc99b38d18e"),
         "skill-reviser": ("5077355b926bf223", "c1d65b8f9fdfbedb", "42cd0d560c066dba"),
         "machine-maintenance": ("f8db192e9cd0c5b1", "622965a85b99afd0", "319624dd7797863e"),
     }

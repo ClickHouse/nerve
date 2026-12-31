@@ -52,6 +52,7 @@ import yaml
 
 from nerve.config import ensure_not_locked, is_locked
 from nerve.db import Database
+from nerve.skills.descriptions import description_problem
 from nerve.skills.library_files import KIND_IMAGE, file_kind
 from nerve.skills.sources import (
     SOURCE_PLATFORM,
@@ -147,7 +148,7 @@ class SkillFile:
 @dataclass(frozen=True)
 class SessionSkill:
     """One read-only skill of a session, as it was when the session's system
-    prompt was built."""
+    prompt was built, or when a person installed it from the session."""
     id: str
     source: str
     path: Path
@@ -163,10 +164,12 @@ class SessionSkillSet:
     """The read-only skills of one session.
 
     The engine takes it when it builds the session's system prompt, from
-    the same scan as the prompt's skill index, and keeps it in memory. The
-    skill tools resolve a read-only skill through it: a skill that is not
-    in it is refused, and a skill that is in it uses the folder that it
-    names. Workspace skills are not in it; they are read live.
+    the same scan as the prompt's skill index, and keeps it in memory. A
+    skill that a person installs from the session joins it at once
+    (``AgentEngine.add_session_skills``). The skill tools resolve a read-only
+    skill through it: a skill that is not in it is refused, and a skill that
+    is in it uses the folder that it names. Workspace skills are not in it;
+    they are read live.
     """
     skills: Mapping[str, SessionSkill]
 
@@ -188,8 +191,9 @@ class SkillIdError(ValueError):
 
 class SkillContentError(ValueError):
     """Raised for a SKILL.md text whose frontmatter has a problem
-    (:func:`frontmatter_problem`). The message is the sentence of the
-    problem. Nerve wrote nothing."""
+    (:func:`frontmatter_problem`), and for a new description that is too long
+    (:func:`~nerve.skills.descriptions.description_problem`). The message is
+    the sentence of the problem. Nerve wrote nothing."""
 
 
 class ReadOnlySkillError(RuntimeError):
@@ -447,6 +451,12 @@ def _copy_scalar(value: str) -> str:
 
     escaped = _COPY_ESCAPED.sub(escape, value)
     return '"' + _COPY_DASH_RUN.sub(r"\\x2d", escaped) + '"'
+
+
+def _description_of(fm: Mapping[str, Any]) -> str:
+    """The description of a parsed frontmatter; empty when it is not text."""
+    description = fm.get("description")
+    return description if isinstance(description, str) else ""
 
 
 def _copy_frontmatter(name: str, description: str, version: str, eol: str) -> str:
@@ -987,7 +997,8 @@ class SkillManager:
 
         Raises :class:`SkillExistsError` when ``skills/`` already has a
         folder for the id, also one with no ``SKILL.md``: a create never
-        writes into a folder that it did not make.
+        writes into a folder that it did not make. Raises
+        :class:`SkillContentError` for a description that is too long.
         """
         ensure_not_locked("create a skill")
         if is_qualified_id(name.strip()):
@@ -1012,6 +1023,10 @@ class SkillManager:
                 f"A skill with the id {skill_id!r} is provided by {live[0].label} "
                 f"and cannot be changed here. Choose a different name."
             )
+
+        problem = description_problem(description)
+        if problem is not None:
+            raise SkillContentError(problem)
 
         # Build SKILL.md
         raw = _build_skill_md(name, description, content, version)
@@ -1149,7 +1164,9 @@ class SkillManager:
         Raises :class:`SkillContentError` for a frontmatter with a problem
         (:func:`frontmatter_problem`), before Nerve writes: the file stays
         as it is. A text with no frontmatter block is written: its name is
-        the id, and its description is empty.
+        the id, and its description is empty. A description that the text
+        changes and that is too long raises it too; a long one that the
+        skill has already can stay.
         """
         ensure_not_locked("update a skill")
         skill_id = validate_skill_id(skill_id)
@@ -1161,16 +1178,19 @@ class SkillManager:
         problem = frontmatter_problem(content)
         if problem is not None:
             raise SkillContentError(problem)
-
-        await asyncio.to_thread(skill_md.write_text, content, encoding="utf-8")
-
-        # Re-parse and sync. The name and the description come only from text.
+        # The name and the description come only from text.
         fm, _ = _parse_skill_md(content)
         name = fm.get("name")
         name = name if isinstance(name, str) and name.strip() else skill_id
-        description = fm.get("description")
-        description = description if isinstance(description, str) else ""
+        description = _description_of(fm)
+        problem = description_problem(description)
+        if problem is not None:
+            before = await asyncio.to_thread(skill_md.read_text, encoding="utf-8", errors="replace")
+            if description != _description_of(_parse_skill_md(before)[0]):
+                raise SkillContentError(problem)
         version = fm.get("version", "1.0.0")
+
+        await asyncio.to_thread(skill_md.write_text, content, encoding="utf-8")
 
         await self.db.upsert_skill(
             skill_id=skill_id, name=name, description=description,
