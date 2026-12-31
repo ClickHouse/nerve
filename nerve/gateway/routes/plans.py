@@ -64,7 +64,7 @@ class PlanVersion(BaseModel):
     content: str
     feedback: str | None
     change_note: str | None
-    model: str
+    model: str | None
     created_at: str
     created_by_actor_id: str | None
     caused_by_actor_id: str | None

@@ -655,8 +655,15 @@
             "title": "Error"
           },
           "finished_at": {
-            "title": "Finished At",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
           },
           "session_id": {
             "anyOf": [
@@ -1597,9 +1604,16 @@
             "type": "string"
           },
           "channels_delivered": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "description": "JSON text of a list of strings",
-            "title": "Channels Delivered",
-            "type": "string"
+            "title": "Channels Delivered"
           },
           "created_at": {
             "title": "Created At",
@@ -1964,8 +1978,15 @@
             "title": "Impl Session Id"
           },
           "model": {
-            "title": "Model",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
           },
           "parent_plan_id": {
             "anyOf": [
@@ -2223,8 +2244,15 @@
             "title": "Impl Session Id"
           },
           "model": {
-            "title": "Model",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
           },
           "parent_plan_id": {
             "anyOf": [
@@ -2565,8 +2593,15 @@
             "title": "Impl Session Id"
           },
           "model": {
-            "title": "Model",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
           },
           "parent_plan_id": {
             "anyOf": [

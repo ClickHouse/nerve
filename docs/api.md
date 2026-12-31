@@ -967,7 +967,7 @@ Each row has all of these fields. Times are ISO 8601 in UTC. `options`,
 | `answered_at` | The time of the answer, or `null`. On a `pending` approval: an answer is running |
 | `answered_by_actor_id` | Who answered, an actor id for [`GET /api/actors`](#actors). On a `pending` approval: who snoozed it last. `null` without an answer, and for an answer from a chat channel that names no person |
 | `dismissed_by_actor_id` | Who dismissed it, an actor id, or `null` |
-| `channels_delivered` | JSON text of a list with `web`, `telegram`, `slack` and `webpush`: the channels that got it. `[]` before the delivery |
+| `channels_delivered` | JSON text of a list with `web`, `telegram`, `slack` and `webpush`: the channels that got it. `[]` before the delivery, or `null` when none are recorded |
 | `telegram_message_id`, `telegram_chat_id` | The Telegram card, as text, or `null`. The chat id is set only for a card with option buttons |
 | `created_at` | The time of creation |
 | `expires_at` | When a pending question or approval expires. `null` for a `notify` |
@@ -2490,7 +2490,7 @@ Each row has all of these fields. Times are ISO 8601 in UTC. Actor ids are for
 | `content` | string | The plan as Markdown |
 | `feedback` | string or `null` | The words of the reviewer. See below |
 | `change_note` | string or `null` | What the agent changed compared with the plan in `parent_plan_id`. `null` for a new proposal, and when the agent gave none |
-| `model` | string | Always `""`: Nerve does not record which model wrote the plan |
+| `model` | string or `null` | `""` or `null`: Nerve does not record which model wrote the plan |
 | `created_at` | string | When this version was written |
 | `created_by_actor_id`, `caused_by_actor_id` | string or `null` | Who wrote this version (usually the system principal) and on whose behalf |
 | `reviewed_at` | string or `null` | The time of the approval or the decline. A request for changes does not set it |
@@ -3757,11 +3757,11 @@ empty when the cron service does not run. Each job also has:
 | `next_run` | The time of the next run, or `null` when none is scheduled |
 | `session_mode`, `lock`, `prompt_file` | As in the job's file. `prompt_file` is `""` for a job without one. Not on a source |
 | `gates` | A list of texts: the [run gates](cron.md#run-gates) of the job in words. Not on a source |
-| `last_session_id` | The chat of the job with the latest activity, or `null`. Always `null` on a source |
+| `last_session_id` | The chat with the latest activity among the newest 20 of the job, or `null`. Always `null` on a source |
 | `prompt_workspace_path` | The job's `prompt_file` as a path from the workspace root, or `null` when the Files page cannot open it (no prompt file, a missing file, a file outside the workspace, or one that `files.exclude` hides). Not on a source |
 | `last_run` | `{status, started_at, finished_at, session_id}` of the latest run, or `null`. `status` is `null` while the run goes on, and `stopped` when somebody stopped the run (see [Stopped runs](cron.md#stopped-runs)). `session_id` is the chat of the run, or `null` when the run has no chat that still exists |
 | `running` | The run that goes on, or `null`: `{runs, started_at, session_id}`. `runs` is how many runs of the job go on (a run that somebody starts can overlap a scheduled one); `started_at` and `session_id` are of the one that started last. It tells what the cron service has in progress. `last_run` does not tell it: of two runs that overlap, the later one can end first, and a run that a process left without a result when it stopped has `status` `null` for good |
-| `last_finished` | The latest run that has a result (`success` or `error`), or `null`: `{status, started_at, finished_at, summary, error, session_id}`. While a run goes on, this is the run before it; a run that was stopped or missed is not one. `summary` is the result of the run in one line (see [Logging](cron.md#logging)). `session_id` is `null` when the chat of the run was deleted |
+| `last_finished` | The latest run that has a result (`success` or `error`), or `null`: `{status, started_at, finished_at, summary, error, session_id}`. While a run goes on, this is the run before it; a run that was stopped or missed is not one. `summary` is the result of the run in one line (see [Logging](cron.md#logging)). `finished_at` is `null` when no end is recorded, and `session_id` when the chat of the run was deleted |
 | `failures` | How many runs in a row have failed; `0` when the latest result is a success |
 | `stats_7d` | `{runs, success, error, missed}`: the runs that started in the last 7 days |
 
@@ -3848,9 +3848,11 @@ scheduled run, and the person for a run that a person started with
 [Attribution](accounts.md#attribution).
 
 `status` is `success`, `error`, `stopped`, `missed`, or `null` without a result.
-`output` is the end of the last message of an agent run (about 2000 characters),
-or what a source or workflow run did. `error` says why a run did not succeed.
-Both can be `null`.
+`output` is the end of all text of an agent run (about 2000 characters), also of
+the text between its tool calls, while `summary` comes from its last answer. For
+a source or workflow run, `output` says what the run did. `error` says why a run
+did not succeed. A source run that failed can have the reason only in `output`,
+such as `0 ingested, error: timeout`. `output` and `error` can be `null`.
 
 `as_of` is set on the catch-up of an agent or workflow job: the moment, in
 UTC, that its gates were asked about (see

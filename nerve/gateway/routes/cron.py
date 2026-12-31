@@ -36,7 +36,7 @@ class CronRunning(BaseModel):
 class CronLastFinished(BaseModel):
     status: Literal["success", "error"]
     started_at: str
-    finished_at: str
+    finished_at: str | None
     summary: str | None
     error: str | None
     session_id: str | None

@@ -51,7 +51,7 @@ class Notification(BaseModel):
     answered_at: str | None
     answered_by_actor_id: str | None
     dismissed_by_actor_id: str | None
-    channels_delivered: str = Field(description="JSON text of a list of strings")
+    channels_delivered: str | None = Field(description="JSON text of a list of strings")
     telegram_message_id: str | None
     telegram_chat_id: str | None
     created_at: str

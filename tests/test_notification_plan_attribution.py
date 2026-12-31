@@ -241,7 +241,7 @@ class _Install:
         )
         await self.db.create_plan(
             plan_id=plan_id, task_id=task_id, content="Ship it",
-            session_id="proposal", model="", version=1,
+            session_id="proposal", version=1,
         )
         return task_id, plan_id
 
