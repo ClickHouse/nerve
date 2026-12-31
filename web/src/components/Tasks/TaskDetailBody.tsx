@@ -177,12 +177,14 @@ export function TaskDetailBody({ task }: { task: Task }) {
             This task changed in the meantime, so your text is not saved. Load the new text and
             lose yours, or save yours over it.
           </span>
-          <Button variant="secondary" size="xs" onClick={loadNewText} disabled={saving}>
-            Load the new text
-          </Button>
-          <Button variant="warning" size="xs" onClick={() => void save()} disabled={saving}>
-            {saving ? 'Saving...' : 'Save over it'}
-          </Button>
+          <div className="ml-auto flex items-center gap-2">
+            <Button variant="secondary" size="xs" onClick={loadNewText} disabled={saving}>
+              Load the new text
+            </Button>
+            <Button variant="warning" size="xs" onClick={() => void save()} disabled={saving}>
+              {saving ? 'Saving...' : 'Save over it'}
+            </Button>
+          </div>
         </div>
       )}
 
