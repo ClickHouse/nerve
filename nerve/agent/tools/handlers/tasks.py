@@ -676,14 +676,18 @@ async def task_update_handler(ctx: ToolContext, args: dict) -> ToolResult:
                 content = await asyncio.to_thread(
                     file_path.read_text, encoding="utf-8",
                 )
+                # The replacements are functions: a backslash in the words of
+                # a person is no group reference.
                 if new_title:
-                    content = re.sub(r"^# .+", f"# {new_title}", content, count=1)
+                    content = re.sub(r"^# .+", lambda _: f"# {new_title}", content, count=1)
                 if note:
                     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
                     content += f"\n- {today}: {note}"
                 if deadline:
                     if "**Deadline:**" in content:
-                        content = re.sub(r"\*\*Deadline:\*\* .*", f"**Deadline:** {deadline}", content)
+                        content = re.sub(
+                            r"\*\*Deadline:\*\* .*", lambda _: f"**Deadline:** {deadline}", content,
+                        )
                     else:
                         content = content.replace("\n\n", f"\n**Deadline:** {deadline}\n\n", 1)
                 elif deadline is not None:
@@ -693,12 +697,14 @@ async def task_update_handler(ctx: ToolContext, args: dict) -> ToolResult:
                 if new_tags_str:
                     display_tags = ", ".join(parse_tags_string(new_tags_str))
                     if "**Tags:**" in content:
-                        content = re.sub(r"\*\*Tags:\*\* .*", f"**Tags:** {display_tags}", content)
+                        content = re.sub(
+                            r"\*\*Tags:\*\* .*", lambda _: f"**Tags:** {display_tags}", content,
+                        )
                     else:
                         # Insert after last frontmatter line (Source/Deadline) before content
                         content = re.sub(
                             r"(\*\*(?:Source|Deadline):\*\* [^\n]*\n)",
-                            rf"\1**Tags:** {display_tags}\n",
+                            lambda line: f"{line[1]}**Tags:** {display_tags}\n",
                             content,
                             count=1,
                         )

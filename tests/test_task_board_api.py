@@ -560,6 +560,26 @@ class TestTaskBoardRoutes:
         assert reached, "the write never reached os.fsync"
         assert path.read_bytes() == before
 
+    @pytest.mark.parametrize("frontmatter", [False, True])
+    async def test_patch_takes_a_backslash_as_text(self, setup, frontmatter):
+        r"""``\U`` and ``\1`` in a title, a deadline or a tag are the words of a
+        person, also when the file has the line already."""
+        old = {"deadline": "2030-01-01", "tags": "old"} if frontmatter else {
+            "source_url": "https://example.com/1",
+        }
+        task_id = await self._create(setup, "Clean a folder", **old)
+        edit = {"title": r"Clean C:\Users\1", "deadline": r"\1 May", "tags": r"c:\users\1"}
+
+        resp = setup.client.patch(f"/api/tasks/{task_id}", json=edit)
+
+        assert resp.status_code == 200, resp.text
+        task = setup.client.get(f"/api/tasks/{task_id}").json()
+        assert {key: task[key] for key in edit} == edit
+        lines = task["content"].splitlines()
+        assert lines[0] == rf"# {edit['title']}"
+        assert rf"**Deadline:** {edit['deadline']}" in lines
+        assert rf"**Tags:** {edit['tags']}" in lines
+
     # ── Patch with expect_revision ───────────────────────────────────────
 
     @pytest.fixture
