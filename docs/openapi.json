@@ -804,15 +804,13 @@
           "workflow": {
             "anyOf": [
               {
-                "additionalProperties": true,
-                "type": "object"
+                "$ref": "#/components/schemas/AgentWorkflow"
               },
               {
                 "type": "null"
               }
             ],
-            "description": "The progress tree of the runtime, only with the kind workflow",
-            "title": "Workflow"
+            "description": "Only with the kind workflow"
           }
         },
         "required": [
@@ -859,6 +857,68 @@
           "rev"
         ],
         "title": "AgentView",
+        "type": "object"
+      },
+      "AgentWorkflow": {
+        "properties": {
+          "agentCount": {
+            "title": "Agentcount",
+            "type": "integer"
+          },
+          "agents": {
+            "items": {
+              "$ref": "#/components/schemas/BlockWorkflowAgent"
+            },
+            "title": "Agents",
+            "type": "array"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "phases": {
+            "items": {
+              "$ref": "#/components/schemas/BlockWorkflowPhase"
+            },
+            "title": "Phases",
+            "type": "array"
+          },
+          "status": {
+            "description": "pending, running, paused, completed, failed, stopped. From the runtime",
+            "title": "Status",
+            "type": "string"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Summary"
+          },
+          "totalTokens": {
+            "title": "Totaltokens",
+            "type": "integer"
+          },
+          "totalToolCalls": {
+            "title": "Totaltoolcalls",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "phases",
+          "agents",
+          "totalTokens",
+          "totalToolCalls",
+          "agentCount",
+          "status"
+        ],
+        "title": "AgentWorkflow",
         "type": "object"
       },
       "AnswerInjectedEvent": {
@@ -934,39 +994,6 @@
         "title": "AnswerInjectedEvent",
         "type": "object"
       },
-      "AttachedFile": {
-        "description": "A file that a person sent with a message.",
-        "properties": {
-          "filename": {
-            "title": "Filename",
-            "type": "string"
-          },
-          "media_type": {
-            "title": "Media Type",
-            "type": "string"
-          },
-          "type": {
-            "enum": [
-              "image",
-              "file"
-            ],
-            "title": "Type",
-            "type": "string"
-          },
-          "url": {
-            "title": "Url",
-            "type": "string"
-          }
-        },
-        "required": [
-          "type",
-          "url",
-          "filename",
-          "media_type"
-        ],
-        "title": "AttachedFile",
-        "type": "object"
-      },
       "AutoTurnEvent": {
         "properties": {
           "more": {
@@ -989,7 +1016,7 @@
             "anyOf": [
               {
                 "items": {
-                  "$ref": "#/components/schemas/AutoTurnTrigger"
+                  "$ref": "#/components/schemas/BlockAutoTrigger"
                 },
                 "type": "array"
               },
@@ -1013,7 +1040,92 @@
         "title": "AutoTurnEvent",
         "type": "object"
       },
-      "AutoTurnTrigger": {
+      "Block": {
+        "discriminator": {
+          "mapping": {
+            "auto": "#/components/schemas/BlockAuto",
+            "file": "#/components/schemas/BlockFile",
+            "image": "#/components/schemas/BlockImage",
+            "library_decision": "#/components/schemas/BlockLibraryDecision",
+            "model_change": "#/components/schemas/BlockModelChange",
+            "text": "#/components/schemas/BlockText",
+            "thinking": "#/components/schemas/BlockThinking",
+            "tool_call": "#/components/schemas/BlockToolCall",
+            "wakeup": "#/components/schemas/BlockWakeup"
+          },
+          "propertyName": "type"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/BlockText"
+          },
+          {
+            "$ref": "#/components/schemas/BlockThinking"
+          },
+          {
+            "$ref": "#/components/schemas/BlockToolCall"
+          },
+          {
+            "$ref": "#/components/schemas/BlockImage"
+          },
+          {
+            "$ref": "#/components/schemas/BlockFile"
+          },
+          {
+            "$ref": "#/components/schemas/BlockWakeup"
+          },
+          {
+            "$ref": "#/components/schemas/BlockAuto"
+          },
+          {
+            "$ref": "#/components/schemas/BlockModelChange"
+          },
+          {
+            "$ref": "#/components/schemas/BlockLibraryDecision"
+          }
+        ]
+      },
+      "BlockAuto": {
+        "description": "The runtime started the turn. ``triggers`` has the agents that ended,\nand ``more`` the number of the others.",
+        "properties": {
+          "more": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "More"
+          },
+          "triggers": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/BlockAutoTrigger"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Triggers"
+          },
+          "type": {
+            "const": "auto",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "title": "BlockAuto",
+        "type": "object"
+      },
+      "BlockAutoTrigger": {
         "description": "An agent that ended since the last turn.",
         "properties": {
           "agent_id": {
@@ -1059,7 +1171,551 @@
           "kind",
           "status"
         ],
-        "title": "AutoTurnTrigger",
+        "title": "BlockAutoTrigger",
+        "type": "object"
+      },
+      "BlockFile": {
+        "properties": {
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "media_type": {
+            "title": "Media Type",
+            "type": "string"
+          },
+          "type": {
+            "const": "file",
+            "title": "Type",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "url",
+          "filename",
+          "media_type"
+        ],
+        "title": "BlockFile",
+        "type": "object"
+      },
+      "BlockImage": {
+        "properties": {
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "media_type": {
+            "title": "Media Type",
+            "type": "string"
+          },
+          "type": {
+            "const": "image",
+            "title": "Type",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "url",
+          "filename",
+          "media_type"
+        ],
+        "title": "BlockImage",
+        "type": "object"
+      },
+      "BlockLibraryDecision": {
+        "properties": {
+          "comment": {
+            "title": "Comment",
+            "type": "string"
+          },
+          "decided_at": {
+            "title": "Decided At",
+            "type": "string"
+          },
+          "item": {
+            "title": "Item",
+            "type": "string"
+          },
+          "proposal": {
+            "title": "Proposal",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "approved",
+              "rejected",
+              "changes_requested",
+              "drafted"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "type": {
+            "const": "library_decision",
+            "title": "Type",
+            "type": "string"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          }
+        },
+        "required": [
+          "type",
+          "proposal",
+          "item",
+          "state",
+          "version",
+          "comment",
+          "decided_at"
+        ],
+        "title": "BlockLibraryDecision",
+        "type": "object"
+      },
+      "BlockMcpApp": {
+        "properties": {
+          "resource_uri": {
+            "title": "Resource Uri",
+            "type": "string"
+          },
+          "server": {
+            "title": "Server",
+            "type": "string"
+          },
+          "tool": {
+            "title": "Tool",
+            "type": "string"
+          }
+        },
+        "required": [
+          "server",
+          "tool",
+          "resource_uri"
+        ],
+        "title": "BlockMcpApp",
+        "type": "object"
+      },
+      "BlockModelChange": {
+        "properties": {
+          "downgrade": {
+            "title": "Downgrade",
+            "type": "boolean"
+          },
+          "from": {
+            "title": "From",
+            "type": "string"
+          },
+          "to": {
+            "title": "To",
+            "type": "string"
+          },
+          "type": {
+            "const": "model_change",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "from",
+          "to",
+          "downgrade"
+        ],
+        "title": "BlockModelChange",
+        "type": "object"
+      },
+      "BlockText": {
+        "properties": {
+          "content": {
+            "title": "Content",
+            "type": "string"
+          },
+          "type": {
+            "const": "text",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "content"
+        ],
+        "title": "BlockText",
+        "type": "object"
+      },
+      "BlockThinking": {
+        "properties": {
+          "content": {
+            "title": "Content",
+            "type": "string"
+          },
+          "type": {
+            "const": "thinking",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "content"
+        ],
+        "title": "BlockThinking",
+        "type": "object"
+      },
+      "BlockToolCall": {
+        "description": "``result`` and ``is_error`` are absent when the call has no result.",
+        "properties": {
+          "agent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The agent that the call started",
+            "title": "Agent Id"
+          },
+          "input": {
+            "additionalProperties": true,
+            "title": "Input",
+            "type": "object"
+          },
+          "is_error": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Is Error"
+          },
+          "mcp_app": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BlockMcpApp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only for a tool with a view"
+          },
+          "mcp_app_result": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The result as an MCP CallToolResult, only with mcp_app",
+            "title": "Mcp App Result"
+          },
+          "result": {
+            "title": "Result"
+          },
+          "tool": {
+            "title": "Tool",
+            "type": "string"
+          },
+          "tool_use_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tool Use Id"
+          },
+          "type": {
+            "const": "tool_call",
+            "title": "Type",
+            "type": "string"
+          },
+          "workflow": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BlockWorkflow"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only for an ended Workflow call"
+          }
+        },
+        "required": [
+          "type",
+          "tool",
+          "tool_use_id",
+          "input"
+        ],
+        "title": "BlockToolCall",
+        "type": "object"
+      },
+      "BlockWakeup": {
+        "description": "The turn came from a wakeup.",
+        "properties": {
+          "type": {
+            "const": "wakeup",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "title": "BlockWakeup",
+        "type": "object"
+      },
+      "BlockWorkflow": {
+        "properties": {
+          "agentCount": {
+            "title": "Agentcount",
+            "type": "integer"
+          },
+          "agents": {
+            "items": {
+              "$ref": "#/components/schemas/BlockWorkflowAgent"
+            },
+            "title": "Agents",
+            "type": "array"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "phases": {
+            "items": {
+              "$ref": "#/components/schemas/BlockWorkflowPhase"
+            },
+            "title": "Phases",
+            "type": "array"
+          },
+          "status": {
+            "enum": [
+              "completed",
+              "failed",
+              "stopped"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          },
+          "totalTokens": {
+            "title": "Totaltokens",
+            "type": "integer"
+          },
+          "totalToolCalls": {
+            "title": "Totaltoolcalls",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "phases",
+          "agents",
+          "totalTokens",
+          "totalToolCalls",
+          "agentCount",
+          "status"
+        ],
+        "title": "BlockWorkflow",
+        "type": "object"
+      },
+      "BlockWorkflowAgent": {
+        "properties": {
+          "durationMs": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Durationms"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "lastToolName": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lasttoolname"
+          },
+          "lastToolSummary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lasttoolsummary"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "phaseIndex": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Phaseindex"
+          },
+          "phaseTitle": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Phasetitle"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "State"
+          },
+          "tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tokens"
+          },
+          "toolCalls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Toolcalls"
+          }
+        },
+        "required": [
+          "label",
+          "phaseIndex",
+          "phaseTitle",
+          "state",
+          "model",
+          "tokens",
+          "toolCalls",
+          "lastToolName",
+          "lastToolSummary",
+          "durationMs"
+        ],
+        "title": "BlockWorkflowAgent",
+        "type": "object"
+      },
+      "BlockWorkflowPhase": {
+        "properties": {
+          "index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Index"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          }
+        },
+        "required": [
+          "index",
+          "title"
+        ],
+        "title": "BlockWorkflowPhase",
         "type": "object"
       },
       "ClaimRequest": {
@@ -1130,6 +1786,107 @@
         "title": "ClaimResponse",
         "type": "object"
       },
+      "ContextCategory": {
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "tokens": {
+            "title": "Tokens",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "tokens"
+        ],
+        "title": "ContextCategory",
+        "type": "object"
+      },
+      "ContextCompactRefusal": {
+        "properties": {
+          "code": {
+            "enum": [
+              "unavailable",
+              "busy",
+              "nothing_to_compact",
+              "stopped",
+              "failed",
+              "not_accepting_turns"
+            ],
+            "title": "Code",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "ContextCompactRefusal",
+        "type": "object"
+      },
+      "ContextUsage": {
+        "properties": {
+          "auto_compact_threshold": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auto Compact Threshold"
+          },
+          "can_compact": {
+            "title": "Can Compact",
+            "type": "boolean"
+          },
+          "categories": {
+            "items": {
+              "$ref": "#/components/schemas/ContextCategory"
+            },
+            "title": "Categories",
+            "type": "array"
+          },
+          "live": {
+            "title": "Live",
+            "type": "boolean"
+          },
+          "max_tokens": {
+            "title": "Max Tokens",
+            "type": "integer"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "total_tokens": {
+            "title": "Total Tokens",
+            "type": "integer"
+          },
+          "window": {
+            "$ref": "#/components/schemas/ContextWindow"
+          }
+        },
+        "required": [
+          "session_id",
+          "live",
+          "can_compact",
+          "window",
+          "total_tokens",
+          "max_tokens",
+          "auto_compact_threshold",
+          "categories"
+        ],
+        "title": "ContextUsage",
+        "type": "object"
+      },
       "ContextUsageEvent": {
         "properties": {
           "context_tokens": {
@@ -1164,6 +1921,55 @@
           "max_context_tokens"
         ],
         "title": "ContextUsageEvent",
+        "type": "object"
+      },
+      "ContextWindow": {
+        "properties": {
+          "default": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default"
+          },
+          "job": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job"
+          },
+          "picked": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Picked"
+          },
+          "supported": {
+            "title": "Supported",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "supported",
+          "picked",
+          "job",
+          "default"
+        ],
+        "title": "ContextWindow",
         "type": "object"
       },
       "CronChat": {
@@ -2522,27 +3328,162 @@
         "title": "LoginResponse",
         "type": "object"
       },
-      "McpApp": {
+      "Message": {
         "properties": {
-          "resource_uri": {
-            "title": "Resource Uri",
+          "actor_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actor Id"
+          },
+          "blocks": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/Block"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Blocks"
+          },
+          "channel": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Channel"
+          },
+          "content": {
+            "title": "Content",
             "type": "string"
           },
-          "server": {
-            "title": "Server",
+          "created_at": {
+            "description": "UTC, also as YYYY-MM-DD HH:MM:SS without a zone",
+            "title": "Created At",
             "type": "string"
           },
-          "tool": {
-            "title": "Tool",
+          "external_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "External Id"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "native_turn_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Native Turn Id"
+          },
+          "role": {
+            "enum": [
+              "user",
+              "assistant"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "session_id": {
+            "title": "Session Id",
             "type": "string"
           }
         },
         "required": [
-          "server",
-          "tool",
-          "resource_uri"
+          "id",
+          "session_id",
+          "role",
+          "content",
+          "blocks",
+          "channel",
+          "created_at",
+          "actor_id",
+          "external_id",
+          "native_turn_id"
         ],
-        "title": "McpApp",
+        "title": "Message",
+        "type": "object"
+      },
+      "MessageList": {
+        "properties": {
+          "has_more": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only in a page",
+            "title": "Has More"
+          },
+          "history_calls": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/BlockToolCall"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only in a page without before",
+            "title": "History Calls"
+          },
+          "last_usage": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The usage of the last turn, as the runtime gives it, with max_context_tokens, num_turns and sometimes context_tokens",
+            "title": "Last Usage"
+          },
+          "messages": {
+            "items": {
+              "$ref": "#/components/schemas/Message"
+            },
+            "title": "Messages",
+            "type": "array"
+          }
+        },
+        "required": [
+          "messages",
+          "last_usage"
+        ],
+        "title": "MessageList",
         "type": "object"
       },
       "MessageRequest": {
@@ -4726,6 +5667,66 @@
         "title": "QueueUpdateEvent",
         "type": "object"
       },
+      "Refused_ContextCompactRefusal_": {
+        "properties": {
+          "detail": {
+            "$ref": "#/components/schemas/ContextCompactRefusal"
+          }
+        },
+        "required": [
+          "detail"
+        ],
+        "title": "Refused[ContextCompactRefusal]",
+        "type": "object"
+      },
+      "Refused_SessionNotFound_": {
+        "properties": {
+          "detail": {
+            "$ref": "#/components/schemas/SessionNotFound"
+          }
+        },
+        "required": [
+          "detail"
+        ],
+        "title": "Refused[SessionNotFound]",
+        "type": "object"
+      },
+      "Refused_SessionQueueRefusal_": {
+        "properties": {
+          "detail": {
+            "$ref": "#/components/schemas/SessionQueueRefusal"
+          }
+        },
+        "required": [
+          "detail"
+        ],
+        "title": "Refused[SessionQueueRefusal]",
+        "type": "object"
+      },
+      "Refused_SessionUpdateRefusal_": {
+        "properties": {
+          "detail": {
+            "$ref": "#/components/schemas/SessionUpdateRefusal"
+          }
+        },
+        "required": [
+          "detail"
+        ],
+        "title": "Refused[SessionUpdateRefusal]",
+        "type": "object"
+      },
+      "Refused_SideQuestionRefusal_": {
+        "properties": {
+          "detail": {
+            "$ref": "#/components/schemas/SideQuestionRefusal"
+          }
+        },
+        "required": [
+          "detail"
+        ],
+        "title": "Refused[SideQuestionRefusal]",
+        "type": "object"
+      },
       "Refused_TaskCreateRefusal_": {
         "properties": {
           "detail": {
@@ -5093,6 +6094,45 @@
         "title": "ReviewLoopLeg",
         "type": "object"
       },
+      "ReviewLoopLegRequest": {
+        "properties": {
+          "effort": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Effort"
+          },
+          "engine": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Engine"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          }
+        },
+        "title": "ReviewLoopLegRequest",
+        "type": "object"
+      },
       "ReviewLoopMessage": {
         "properties": {
           "channel": {
@@ -5121,6 +6161,78 @@
           "created_at"
         ],
         "title": "ReviewLoopMessage",
+        "type": "object"
+      },
+      "ReviewLoopRequest": {
+        "description": "Per-session review-loop config (see docs/review-loops.md).",
+        "properties": {
+          "budget_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Budget Usd"
+          },
+          "criteria_adoption": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Criteria Adoption"
+          },
+          "goal": {
+            "title": "Goal",
+            "type": "string"
+          },
+          "implementer": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReviewLoopLegRequest"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "max_iterations": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Iterations"
+          },
+          "verifier": {
+            "title": "Verifier",
+            "type": "string"
+          },
+          "verifier_leg": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReviewLoopLegRequest"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "goal",
+          "verifier"
+        ],
+        "title": "ReviewLoopRequest",
         "type": "object"
       },
       "ReviewLoopUpdateEvent": {
@@ -5164,6 +6276,416 @@
         "title": "ReviewLoopUpdateEvent",
         "type": "object"
       },
+      "Session": {
+        "properties": {
+          "archived_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archived At"
+          },
+          "backend": {
+            "anyOf": [
+              {
+                "enum": [
+                  "claude",
+                  "codex",
+                  "antigravity"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "null is claude, in a session from before this field",
+            "title": "Backend"
+          },
+          "caused_by_actor_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Caused By Actor Id"
+          },
+          "codex_daybreak": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only with the backend codex",
+            "title": "Codex Daybreak"
+          },
+          "connected_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Connected At"
+          },
+          "context_window": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "In tokens, null for the default",
+            "title": "Context Window"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "created_by_actor_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By Actor Id"
+          },
+          "cwd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cwd"
+          },
+          "effort": {
+            "anyOf": [
+              {
+                "enum": [
+                  "low",
+                  "medium",
+                  "high",
+                  "xhigh",
+                  "max",
+                  "persistent"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "null for the default",
+            "title": "Effort"
+          },
+          "fork_source_native_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fork Source Native Id"
+          },
+          "fork_source_turn_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fork Source Turn Id"
+          },
+          "forked_from_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Forked From Message"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "langfuse_trace": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Not with the backend codex",
+            "title": "Langfuse Trace"
+          },
+          "last_activity_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Activity At"
+          },
+          "last_memorized_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Memorized At"
+          },
+          "message_count": {
+            "title": "Message Count",
+            "type": "integer"
+          },
+          "metadata": {
+            "description": "JSON text of an object",
+            "title": "Metadata",
+            "type": "string"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "origin_detail": {
+            "$ref": "#/components/schemas/SessionOriginDetail"
+          },
+          "origin_label": {
+            "title": "Origin Label",
+            "type": "string"
+          },
+          "parent_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Session Id"
+          },
+          "sdk_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sdk Session Id"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "starred": {
+            "title": "Starred",
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "created",
+              "active",
+              "idle",
+              "stopped",
+              "archived",
+              "error"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "title_source": {
+            "anyOf": [
+              {
+                "enum": [
+                  "placeholder",
+                  "generated",
+                  "fork",
+                  "outcome",
+                  "manual"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title Source"
+          },
+          "total_cost_usd": {
+            "title": "Total Cost Usd",
+            "type": "number"
+          },
+          "trigger": {
+            "enum": [
+              "chat",
+              "api",
+              "slack",
+              "telegram",
+              "email",
+              "cron",
+              "plan",
+              "workflow",
+              "external",
+              "system",
+              "unknown"
+            ],
+            "title": "Trigger",
+            "type": "string"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "title_source",
+          "source",
+          "status",
+          "starred",
+          "created_at",
+          "updated_at",
+          "connected_at",
+          "last_activity_at",
+          "last_memorized_at",
+          "archived_at",
+          "message_count",
+          "total_cost_usd",
+          "backend",
+          "model",
+          "effort",
+          "context_window",
+          "cwd",
+          "metadata",
+          "created_by_actor_id",
+          "caused_by_actor_id",
+          "parent_session_id",
+          "forked_from_message",
+          "sdk_session_id",
+          "fork_source_native_id",
+          "fork_source_turn_id",
+          "trigger",
+          "origin_label",
+          "origin_detail"
+        ],
+        "title": "Session",
+        "type": "object"
+      },
+      "SessionAgentBrief": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "agent",
+              "workflow",
+              "shell",
+              "monitor",
+              "teammate",
+              "remote_agent",
+              "mcp_task",
+              "other"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "status": {
+            "enum": [
+              "starting",
+              "running",
+              "stopping",
+              "completed",
+              "failed",
+              "stopped",
+              "interrupted",
+              "lost"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "tokens": {
+            "title": "Tokens",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "kind",
+          "status",
+          "started_at",
+          "tokens"
+        ],
+        "title": "SessionAgentBrief",
+        "type": "object"
+      },
       "SessionAgentsEvent": {
         "properties": {
           "background_count": {
@@ -5193,6 +6715,39 @@
         "title": "SessionAgentsEvent",
         "type": "object"
       },
+      "SessionAttention": {
+        "properties": {
+          "approvals": {
+            "title": "Approvals",
+            "type": "integer"
+          },
+          "awaiting_input": {
+            "title": "Awaiting Input",
+            "type": "boolean"
+          },
+          "plans": {
+            "title": "Plans",
+            "type": "integer"
+          },
+          "questions": {
+            "title": "Questions",
+            "type": "integer"
+          },
+          "review": {
+            "title": "Review",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "questions",
+          "approvals",
+          "plans",
+          "awaiting_input",
+          "review"
+        ],
+        "title": "SessionAttention",
+        "type": "object"
+      },
       "SessionAwaitingInputEvent": {
         "properties": {
           "awaiting": {
@@ -5215,6 +6770,453 @@
           "awaiting"
         ],
         "title": "SessionAwaitingInputEvent",
+        "type": "object"
+      },
+      "SessionCreateRequest": {
+        "properties": {
+          "backend": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Backend"
+          },
+          "codex_daybreak": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Codex Daybreak"
+          },
+          "context_window": {
+            "title": "Context Window"
+          },
+          "cwd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cwd"
+          },
+          "effort": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Effort"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "review_loop": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReviewLoopRequest"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source": {
+            "default": "web",
+            "title": "Source",
+            "type": "string"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          }
+        },
+        "title": "SessionCreateRequest",
+        "type": "object"
+      },
+      "SessionCreated": {
+        "properties": {
+          "archived_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archived At"
+          },
+          "backend": {
+            "anyOf": [
+              {
+                "enum": [
+                  "claude",
+                  "codex",
+                  "antigravity"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "null is claude, in a session from before this field",
+            "title": "Backend"
+          },
+          "caused_by_actor_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Caused By Actor Id"
+          },
+          "codex_daybreak": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only with the backend codex",
+            "title": "Codex Daybreak"
+          },
+          "connected_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Connected At"
+          },
+          "context_window": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "In tokens, null for the default",
+            "title": "Context Window"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "created_by_actor_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By Actor Id"
+          },
+          "cwd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cwd"
+          },
+          "effort": {
+            "anyOf": [
+              {
+                "enum": [
+                  "low",
+                  "medium",
+                  "high",
+                  "xhigh",
+                  "max",
+                  "persistent"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "null for the default",
+            "title": "Effort"
+          },
+          "fork_source_native_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fork Source Native Id"
+          },
+          "fork_source_turn_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fork Source Turn Id"
+          },
+          "forked_from_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Forked From Message"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "langfuse_trace": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Not with the backend codex",
+            "title": "Langfuse Trace"
+          },
+          "last_activity_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Activity At"
+          },
+          "last_memorized_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Memorized At"
+          },
+          "message_count": {
+            "title": "Message Count",
+            "type": "integer"
+          },
+          "metadata": {
+            "description": "JSON text of an object",
+            "title": "Metadata",
+            "type": "string"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "origin_detail": {
+            "$ref": "#/components/schemas/SessionOriginDetail"
+          },
+          "origin_label": {
+            "title": "Origin Label",
+            "type": "string"
+          },
+          "parent_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Session Id"
+          },
+          "review_loop_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only with a review loop",
+            "title": "Review Loop Id"
+          },
+          "sdk_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sdk Session Id"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "starred": {
+            "title": "Starred",
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "created",
+              "active",
+              "idle",
+              "stopped",
+              "archived",
+              "error"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "title_source": {
+            "anyOf": [
+              {
+                "enum": [
+                  "placeholder",
+                  "generated",
+                  "fork",
+                  "outcome",
+                  "manual"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title Source"
+          },
+          "total_cost_usd": {
+            "title": "Total Cost Usd",
+            "type": "number"
+          },
+          "trigger": {
+            "enum": [
+              "chat",
+              "api",
+              "slack",
+              "telegram",
+              "email",
+              "cron",
+              "plan",
+              "workflow",
+              "external",
+              "system",
+              "unknown"
+            ],
+            "title": "Trigger",
+            "type": "string"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "title_source",
+          "source",
+          "status",
+          "starred",
+          "created_at",
+          "updated_at",
+          "connected_at",
+          "last_activity_at",
+          "last_memorized_at",
+          "archived_at",
+          "message_count",
+          "total_cost_usd",
+          "backend",
+          "model",
+          "effort",
+          "context_window",
+          "cwd",
+          "metadata",
+          "created_by_actor_id",
+          "caused_by_actor_id",
+          "parent_session_id",
+          "forked_from_message",
+          "sdk_session_id",
+          "fork_source_native_id",
+          "fork_source_turn_id",
+          "trigger",
+          "origin_label",
+          "origin_detail"
+        ],
+        "title": "SessionCreated",
         "type": "object"
       },
       "SessionCreatedEvent": {
@@ -5248,6 +7250,477 @@
         "title": "SessionCreatedEvent",
         "type": "object"
       },
+      "SessionList": {
+        "properties": {
+          "archived_count": {
+            "title": "Archived Count",
+            "type": "integer"
+          },
+          "has_more": {
+            "title": "Has More",
+            "type": "boolean"
+          },
+          "next_offset": {
+            "title": "Next Offset",
+            "type": "integer"
+          },
+          "sessions": {
+            "items": {
+              "$ref": "#/components/schemas/SessionListItem"
+            },
+            "title": "Sessions",
+            "type": "array"
+          },
+          "system_count": {
+            "title": "System Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sessions",
+          "archived_count",
+          "system_count",
+          "has_more",
+          "next_offset"
+        ],
+        "title": "SessionList",
+        "type": "object"
+      },
+      "SessionListItem": {
+        "properties": {
+          "archived_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archived At"
+          },
+          "attention": {
+            "$ref": "#/components/schemas/SessionAttention"
+          },
+          "awaiting_input": {
+            "title": "Awaiting Input",
+            "type": "boolean"
+          },
+          "backend": {
+            "anyOf": [
+              {
+                "enum": [
+                  "claude",
+                  "codex",
+                  "antigravity"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "null is claude, in a session from before this field",
+            "title": "Backend"
+          },
+          "background_count": {
+            "title": "Background Count",
+            "type": "integer"
+          },
+          "caused_by_actor_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Caused By Actor Id"
+          },
+          "codex_daybreak": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only with the backend codex",
+            "title": "Codex Daybreak"
+          },
+          "connected_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Connected At"
+          },
+          "context_window": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "In tokens, null for the default",
+            "title": "Context Window"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "created_by_actor_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By Actor Id"
+          },
+          "cwd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cwd"
+          },
+          "effort": {
+            "anyOf": [
+              {
+                "enum": [
+                  "low",
+                  "medium",
+                  "high",
+                  "xhigh",
+                  "max",
+                  "persistent"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "null for the default",
+            "title": "Effort"
+          },
+          "fork_source_native_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fork Source Native Id"
+          },
+          "fork_source_turn_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fork Source Turn Id"
+          },
+          "forked_from_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Forked From Message"
+          },
+          "has_background_tasks": {
+            "title": "Has Background Tasks",
+            "type": "boolean"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "is_running": {
+            "title": "Is Running",
+            "type": "boolean"
+          },
+          "langfuse_trace": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Not with the backend codex",
+            "title": "Langfuse Trace"
+          },
+          "last_activity_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Activity At"
+          },
+          "last_memorized_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Memorized At"
+          },
+          "message_count": {
+            "title": "Message Count",
+            "type": "integer"
+          },
+          "metadata": {
+            "description": "JSON text of an object",
+            "title": "Metadata",
+            "type": "string"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "origin_detail": {
+            "$ref": "#/components/schemas/SessionOriginDetail"
+          },
+          "origin_label": {
+            "title": "Origin Label",
+            "type": "string"
+          },
+          "parent_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Session Id"
+          },
+          "pending_wakeup_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pending Wakeup At"
+          },
+          "pending_wakeup_caused_by_actor_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pending Wakeup Caused By Actor Id"
+          },
+          "pending_wakeup_created_by_actor_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pending Wakeup Created By Actor Id"
+          },
+          "review_loop": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SessionReviewLoop"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The newest one, only in a session that has one"
+          },
+          "sdk_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sdk Session Id"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "starred": {
+            "title": "Starred",
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "created",
+              "active",
+              "idle",
+              "stopped",
+              "archived",
+              "error"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "title_source": {
+            "anyOf": [
+              {
+                "enum": [
+                  "placeholder",
+                  "generated",
+                  "fork",
+                  "outcome",
+                  "manual"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title Source"
+          },
+          "total_cost_usd": {
+            "title": "Total Cost Usd",
+            "type": "number"
+          },
+          "trigger": {
+            "enum": [
+              "chat",
+              "api",
+              "slack",
+              "telegram",
+              "email",
+              "cron",
+              "plan",
+              "workflow",
+              "external",
+              "system",
+              "unknown"
+            ],
+            "title": "Trigger",
+            "type": "string"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "title_source",
+          "source",
+          "status",
+          "starred",
+          "created_at",
+          "updated_at",
+          "connected_at",
+          "last_activity_at",
+          "last_memorized_at",
+          "archived_at",
+          "message_count",
+          "total_cost_usd",
+          "backend",
+          "model",
+          "effort",
+          "context_window",
+          "cwd",
+          "metadata",
+          "created_by_actor_id",
+          "caused_by_actor_id",
+          "parent_session_id",
+          "forked_from_message",
+          "sdk_session_id",
+          "fork_source_native_id",
+          "fork_source_turn_id",
+          "trigger",
+          "origin_label",
+          "origin_detail",
+          "attention",
+          "is_running",
+          "awaiting_input",
+          "pending_wakeup_at",
+          "pending_wakeup_created_by_actor_id",
+          "pending_wakeup_caused_by_actor_id",
+          "has_background_tasks",
+          "background_count"
+        ],
+        "title": "SessionListItem",
+        "type": "object"
+      },
+      "SessionNotFound": {
+        "properties": {
+          "code": {
+            "const": "session_not_found",
+            "title": "Code",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "SessionNotFound",
+        "type": "object"
+      },
       "SessionNotFoundEvent": {
         "properties": {
           "session_id": {
@@ -5266,6 +7739,271 @@
           "type"
         ],
         "title": "SessionNotFoundEvent",
+        "type": "object"
+      },
+      "SessionOriginDetail": {
+        "properties": {
+          "channel": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Channel"
+          },
+          "channel_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Channel Name"
+          },
+          "client": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client"
+          },
+          "cron_job": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cron Job"
+          },
+          "fork_of": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fork Of"
+          },
+          "hook": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hook"
+          },
+          "idempotency_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Idempotency Key"
+          },
+          "plan_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Plan Id"
+          },
+          "run_later": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Later"
+          },
+          "spawned_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Spawned By"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          },
+          "thread": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Thread"
+          },
+          "tool": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tool"
+          },
+          "workflow_run": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workflow Run"
+          }
+        },
+        "title": "SessionOriginDetail",
+        "type": "object"
+      },
+      "SessionQueueCancelled": {
+        "properties": {
+          "cancelled": {
+            "title": "Cancelled",
+            "type": "boolean"
+          },
+          "content": {
+            "title": "Content",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cancelled",
+          "content"
+        ],
+        "title": "SessionQueueCancelled",
+        "type": "object"
+      },
+      "SessionQueueRefusal": {
+        "properties": {
+          "code": {
+            "enum": [
+              "queue_entry_not_found",
+              "already_started",
+              "not_owner"
+            ],
+            "title": "Code",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "SessionQueueRefusal",
+        "type": "object"
+      },
+      "SessionReviewLoop": {
+        "properties": {
+          "budget_usd": {
+            "title": "Budget Usd",
+            "type": "number"
+          },
+          "failure_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failure Reason"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "iteration": {
+            "title": "Iteration",
+            "type": "integer"
+          },
+          "max_iterations": {
+            "title": "Max Iterations",
+            "type": "integer"
+          },
+          "spent_usd": {
+            "title": "Spent Usd",
+            "type": "number"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "implementing",
+              "verifying",
+              "awaiting_user",
+              "passed",
+              "failed",
+              "killed"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "iteration",
+          "max_iterations",
+          "failure_reason",
+          "budget_usd",
+          "spent_usd",
+          "updated_at"
+        ],
+        "title": "SessionReviewLoop",
         "type": "object"
       },
       "SessionRunningEvent": {
@@ -5336,6 +8074,22 @@
           "background_count"
         ],
         "title": "SessionRunningEvent",
+        "type": "object"
+      },
+      "SessionSearch": {
+        "properties": {
+          "sessions": {
+            "items": {
+              "$ref": "#/components/schemas/SessionListItem"
+            },
+            "title": "Sessions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "sessions"
+        ],
+        "title": "SessionSearch",
         "type": "object"
       },
       "SessionStatusEvent": {
@@ -5414,6 +8168,530 @@
         "title": "SessionStatusEvent",
         "type": "object"
       },
+      "SessionStopAll": {
+        "properties": {
+          "scope": {
+            "const": "all",
+            "title": "Scope",
+            "type": "string"
+          },
+          "stopping": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Stopping",
+            "type": "array"
+          },
+          "turn": {
+            "enum": [
+              "stopped",
+              "not_running",
+              "killed"
+            ],
+            "title": "Turn",
+            "type": "string"
+          },
+          "unsupported": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Unsupported",
+            "type": "array"
+          }
+        },
+        "required": [
+          "scope",
+          "turn",
+          "stopping",
+          "unsupported"
+        ],
+        "title": "SessionStopAll",
+        "type": "object"
+      },
+      "SessionStopForce": {
+        "properties": {
+          "ended": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Ended",
+            "type": "array"
+          },
+          "scope": {
+            "const": "force",
+            "title": "Scope",
+            "type": "string"
+          },
+          "turn": {
+            "enum": [
+              "not_running",
+              "killed"
+            ],
+            "title": "Turn",
+            "type": "string"
+          }
+        },
+        "required": [
+          "scope",
+          "turn",
+          "ended"
+        ],
+        "title": "SessionStopForce",
+        "type": "object"
+      },
+      "SessionStopTurn": {
+        "properties": {
+          "scope": {
+            "const": "turn",
+            "title": "Scope",
+            "type": "string"
+          },
+          "shell_count": {
+            "title": "Shell Count",
+            "type": "integer"
+          },
+          "turn": {
+            "enum": [
+              "stopped",
+              "not_running",
+              "not_stopped",
+              "needs_confirmation",
+              "killed"
+            ],
+            "title": "Turn",
+            "type": "string"
+          },
+          "would_end": {
+            "items": {
+              "$ref": "#/components/schemas/SessionAgentBrief"
+            },
+            "title": "Would End",
+            "type": "array"
+          }
+        },
+        "required": [
+          "scope",
+          "turn",
+          "would_end",
+          "shell_count"
+        ],
+        "title": "SessionStopTurn",
+        "type": "object"
+      },
+      "SessionStopped": {
+        "discriminator": {
+          "mapping": {
+            "all": "#/components/schemas/SessionStopAll",
+            "force": "#/components/schemas/SessionStopForce",
+            "turn": "#/components/schemas/SessionStopTurn"
+          },
+          "propertyName": "scope"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/SessionStopTurn"
+          },
+          {
+            "$ref": "#/components/schemas/SessionStopAll"
+          },
+          {
+            "$ref": "#/components/schemas/SessionStopForce"
+          }
+        ],
+        "title": "SessionStopped"
+      },
+      "SessionUpdateRefusal": {
+        "properties": {
+          "code": {
+            "const": "live_background_agents",
+            "title": "Code",
+            "type": "string"
+          },
+          "live": {
+            "title": "Live",
+            "type": "integer"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "live"
+        ],
+        "title": "SessionUpdateRefusal",
+        "type": "object"
+      },
+      "SessionUpdated": {
+        "properties": {
+          "archived_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archived At"
+          },
+          "backend": {
+            "anyOf": [
+              {
+                "enum": [
+                  "claude",
+                  "codex",
+                  "antigravity"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "null is claude, in a session from before this field",
+            "title": "Backend"
+          },
+          "caused_by_actor_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Caused By Actor Id"
+          },
+          "codex_daybreak": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only with the backend codex",
+            "title": "Codex Daybreak"
+          },
+          "codex_daybreak_notice": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only when the new model turned codex_daybreak off",
+            "title": "Codex Daybreak Notice"
+          },
+          "connected_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Connected At"
+          },
+          "context_window": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "In tokens, null for the default",
+            "title": "Context Window"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "created_by_actor_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By Actor Id"
+          },
+          "cwd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cwd"
+          },
+          "effort": {
+            "anyOf": [
+              {
+                "enum": [
+                  "low",
+                  "medium",
+                  "high",
+                  "xhigh",
+                  "max",
+                  "persistent"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "null for the default",
+            "title": "Effort"
+          },
+          "fork_source_native_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fork Source Native Id"
+          },
+          "fork_source_turn_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fork Source Turn Id"
+          },
+          "forked_from_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Forked From Message"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "langfuse_trace": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Not with the backend codex",
+            "title": "Langfuse Trace"
+          },
+          "last_activity_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Activity At"
+          },
+          "last_memorized_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Memorized At"
+          },
+          "message_count": {
+            "title": "Message Count",
+            "type": "integer"
+          },
+          "metadata": {
+            "description": "JSON text of an object",
+            "title": "Metadata",
+            "type": "string"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "origin_detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "JSON text of a SessionOriginDetail",
+            "title": "Origin Detail"
+          },
+          "parent_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Session Id"
+          },
+          "sdk_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sdk Session Id"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "starred": {
+            "title": "Starred",
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "created",
+              "active",
+              "idle",
+              "stopped",
+              "archived",
+              "error"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "title_source": {
+            "anyOf": [
+              {
+                "enum": [
+                  "placeholder",
+                  "generated",
+                  "fork",
+                  "outcome",
+                  "manual"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title Source"
+          },
+          "total_cost_usd": {
+            "title": "Total Cost Usd",
+            "type": "number"
+          },
+          "trigger": {
+            "anyOf": [
+              {
+                "enum": [
+                  "chat",
+                  "api",
+                  "slack",
+                  "telegram",
+                  "email",
+                  "cron",
+                  "plan",
+                  "workflow",
+                  "external",
+                  "system",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trigger"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "title_source",
+          "source",
+          "status",
+          "starred",
+          "created_at",
+          "updated_at",
+          "connected_at",
+          "last_activity_at",
+          "last_memorized_at",
+          "archived_at",
+          "message_count",
+          "total_cost_usd",
+          "backend",
+          "model",
+          "effort",
+          "context_window",
+          "cwd",
+          "metadata",
+          "created_by_actor_id",
+          "caused_by_actor_id",
+          "parent_session_id",
+          "forked_from_message",
+          "sdk_session_id",
+          "fork_source_native_id",
+          "fork_source_turn_id",
+          "trigger",
+          "origin_detail"
+        ],
+        "title": "SessionUpdated",
+        "type": "object"
+      },
       "SessionUpdatedEvent": {
         "properties": {
           "session_id": {
@@ -5436,6 +8714,87 @@
           "title"
         ],
         "title": "SessionUpdatedEvent",
+        "type": "object"
+      },
+      "SideExchange": {
+        "properties": {
+          "answer": {
+            "maxLength": 40000,
+            "title": "Answer",
+            "type": "string"
+          },
+          "question": {
+            "maxLength": 8000,
+            "minLength": 1,
+            "title": "Question",
+            "type": "string"
+          }
+        },
+        "required": [
+          "question",
+          "answer"
+        ],
+        "title": "SideExchange",
+        "type": "object"
+      },
+      "SideQuestionAnswer": {
+        "properties": {
+          "answer": {
+            "title": "Answer",
+            "type": "string"
+          }
+        },
+        "required": [
+          "answer"
+        ],
+        "title": "SideQuestionAnswer",
+        "type": "object"
+      },
+      "SideQuestionRefusal": {
+        "properties": {
+          "code": {
+            "enum": [
+              "unavailable",
+              "busy",
+              "failed",
+              "not_accepting_turns"
+            ],
+            "title": "Code",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "SideQuestionRefusal",
+        "type": "object"
+      },
+      "SideQuestionRequest": {
+        "properties": {
+          "history": {
+            "items": {
+              "$ref": "#/components/schemas/SideExchange"
+            },
+            "maxItems": 10,
+            "title": "History",
+            "type": "array"
+          },
+          "question": {
+            "maxLength": 8000,
+            "minLength": 1,
+            "title": "Question",
+            "type": "string"
+          }
+        },
+        "required": [
+          "question"
+        ],
+        "title": "SideQuestionRequest",
         "type": "object"
       },
       "SimilarTask": {
@@ -5916,7 +9275,14 @@
             "anyOf": [
               {
                 "items": {
-                  "$ref": "#/components/schemas/AttachedFile"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/BlockImage"
+                    },
+                    {
+                      "$ref": "#/components/schemas/BlockFile"
+                    }
+                  ]
                 },
                 "type": "array"
               },
@@ -7179,7 +10545,7 @@
           "mcp_app": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/McpApp"
+                "$ref": "#/components/schemas/BlockMcpApp"
               },
               {
                 "type": "null"
@@ -7232,7 +10598,14 @@
             "anyOf": [
               {
                 "items": {
-                  "$ref": "#/components/schemas/AttachedFile"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/BlockImage"
+                    },
+                    {
+                      "$ref": "#/components/schemas/BlockFile"
+                    }
+                  ]
                 },
                 "type": "array"
               },
@@ -8437,6 +11810,579 @@
           }
         },
         "summary": "Revise Plan"
+      }
+    },
+    "/api/sessions": {
+      "get": {
+        "description": "Sidebar feed: one page of conversations. On offset=0 every starred session and every session that needs the user (any source) ride along in full.",
+        "operationId": "list_sessions_api_sessions_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Sessions"
+      },
+      "post": {
+        "operationId": "create_session_api_sessions_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionCreated"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Create Session"
+      }
+    },
+    "/api/sessions/search": {
+      "get": {
+        "description": "Search sessions by title across all non-archived sessions.",
+        "operationId": "search_sessions_api_sessions_search_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "q",
+            "required": true,
+            "schema": {
+              "title": "Q",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionSearch"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Search Sessions"
+      }
+    },
+    "/api/sessions/{session_id}": {
+      "get": {
+        "operationId": "get_session_api_sessions__session_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Session"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Session"
+      },
+      "patch": {
+        "description": "Update session fields (title, starred, model, effort, context_window,\nparent_session_id, codex_daybreak, langfuse_trace).\n\n``langfuse_trace`` turns Langfuse tracing of this session on or off (with\n``langfuse.sessions: opt_in``). On applies from the session's next turn;\noff at once, also during a running turn (spans that end after it are\ndropped). 400 for a Codex chat, which Langfuse does not trace, and for a\nvalue that is not a boolean. Every web client gets a\n``session_langfuse`` event.\n\n``parent_session_id`` is the sidebar drag-to-nest relationship (null clears\nit \u2192 top-level). It is display-only: guarded against self/cycle links and\nagainst the ``created`` fork window so a drag never alters execution.\n\n``model`` re-points THIS session only \u2014 the composer's picker is\nper-chat, not a global preference. The engine re-reads the session\nrow each turn (per-message override -> ``sessions.model`` -> backend\ndefault), so the switch takes effect on the session's next message.\n\n``codex_daybreak`` sets the Daybreak switch of a Codex chat for its next\nmessage (400 for another backend, and for turning it on with a model that\nhas no Daybreak program for the signed-in Codex account). A ``model``\nchange to a model without a program turns the switch off; the response\nthen carries ``codex_daybreak_notice``.\n\n``effort`` works the same way: a level sets this session's reasoning\neffort, ``null`` or ``\"\"`` goes back to Default. ``persistent`` asks for\nPersistent mode, in which one turn stays open for hours: only a chat\nwith a person takes it, on a backend and a model that offer it (400\notherwise; 503 while Codex cannot say which models do). A later model\nchange keeps the pick: on a model without the mode the chat runs at its\ndefault effort. The next turn rebuilds\nthe runtime with it (the CLI takes ``--effort`` at start), and the\nsub-agents it starts inherit it. Like a model switch it is refused with\n409 ``live_background_agents`` while agents run, and a change records an\n``effort_changed`` session event.\n\n``context_window`` sets how full this session's context gets before the\nruntime compacts the conversation: a number of tokens of at least\n100000, also written ``400k`` or ``1M``; ``null``, ``\"\"`` or ``auto``\ngoes back to the default (the configured size, else the runtime's\nown choice). Only a session of a backend that takes a size gets one (400\notherwise). The next turn rebuilds the runtime with it, so it is refused\nwith 409 ``live_background_agents`` while agents run, and a change\nrecords a ``context_window_changed`` session event. A size that the\nsession's cron job names comes first.\n\nWhen ``sessions.star_project_hook`` is enabled (default off), a ``starred``\n0<->1 transition fires a one-shot internal turn in that same session so the\nagent can promote it to a project (create its Task card) or archive it.\n\nEach field that changes records a session event (``title_changed``,\n``starred`` / ``unstarred``, ``model_changed``, ``parent_changed``) with\nthe person as actor and cause.",
+        "operationId": "update_session_api_sessions__session_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "title": "Req",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionUpdated"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refused_SessionUpdateRefusal_"
+                }
+              }
+            },
+            "description": "Conflict"
+          }
+        },
+        "summary": "Update Session"
+      }
+    },
+    "/api/sessions/{session_id}/compact": {
+      "post": {
+        "description": "Compact the conversation as a turn, then return the context again.",
+        "operationId": "compact_api_sessions__session_id__compact_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContextUsage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refused_SessionNotFound_"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refused_ContextCompactRefusal_"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refused_ContextCompactRefusal_"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refused_ContextCompactRefusal_"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Compact"
+      }
+    },
+    "/api/sessions/{session_id}/context": {
+      "get": {
+        "description": "The context window by category from the live runtime, or the totals\nof the last turn when there is no live runtime that can tell them.",
+        "operationId": "get_context_api_sessions__session_id__context_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContextUsage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refused_SessionNotFound_"
+                }
+              }
+            },
+            "description": "Not Found"
+          }
+        },
+        "summary": "Get Context"
+      }
+    },
+    "/api/sessions/{session_id}/messages": {
+      "get": {
+        "description": "The last ``limit`` messages of a session, oldest first.\n\nThe response leaves out the ``thinking`` column. The client renders\nthinking from the ``thinking`` blocks in ``blocks`` and does not read the\ncolumn, which adds megabytes to the response of a long chat.\n\nWith ``before``, ``max_blocks`` or ``max_bytes``, the response is a page\n(see ``Database.get_message_page``): ``limit`` is then the maximum number\nof messages, ``before`` is the id of the message after the page, and\n``has_more`` tells if older messages exist. A page without ``before``\nalso has ``history_calls``: the TodoWrite and task tool calls of the\nolder messages among the last ``HISTORY_CALLS_SCOPE`` messages. Without\nthese parameters, the response has only ``messages`` and ``last_usage``.",
+        "operationId": "get_messages_api_sessions__session_id__messages_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 500,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Before"
+            }
+          },
+          {
+            "in": "query",
+            "name": "max_blocks",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Max Blocks"
+            }
+          },
+          {
+            "in": "query",
+            "name": "max_bytes",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Max Bytes"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Messages"
+      }
+    },
+    "/api/sessions/{session_id}/queue/{queue_id}": {
+      "delete": {
+        "description": "Cancel one of your own queued messages before it runs; its text comes\nback so the composer can restore it.",
+        "operationId": "cancel_queued_api_sessions__session_id__queue__queue_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "queue_id",
+            "required": true,
+            "schema": {
+              "title": "Queue Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionQueueCancelled"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refused_SessionQueueRefusal_"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refused_SessionQueueRefusal_"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refused_SessionQueueRefusal_"
+                }
+              }
+            },
+            "description": "Conflict"
+          }
+        },
+        "summary": "Cancel Queued"
+      }
+    },
+    "/api/sessions/{session_id}/side-question": {
+      "post": {
+        "description": "Answer a question about the conversation without changing it. A client\nthat closes the request ends the question.",
+        "operationId": "side_question_api_sessions__session_id__side_question_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SideQuestionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SideQuestionAnswer"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refused_SessionNotFound_"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refused_SideQuestionRefusal_"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refused_SideQuestionRefusal_"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refused_SideQuestionRefusal_"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Side Question"
+      }
+    },
+    "/api/sessions/{session_id}/stop": {
+      "post": {
+        "description": "Stop the turn (``scope: \"turn\"``, the default; background agents keep\nrunning), every agent (``\"all\"``) or everything by force (``\"force\"``).\nReturns ``StopTurnResult`` / ``StopAllResult`` / ``ForceStopResult``.",
+        "operationId": "stop_session_api_sessions__session_id__stop_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionStopped"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refused_SessionNotFound_"
+                }
+              }
+            },
+            "description": "Not Found"
+          }
+        },
+        "summary": "Stop Session"
       }
     },
     "/api/setup/claim": {

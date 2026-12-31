@@ -33,6 +33,16 @@ from nerve.config import get_config
 from nerve.gateway.auth import require_auth
 from nerve.gateway.routes._deps import get_deps
 from nerve.gateway.routes.files import session_upload_dir
+from nerve.gateway.routes.session_answers import (
+    MessageList,
+    Session,
+    SessionCreated,
+    SessionList,
+    SessionSearch,
+    SessionUpdated,
+    SessionUpdateRefusal,
+)
+from nerve.gateway.routes.tasks import Refused
 from nerve.transcription import transcript_cache_path
 from nerve.identity import Actor, attribution_for
 from nerve.observability import langfuse as lf_observability
@@ -481,7 +491,7 @@ def _page_meta(page: list[dict], offset: int, total: int, limit: int | None) -> 
     return {"has_more": limit is not None and seen < total, "next_offset": seen}
 
 
-@router.get("/api/sessions")
+@router.get("/api/sessions", responses={200: {"model": SessionList}})
 async def list_sessions(offset: int = 0, actor: Actor = Depends(require_auth)):
     """Sidebar feed: one page of conversations. On offset=0 every starred session and every session that needs the user (any source) ride along in full."""
     deps = get_deps()
@@ -498,7 +508,7 @@ async def list_sessions(offset: int = 0, actor: Actor = Depends(require_auth)):
     }
 
 
-@router.get("/api/sessions/search")
+@router.get("/api/sessions/search", responses={200: {"model": SessionSearch}})
 async def search_sessions(q: str, actor: Actor = Depends(require_auth)):
     """Search sessions by title across all non-archived sessions."""
     if not q or not q.strip():
@@ -531,7 +541,7 @@ async def list_system_sessions(offset: int = 0, actor: Actor = Depends(require_a
     return {"sessions": page, **_page_meta(page, offset, total, limit)}
 
 
-@router.post("/api/sessions")
+@router.post("/api/sessions", responses={200: {"model": SessionCreated}})
 async def create_session(req: SessionCreateRequest, actor: Actor = Depends(require_auth)):
     deps = get_deps()
     # The context window is checked before the options are resolved:
@@ -635,7 +645,7 @@ async def _attach_review_loop(
     return session
 
 
-@router.get("/api/sessions/{session_id}")
+@router.get("/api/sessions/{session_id}", responses={200: {"model": Session}})
 async def get_session(session_id: str, actor: Actor = Depends(require_auth)):
     deps = get_deps()
     session = await deps.db.get_session(session_id)
@@ -650,7 +660,7 @@ async def get_session(session_id: str, actor: Actor = Depends(require_auth)):
 HISTORY_CALLS_SCOPE = 100
 
 
-@router.get("/api/sessions/{session_id}/messages")
+@router.get("/api/sessions/{session_id}/messages", responses={200: {"model": MessageList}})
 async def get_messages(
     session_id: str,
     limit: int = 500,
@@ -737,7 +747,10 @@ async def _run_composed(engine: Any, **run: Any) -> None:
         await engine.run(**run)
 
 
-@router.patch("/api/sessions/{session_id}")
+@router.patch("/api/sessions/{session_id}", responses={
+    200: {"model": SessionUpdated},
+    409: {"model": Refused[SessionUpdateRefusal]},
+})
 async def update_session(session_id: str, req: dict, actor: Actor = Depends(require_auth)):
     """Update session fields (title, starred, model, effort, context_window,
     parent_session_id, codex_daybreak, langfuse_trace).

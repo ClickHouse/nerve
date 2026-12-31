@@ -12,8 +12,10 @@ from nerve import notes
 from nerve.agent.agents import AgentRegistry
 from nerve.agent.agents.model import AgentRecord, iso_z, to_row
 from nerve.agent.backends import events as ev
+from nerve.agent.engine import AgentEngine
 from nerve.db import Database
 from nerve.db.usage import estimate_turn_cost
+from nerve.gateway.live_events import AgentView
 from nerve.identity import Attribution
 
 SID = "s-1234"
@@ -872,10 +874,14 @@ async def test_on_interaction_needs_input(reg):
 @pytest.mark.asyncio
 async def test_set_workflow_snapshot(reg):
     await reg.note_main_tool_use(SID, _spawn("toolu_wf", tool="Workflow"))
-    reg.set_workflow_snapshot(SID, "toolu_wf", {"name": "spec", "status": "running", "totalTokens": 1234})
+    reg.set_workflow_snapshot(SID, "toolu_wf", {
+        **AgentEngine._build_workflow_snapshot([{"type": "workflow_agent", "tokens": 1234}]),
+        "name": "spec", "status": "running",
+    })
     rec = _only(reg)
     view = reg.to_view(rec)
     assert view["workflow"]["name"] == "spec" and view["tokens"] == 1234
+    AgentView.model_validate(view, strict=True, extra="forbid")
 
 
 @pytest.mark.asyncio

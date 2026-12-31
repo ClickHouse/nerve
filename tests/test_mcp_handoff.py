@@ -1154,7 +1154,7 @@ class TestAgentSession:
         await instance.db.add_message(
             session_id, "assistant", "I ran it.", actor=None, blocks=[
                 {"type": "text", "content": "I ran it."},
-                {"type": "tool_call", "tool": "exec_command", "input": {}},
+                {"type": "tool_call", "tool": "exec_command", "tool_use_id": "c-2", "input": {}},
             ],
         )
         both = await _read(instance, alice, sid, session_id, wait=0)

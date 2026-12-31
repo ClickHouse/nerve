@@ -460,8 +460,8 @@ def _image(file_id: str, filename: str) -> dict:
 
 
 def _send(path: str) -> dict:
-    return {"type": "tool_call", "tool": "mcp__nerve__send_file", "input": {"file_path": path},
-            "result": "Sent file: x (1 bytes)"}
+    return {"type": "tool_call", "tool": "mcp__nerve__send_file", "tool_use_id": "toolu_send",
+            "input": {"file_path": path}, "result": "Sent file: x (1 bytes)"}
 
 
 class TestImages:
@@ -1135,7 +1135,8 @@ class TestTheRoutes:
         await _add(api.db, SID, "user", "Draw the chart", actor=ALICE, created_at="2026-12-01 09:00:00")
         return await _add(api.db, SID, "assistant", "", [
             {"type": "text", "content": "```mermaid\ngraph TD; A-->B\n```\n```vega-lite\n{}\n```"},
-            {"type": "tool_call", "tool": "Bash", "input": {"command": "SECRET-INPUT"}, "result": "SECRET-OUTPUT"},
+            {"type": "tool_call", "tool": "Bash", "tool_use_id": "toolu_1", "input": {"command": "SECRET-INPUT"},
+             "result": "SECRET-OUTPUT"},
         ], created_at="2026-12-01 09:00:01")
 
     async def test_prepare(self, api):
@@ -1505,7 +1506,8 @@ async def test_the_golden_export(chats, tmp_path):
     ws.write("reports/q3-chart.svg", b"<svg xmlns='http://www.w3.org/2000/svg'/>")
     await _add(db, SID, "user", "Plan the Q3 review. Here is the whiteboard.", [
         _image(record["id"], "whiteboard.png"),
-        {"type": "file", "url": "/api/files/uploads/0f1e2d3c4b5a6978", "filename": "budget.xlsx"},
+        {"type": "file", "url": "/api/files/uploads/0f1e2d3c4b5a6978", "filename": "budget.xlsx",
+         "media_type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"},
         _image("ffffffffffffffff", "lost.png"),
     ], actor=ALICE, created_at="2026-12-01 09:00:00")
     await _add(db, SID, "assistant", "", [

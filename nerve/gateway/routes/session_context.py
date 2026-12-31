@@ -20,6 +20,12 @@ from nerve.agent.context_window import (
 from nerve.agent.engine import CompactError, NotAcceptingTurnsError
 from nerve.gateway.auth import require_auth
 from nerve.gateway.routes._deps import get_deps
+from nerve.gateway.routes.session_answers import (
+    ContextCompactRefusal,
+    ContextUsage,
+    SessionNotFound,
+)
+from nerve.gateway.routes.tasks import Refused
 from nerve.identity import Actor
 
 router = APIRouter()
@@ -87,14 +93,23 @@ async def _context_view(deps: Any, session_id: str) -> dict:
     }
 
 
-@router.get("/api/sessions/{session_id}/context")
+@router.get("/api/sessions/{session_id}/context", responses={
+    200: {"model": ContextUsage},
+    404: {"model": Refused[SessionNotFound]},
+})
 async def get_context(session_id: str, actor: Actor = Depends(require_auth)):
     """The context window by category from the live runtime, or the totals
     of the last turn when there is no live runtime that can tell them."""
     return await _context_view(get_deps(), session_id)
 
 
-@router.post("/api/sessions/{session_id}/compact")
+@router.post("/api/sessions/{session_id}/compact", responses={
+    200: {"model": ContextUsage},
+    404: {"model": Refused[SessionNotFound]},
+    409: {"model": Refused[ContextCompactRefusal]},
+    502: {"model": Refused[ContextCompactRefusal]},
+    503: {"model": Refused[ContextCompactRefusal]},
+})
 async def compact(session_id: str, actor: Actor = Depends(require_auth)):
     """Compact the conversation as a turn, then return the context again."""
     deps = get_deps()

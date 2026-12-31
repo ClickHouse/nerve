@@ -16,6 +16,12 @@ from pydantic import BaseModel, Field, StringConstraints
 from nerve.agent.engine import NotAcceptingTurnsError, SideQuestionError
 from nerve.gateway.auth import require_auth
 from nerve.gateway.routes._deps import get_deps
+from nerve.gateway.routes.session_answers import (
+    SessionNotFound,
+    SideQuestionAnswer,
+    SideQuestionRefusal,
+)
+from nerve.gateway.routes.tasks import Refused
 from nerve.identity import Actor
 
 router = APIRouter()
@@ -51,7 +57,13 @@ async def _gone(request: Request) -> None:
         pass
 
 
-@router.post("/api/sessions/{session_id}/side-question")
+@router.post("/api/sessions/{session_id}/side-question", responses={
+    200: {"model": SideQuestionAnswer},
+    404: {"model": Refused[SessionNotFound]},
+    409: {"model": Refused[SideQuestionRefusal]},
+    502: {"model": Refused[SideQuestionRefusal]},
+    503: {"model": Refused[SideQuestionRefusal]},
+})
 async def side_question(
     session_id: str, req: SideQuestionRequest, request: Request,
     actor: Actor = Depends(require_auth),

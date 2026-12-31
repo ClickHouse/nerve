@@ -38,6 +38,7 @@ from nerve.agent.interactive import (
     register_handler,
     unregister_handler,
 )
+from nerve.gateway.routes.session_answers import BlockAuto
 from tests.conftest import check_event
 
 
@@ -1418,6 +1419,7 @@ async def test_auto_marker_carries_triggers():
     assert finalized[0].ordered_blocks[0] == {
         "type": "auto", "triggers": triggers, "more": 2,
     }
+    BlockAuto.model_validate(finalized[0].ordered_blocks[0], strict=True, extra="forbid")
     (auto_turn,) = [e for e in events if e.get("type") == "auto_turn"]
     assert auto_turn == {
         "type": "auto_turn", "session_id": "s1", "triggers": triggers, "more": 2,

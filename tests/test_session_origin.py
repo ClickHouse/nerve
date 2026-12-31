@@ -11,11 +11,14 @@ from __future__ import annotations
 import asyncio
 import json
 from types import SimpleNamespace
+from typing import get_args
 
 import pytest
 
+from nerve import session_origin as origins
 from nerve.agent.backends import TurnCompleted
 from nerve.db.migrations.v065_session_origin import up as v065_up
+from nerve.gateway.routes.session_answers import SessionOriginDetail, SessionTrigger
 from nerve.identity import Actor
 from nerve.mcp_server.http import build_ctx_resolver
 from nerve.mcp_server.session import SatelliteSessionResolver
@@ -222,6 +225,13 @@ def test_each_tag_has_the_form_of_a_tag(origin):
     tag = origin_tag(origin)
     assert is_origin_tag(tag)
     assert len(tag.encode()) <= 64
+
+
+def test_the_models_of_the_answers_have_each_trigger_and_detail():
+    assert set(get_args(SessionTrigger)) == TRIGGERS
+    assert set(SessionOriginDetail.model_fields) == {
+        value for name, value in vars(origins).items() if name.startswith("DETAIL_")
+    }
 
 
 def test_a_stored_trigger_wins_over_the_derivation():

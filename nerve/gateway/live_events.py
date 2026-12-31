@@ -14,6 +14,13 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, BeforeValidator, Field, StrictBool, TypeAdapter
 
 from nerve.agent.agents.model import AgentKind, AgentStatus, Attention, EndReason
+from nerve.gateway.routes.session_answers import (
+    BlockAutoTrigger,
+    BlockFile,
+    BlockImage,
+    BlockMcpApp,
+    WorkflowProgress,
+)
 from nerve.gateway.routes.tasks import Task
 
 # Literal[True] alone also takes 1, because 1 == True.
@@ -61,6 +68,12 @@ class AgentControls(BaseModel):
     message: bool
 
 
+class AgentWorkflow(WorkflowProgress):
+    status: str = Field(
+        description="pending, running, paused, completed, failed, stopped. From the runtime",
+    )
+
+
 class AgentView(BaseModel):
     """A sub-agent or background task of a session."""
 
@@ -103,9 +116,7 @@ class AgentView(BaseModel):
     stopped_by_actor_id: str | None
     resumable: bool
     controls: AgentControls
-    workflow: dict[str, Any] | None = Field(
-        description="The progress tree of the runtime, only with the kind workflow",
-    )
+    workflow: AgentWorkflow | None = Field(description="Only with the kind workflow")
     rev: int
 
 
@@ -148,34 +159,10 @@ class AgentSnapshot(BaseModel):
     generated_at: str
 
 
-class AutoTurnTrigger(BaseModel):
-    """An agent that ended since the last turn."""
-
-    agent_id: str
-    label: str
-    kind: AgentKind
-    status: AgentStatus
-
-
-class AttachedFile(BaseModel):
-    """A file that a person sent with a message."""
-
-    type: Literal["image", "file"]
-    url: str
-    filename: str
-    media_type: str
-
-
 class InteractionAgentRef(BaseModel):
     agent_id: str | None
     task_id: str
     label: str
-
-
-class McpApp(BaseModel):
-    server: str
-    tool: str
-    resource_uri: str
 
 
 class ReviewLoopCriterion(BaseModel):
@@ -267,7 +254,7 @@ class PongEvent(BaseModel):
 class UserMessageEvent(SessionEvent):
     type: Literal["user_message"]
     content: str
-    blocks: list[AttachedFile] | None
+    blocks: list[BlockImage | BlockFile] | None
     actor_id: str
     client_msg_id: str | None
 
@@ -276,7 +263,7 @@ class SteerDeliveredEvent(SessionEvent):
     type: Literal["steer_delivered"]
     client_msg_id: str
     content: str
-    blocks: list[AttachedFile] | None
+    blocks: list[BlockImage | BlockFile] | None
     actor_id: str | None
     retracted_text: str
 
@@ -308,7 +295,7 @@ class ToolUseEvent(SessionEvent):
     tool: str
     input: dict[str, Any]
     tool_use_id: str | None
-    mcp_app: McpApp | None = None
+    mcp_app: BlockMcpApp | None = None
 
 
 class ToolResultEvent(SessionEvent):
@@ -357,7 +344,7 @@ class ErrorEvent(SessionEvent):
 
 class AutoTurnEvent(SessionEvent):
     type: Literal["auto_turn"]
-    triggers: list[AutoTurnTrigger] | None = None
+    triggers: list[BlockAutoTrigger] | None = None
     more: int | None = None
 
 
