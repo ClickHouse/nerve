@@ -410,15 +410,6 @@ folder `<NERVE_HOME>/library/cache/<digest>/`.
   (`GatewayLibrary.fetch_content`), into the same cache, which holds bytes
   and no offer. Without a current or last good document the library routes
   answer `no_library` and change nothing.
-- `LibraryOffers` (`nerve/skills/library_offers.py`) keeps the skills that a
-  person can install, for the list at the end of the library guidance in the
-  system prompt. `AgentEngine._refresh_library` starts its read in the
-  background when one is due (an hour after a good read, 5 minutes after a
-  failed one), so a client build never waits for it. The engine takes out the
-  skills that the agent has when it builds the prompt
-  (`AgentEngine._library_offers_list`): an install or a removal needs no read.
-  The list is not part of what builds live clients again, and its text
-  changes only when the library or the skills of the agent change.
 - Each read marks (sets the modification time of) the cache folders that the
   document, the session skill sets and the last scan of its process name,
   and removes each cache entry that no process marked for 24 hours. Thus a

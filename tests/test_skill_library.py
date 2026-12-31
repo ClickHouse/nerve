@@ -2376,12 +2376,7 @@ def external(monkeypatch):
     monkeypatch.setenv(AUTH_MODE_ENV, "external")
 
 
-def _engine(
-    tmp_path: Path, db, gateway: FakeLibraryGateway, *, offers: bool = False,
-) -> tuple[AgentEngine, _RecordingBackend]:
-    """An engine of external mode on the fake gateway. Without ``offers`` it
-    does not read the skills that are not on the agent: that read runs in the
-    background, so its request can arrive at any time in a test."""
+def _engine(tmp_path: Path, db, gateway: FakeLibraryGateway) -> tuple[AgentEngine, _RecordingBackend]:
     (tmp_path / "ws").mkdir(exist_ok=True)
     config = NerveConfig.from_dict({
         "workspace": str(tmp_path / "ws"),
@@ -2393,8 +2388,6 @@ def _engine(
     transport = httpx.MockTransport(gateway)
     engine._mcp_gateway = McpGatewayCatalog(BASE, transport=transport)
     engine._library._transport = transport
-    if not offers:
-        engine._library_offers = None
     backend = engine._backends["codex"] = _RecordingBackend(engine)
     return engine, backend
 

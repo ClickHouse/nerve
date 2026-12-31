@@ -3927,21 +3927,13 @@ agent observed no decision, the agent asks a person to look at its review
 page before it sends the same change again, and it can still propose other
 changes of that skill.
 
-**The guidance in the system prompt.** While the session has the four
+**The guidance in the system prompt.** While the session has the three
 tools, its system prompt has a short section "Skills library of the
 organization" after the skills summary. Every session gets it: a chat, a run
 of a cron job (`skill-extractor` and `skill-reviser` too), and the session
-that implements a skill plan. It tells the agent to search the library once
-before it starts work that no skill on the agent covers, to offer a skill that
-fits, and to do the work with it after the install. When the person does not
-install it, or no card can show (Slack), the agent does the work without it. A
-quick question, a small edit and the work of a scheduled run need no search. The
-guidance also tells the agent to search the library
+that implements a skill plan. It tells the agent to search the library
 before it creates or suggests a skill, and to tell the person of a skill
-that does the same work, not to make a copy. A scheduled run that looks for
-repeated work, such as `skill-extractor`, proposes a plan to install a library
-skill that covers it; the session that implements the approved plan shows the
-card. The guidance also tells the agent to
+that does the same work, not to make a copy. It also tells the agent to
 think about whether the organization should have a skill of this agent that
 works well: other people would use it, the library has no skill that does
 the same, and it holds no secret, customer detail, personal data or detail
@@ -3953,34 +3945,6 @@ person installs a skill on the Skills page, that only a skill with an
 nothing until people of the organization review it in the console. With the library off,
 the system prompt has no part of this section. The stored prompts of the
 jobs do not change.
-
-**The skills that are not on the agent.** The guidance ends with a list of the
-skills of the library that a person can install and that the agent does not
-have: the ID and the start of the description of each, on one line.
-
-- The list leaves out each skill that the agent has, on or off, each skill
-  that the organization suspended or does not offer as Available, and each
-  skill that a person turned off here and then removed.
-- It has at most 200 characters of a description, and its lines have at most
-  8000 characters together. The skills of the organization (`@org/`) come
-  first, then those of the platform (`@nerve/`), each in the order of the IDs.
-  When some do not fit, a last line says how many, and to use
-  `library_search`.
-- Nerve reads the skills with the browse route in the background: after the
-  start, and an hour after each good read. After a read that failed it tries
-  again in 5 minutes. It keeps the last good list in memory, for the life of
-  the process. A session start does not wait for this read. While there is no
-  list, the prompt has the guidance without it.
-- One read is one request for each 50 skills that the library offers, 1 second
-  apart. With at most 50 skills, an agent sends 24 requests in a day, and one
-  more for each start of Nerve. The gateway takes 10 browse requests of an
-  agent in 5 seconds.
-- An install or a removal shows in the next prompt that Nerve builds, without
-  a read. A new list does not change the prompt of a running client.
-- The descriptions are text of the library: line breaks become spaces, and a
-  text with the form of a note is [defused](notes.md).
-- A sub-agent does not get the list or the guidance: it cannot ask a person. A
-  fork has them, because it has the prompt of its session.
 
 **The candidate.** The agent writes the candidate in a folder of the
 workspace, normally `library-proposals/<slug>/`, from the text of the

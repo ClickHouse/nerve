@@ -129,19 +129,11 @@ LIBRARY_TOOLS = frozenset({SEARCH_TOOL, PROPOSE_TOOL, LIST_TOOL, OFFER_INSTALL_T
 #: it only while its tool list has the tools of :data:`LIBRARY_TOOLS`
 #: (:func:`~nerve.agent.prompts.build_system_prompt`). The descriptions of
 #: the tools hold the steps of a proposal; this text does not repeat them.
-#: The skills of the library that are not on the agent follow it
-#: (``nerve/skills/library_offers.py``).
 LIBRARY_GUIDANCE = f"""\
 # Skills library of the organization
 
 Your organization shares skills in a library. Obey these rules:
 
-- Before you start work that no skill on this agent covers, search the \
-library once with `{SEARCH_TOOL}`: another team can have a skill for it. If \
-one fits, offer it with `{OFFER_INSTALL_TOOL}`. When the person installs it, \
-load it with `skill_get` and do the work with it. When the person does not \
-install it, or no card can show (Slack), do the work without it. Do not search \
-for a quick question or a small edit, or before the work of a scheduled run.
 - Before you create a skill, or suggest a new skill to a person, use \
 `{SEARCH_TOOL}` to find a skill that does the same work. If the organization \
 has one, do not make a copy.
@@ -152,13 +144,6 @@ the result of the tool says so. Do not offer a skill again in the same \
 session after the person did not install it, unless the person asks. Where \
 the tool cannot show a card (no web chat), give the person the ID of the \
 skill: a person installs it on the Skills page of Nerve.
-- A scheduled run that looks for repeated work can find that a library skill, \
-not on this agent, covers it. Then propose a plan to install that skill, with \
-`plan_type="generic"`: which skill, and where the work occurred. The plan is \
-one of the proposals of the run, with the same limit and tags. Its steps, for \
-the session that implements it: offer the skill with `{OFFER_INSTALL_TOOL}`, \
-then close the task with `task_done` when the person answered, also when they \
-did not install it. Do not propose again a skill that was proposed before.
 - You can propose a change only to a skill with an `@org/` ID. Such a skill is \
 read only on this agent. To change it, do the steps in the descriptions of \
 `{LIST_TOOL}` and `{PROPOSE_TOOL}`.
