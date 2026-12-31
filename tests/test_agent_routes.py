@@ -402,6 +402,40 @@ async def test_stop_agent_errors(api):
     assert _detail(unsupported)["code"] == "unsupported"
 
 
+@pytest.mark.asyncio
+async def test_a_stored_workflow_call_has_the_status_of_the_workflow(api):
+    """The workflow goes on after the turn that started it."""
+    task = {"task_id": "wf1a2b3c4", "tool_use_id": "toolu_W", "task_type": "local_workflow"}
+
+    class _Workflow(_Client):
+        async def receive_turn(self):
+            yield ev.ToolUse(tool_use_id="toolu_W", name="Workflow", input={"name": "research"})
+            yield ev.SystemEvent("task_progress", {**task, "workflow_progress": [
+                {"type": "workflow_phase", "index": 1, "title": "Scope"},
+                {"type": "workflow_agent", "label": "scope", "phaseIndex": 1, "tokens": 10},
+            ]})
+            yield ev.TurnCompleted(native_session_id="native-1")
+
+    async def _get(sid, source, model, **_kw):
+        return client
+
+    async def _stored() -> dict:
+        body = (await api.client.get(f"/api/sessions/{SID}/messages")).json()
+        (block,) = body["messages"][-1]["blocks"]
+        return block["workflow"]
+
+    client = _Workflow()
+    api.engine.sessions.set_client(SID, client)
+    api.engine._get_or_create_client = _get
+    await api.engine.run(SID, "hello", actor=None)
+    running = await _stored()
+    assert running["status"] == "running"
+    await api.engine._handle_system_event(SID, ev.SystemEvent(
+        "task_notification", {**task, "status": "completed"},
+    ))
+    assert await _stored() == {**running, "status": "completed"}
+
+
 # --------------------------------------------------------------------------- #
 #  POST /api/sessions/{sid}/stop                                               #
 # --------------------------------------------------------------------------- #

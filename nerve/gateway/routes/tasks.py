@@ -6,7 +6,7 @@ import asyncio
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field, StrictInt
+from pydantic import BaseModel, Field, RootModel, StrictInt
 
 from nerve.agent.plan_service import TaskNotFound, TaskStartRefused, start_task
 from nerve.agent.session_options import SessionOptionsError
@@ -253,6 +253,19 @@ class TaskStartRefusal(BaseModel):
 
 class Refused[Refusal](BaseModel):
     detail: Refusal
+
+
+class RefusedText(BaseModel):
+    """A refusal of the sign-in, or of a turn in a closed session."""
+
+    detail: str
+    reason: Literal["archived", "deleted"] | None = Field(
+        None, description="Only for a closed session",
+    )
+
+
+class RefusedOrText[Refusal](RootModel[Refused[Refusal] | RefusedText]):
+    pass
 
 
 _ALLOWED_SORTS = {"deadline", "updated_at", "created_at", "position"}

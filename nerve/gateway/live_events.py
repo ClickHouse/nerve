@@ -19,7 +19,7 @@ from nerve.gateway.routes.session_answers import (
     BlockFile,
     BlockImage,
     BlockMcpApp,
-    WorkflowProgress,
+    BlockWorkflow,
 )
 from nerve.gateway.routes.tasks import Task
 
@@ -68,12 +68,6 @@ class AgentControls(BaseModel):
     message: bool
 
 
-class AgentWorkflow(WorkflowProgress):
-    status: str = Field(
-        description="pending, running, paused, completed, failed, stopped. From the runtime",
-    )
-
-
 class AgentView(BaseModel):
     """A sub-agent or background task of a session."""
 
@@ -116,7 +110,7 @@ class AgentView(BaseModel):
     stopped_by_actor_id: str | None
     resumable: bool
     controls: AgentControls
-    workflow: AgentWorkflow | None = Field(description="Only with the kind workflow")
+    workflow: BlockWorkflow | None = Field(description="Only with the kind workflow")
     rev: int
 
 

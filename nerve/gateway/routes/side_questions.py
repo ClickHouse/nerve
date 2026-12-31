@@ -21,7 +21,7 @@ from nerve.gateway.routes.session_answers import (
     SideQuestionAnswer,
     SideQuestionRefusal,
 )
-from nerve.gateway.routes.tasks import Refused
+from nerve.gateway.routes.tasks import Refused, RefusedOrText
 from nerve.identity import Actor
 
 router = APIRouter()
@@ -62,7 +62,7 @@ async def _gone(request: Request) -> None:
     404: {"model": Refused[SessionNotFound]},
     409: {"model": Refused[SideQuestionRefusal]},
     502: {"model": Refused[SideQuestionRefusal]},
-    503: {"model": Refused[SideQuestionRefusal]},
+    503: {"model": RefusedOrText[SideQuestionRefusal]},
 })
 async def side_question(
     session_id: str, req: SideQuestionRequest, request: Request,

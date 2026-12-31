@@ -16,8 +16,8 @@ change, the stop, the cancel of a queued message, the context, the compact and
 the side question. A route gets into the file with a `response_model`, or with
 a model in `responses`. After a change of such a route or model, write the file
 again: `uv run python scripts/write_openapi.py`. A test fails until you do. The
-tests also check that each answer, and each block of a message that a test
-stores, fits its model.
+tests also check that each answer fits its model, and each block of the
+messages that are in the database at the end of a test.
 
 The file also has the models of the [WebSocket events](#websocket-protocol) that
 clients read, and `LiveEvent`, their union. These models are in
@@ -1215,7 +1215,8 @@ Response: {
 
 #### `GET /api/sessions/search?q=`
 The non-archived sessions, of any source, whose title contains `q`: at most
-100, the last updated first. `400` without `q`.
+100, the last updated first. In `q`, `%` stands for any text and `_` for any
+character. `422` without `q`, `400` when it is blank.
 
 ```json
 Response: { "sessions": [{ "id": "a1b2c3d4", "title": "Flaky checkout test", "updated_at": "...", "...": "..." }] }
@@ -1344,7 +1345,9 @@ between turns. See [Sub-agents and background tasks](agents.md). A session
 with a [review loop](review-loops.md) also has `review_loop`, its newest one:
 `id`, `status`, `iteration`, `max_iterations`, `failure_reason`, `budget_usd`,
 `spent_usd` and `updated_at`. `POST /api/sessions` with a `review_loop` answers
-with its id in `review_loop_id`.
+with its id in `review_loop_id`. Nerve looks for `review_loop` in the newest 100
+loops and the open ones, and leaves it out when it cannot read them, so a
+session without it can still have a loop.
 
 The payloads of Codex sessions (`backend` is `codex`) carry `codex_daybreak`
 (boolean): the chat's Daybreak switch, see
@@ -1357,9 +1360,6 @@ no Daybreak program for the signed-in Codex account.
 The payloads of all other sessions carry `langfuse_trace` (boolean): whether
 [Langfuse](observability.md) traces the session when `langfuse.sessions` is
 `opt_in`.
-
-`backend` is `null` in a session from before that field. Such a session is a
-Claude session.
 
 #### `GET /api/sessions/{id}`
 Get a session, with the fields of a session of `POST /api/sessions`. `404` for
@@ -1393,7 +1393,7 @@ them. A block has a `type`:
 | `type` | Other fields |
 |---|---|
 | `text`, `thinking` | `content` |
-| `tool_call` | `tool`, `tool_use_id`, `input`. With a result: `result` and `is_error`. A call that started an agent: `agent_id`. An ended `Workflow` call: `workflow`, its progress tree as in an [AgentView](#agents), with the `status` `completed`, `failed` or `stopped`. A tool with a view (see [MCP Apps](mcp-apps.md)): `mcp_app` and `mcp_app_result`. |
+| `tool_call` | `tool`, `tool_use_id`, `input`. With output: `result`. When the call ended: `is_error`. A command that was interrupted can have a part of its output in `result`, without `is_error`. A call that started an agent: `agent_id`. A `Workflow` call: `workflow`, its progress tree as in an [AgentView](#agents), as it was at the end of the turn (`status` can be `running`), then as it was at the end of the workflow. A tool with a view (see [MCP Apps](mcp-apps.md)): `mcp_app`, and with a result `mcp_app_result`, but not when the call was stopped or refused. |
 | `image`, `file` | `url`, `filename`, `media_type` |
 | `wakeup` | None. The turn came from a wakeup. |
 | `auto` | None, or `triggers` (`agent_id`, `label`, `kind` and `status` of each ended agent) and `more`, the number of the others. The runtime started the turn. |
@@ -1464,7 +1464,8 @@ which would end its live
 background agents: while any run it answers `409` with
 `{"detail": {"code": "live_background_agents", "message": "…", "live": 2}}`.
 A `title` sets the session's `title_source` to `manual`, so Nerve no longer
-renames it on its own.
+renames it on its own. `null` takes the title away, so a session can have the
+`title` `null`.
 
 `codex_daybreak` (boolean) sets the chat's Daybreak switch from its next
 message on. It answers `400` for a session that is not a Codex session, and
@@ -1651,6 +1652,8 @@ Errors are `{"detail": {"code": "…", "message": "…"}}`: `404`
 turn runs or waits), `nothing_to_compact` (the runtime has no messages yet;
 its answer is not shown in the chat) or `stopped`; `502` `failed` (the
 runtime reported an error); `503` `not_accepting_turns` (Nerve shuts down).
+When the session is archived or deleted before the turn starts, the `409` is
+`{"detail": "…", "reason": "archived"}` (or `deleted`).
 
 #### `POST /api/sessions/{id}/side-question`
 Ask a question about the conversation without adding to it (`/btw` in the web
@@ -2007,7 +2010,8 @@ Response: { "scope": "force", "turn": "killed", "ended": ["ag_…"] }
   everything in it ends.
 
 Queued messages are never touched. Errors: `404 session_not_found`;
-`422 bad_scope`.
+`422 bad_scope`, or `422` with a list in `detail` when the body is not a JSON
+object.
 
 #### `GET /api/sessions/{id}/queue`
 Messages waiting for the session's current turn to end, in run order (the

@@ -135,17 +135,21 @@ _CLOSE_DATABASE = Database.close
 _STORED_BLOCKS = TypeAdapter(list[Block])
 
 
-async def _check_blocks_and_close(self):
-    """Compare the blocks of the stored messages with their models.
+async def _close_and_check_blocks(self):
+    """Compare the blocks in the closed database file with their models.
 
-    Many tests store a message, and few read it through the route.
+    Many tests store a message, and few read it through the route. The file is
+    read after the close, so the close is the same as without the check.
+    ``immutable`` leaves no ``-wal`` and ``-shm`` file behind.
     """
-    try:
-        rows = await self.db.execute_fetchall(
+    await _CLOSE_DATABASE(self)
+    if not self.db_path.is_file():  # a database in memory, or a deleted one
+        return
+    uri = f"{self.db_path.resolve().as_uri()}?mode=ro&immutable=1"
+    with closing(sqlite3.connect(uri, uri=True)) as connection:
+        rows = connection.execute(
             "SELECT blocks FROM messages WHERE blocks IS NOT NULL",
-        ) if self._db else []
-    finally:
-        await _CLOSE_DATABASE(self)
+        ).fetchall()
     for (blocks,) in rows:
         try:
             _STORED_BLOCKS.validate_json(blocks, strict=True, extra="forbid")
@@ -155,7 +159,7 @@ async def _check_blocks_and_close(self):
             ) from None
 
 
-Database.close = _check_blocks_and_close
+Database.close = _close_and_check_blocks
 
 
 _EVENT_MODELS = {

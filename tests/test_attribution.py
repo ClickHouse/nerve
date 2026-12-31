@@ -529,8 +529,8 @@ async def test_migration_keeps_existing_history_null_and_is_idempotent(install):
     await raw.execute("ALTER TABLE sessions DROP COLUMN created_by_actor_id")
     await raw.execute("ALTER TABLE messages DROP COLUMN actor_id")
     await raw.execute(
-        "INSERT INTO sessions (id, title, source, status, created_at, updated_at)"
-        " VALUES ('old', 'Old chat', 'web', 'idle', '2020-01-01', '2020-01-01')"
+        "INSERT INTO sessions (id, title, source, status, backend, created_at, updated_at)"
+        " VALUES ('old', 'Old chat', 'web', 'idle', 'claude', '2020-01-01', '2020-01-01')"
     )
     await raw.execute(
         "INSERT INTO messages (session_id, role, content, created_at)"

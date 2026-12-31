@@ -16,7 +16,7 @@ SessionTrigger = Literal[
 
 class _SessionRow(BaseModel):
     id: str
-    title: str
+    title: str | None
     title_source: Literal["placeholder", "generated", "fork", "outcome", "manual"] | None
     source: str
     status: Literal["created", "active", "idle", "stopped", "archived", "error"]
@@ -29,9 +29,7 @@ class _SessionRow(BaseModel):
     archived_at: str | None
     message_count: int
     total_cost_usd: float
-    backend: Literal["claude", "codex", "antigravity"] | None = Field(
-        description="null is claude, in a session from before this field",
-    )
+    backend: Literal["claude", "codex", "antigravity"]
     model: str | None
     effort: Literal["low", "medium", "high", "xhigh", "max", "persistent"] | None = Field(
         description="null for the default",
@@ -122,7 +120,7 @@ class SessionListItem(Session):
     has_background_tasks: bool
     background_count: int
     review_loop: SessionReviewLoop | None = Field(
-        None, description="The newest one, only in a session that has one",
+        None, description="The newest one. A session without this field can still have a loop",
     )
 
 
@@ -178,6 +176,24 @@ class SessionStopped(RootModel[Annotated[
     pass
 
 
+class SessionStopRefusal(BaseModel):
+    code: Literal["bad_scope"]
+    message: str
+
+
+class SessionStopFault(BaseModel):
+    type: str
+    loc: list[str | int]
+    msg: str
+    ctx: dict[str, Any] | None = None
+
+
+class SessionStopInvalid(BaseModel):
+    detail: SessionStopRefusal | list[SessionStopFault] = Field(
+        description="A list when the body is not a JSON object",
+    )
+
+
 class SessionQueueCancelled(BaseModel):
     cancelled: bool
     content: str
@@ -222,8 +238,11 @@ class BlockWorkflowAgent(BaseModel):
     durationMs: int | None
 
 
-class WorkflowProgress(BaseModel):
+class BlockWorkflow(BaseModel):
     name: str
+    status: str = Field(
+        description="pending, running, paused, completed, failed, stopped. From the runtime",
+    )
     summary: str | None = None
     phases: list[BlockWorkflowPhase]
     agents: list[BlockWorkflowAgent]
@@ -232,12 +251,9 @@ class WorkflowProgress(BaseModel):
     agentCount: int
 
 
-class BlockWorkflow(WorkflowProgress):
-    status: Literal["completed", "failed", "stopped"]
-
-
 class BlockToolCall(BaseModel):
-    """``result`` and ``is_error`` are absent when the call has no result."""
+    """A call that did not end has no ``is_error``, but can have a part of its
+    output in ``result``."""
 
     type: Literal["tool_call"]
     tool: str
@@ -246,10 +262,14 @@ class BlockToolCall(BaseModel):
     result: Any = None
     is_error: bool | None = None
     agent_id: str | None = Field(None, description="The agent that the call started")
-    workflow: BlockWorkflow | None = Field(None, description="Only for an ended Workflow call")
+    workflow: BlockWorkflow | None = Field(None, description="Only for a Workflow call")
     mcp_app: BlockMcpApp | None = Field(None, description="Only for a tool with a view")
     mcp_app_result: dict[str, Any] | None = Field(
-        None, description="The result as an MCP CallToolResult, only with mcp_app",
+        None,
+        description=(
+            "The result as an MCP CallToolResult. Only with mcp_app, and not for a call that "
+            "was stopped or refused"
+        ),
     )
 
 

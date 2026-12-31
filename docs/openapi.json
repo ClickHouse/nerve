@@ -804,7 +804,7 @@
           "workflow": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/AgentWorkflow"
+                "$ref": "#/components/schemas/BlockWorkflow"
               },
               {
                 "type": "null"
@@ -857,68 +857,6 @@
           "rev"
         ],
         "title": "AgentView",
-        "type": "object"
-      },
-      "AgentWorkflow": {
-        "properties": {
-          "agentCount": {
-            "title": "Agentcount",
-            "type": "integer"
-          },
-          "agents": {
-            "items": {
-              "$ref": "#/components/schemas/BlockWorkflowAgent"
-            },
-            "title": "Agents",
-            "type": "array"
-          },
-          "name": {
-            "title": "Name",
-            "type": "string"
-          },
-          "phases": {
-            "items": {
-              "$ref": "#/components/schemas/BlockWorkflowPhase"
-            },
-            "title": "Phases",
-            "type": "array"
-          },
-          "status": {
-            "description": "pending, running, paused, completed, failed, stopped. From the runtime",
-            "title": "Status",
-            "type": "string"
-          },
-          "summary": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Summary"
-          },
-          "totalTokens": {
-            "title": "Totaltokens",
-            "type": "integer"
-          },
-          "totalToolCalls": {
-            "title": "Totaltoolcalls",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "name",
-          "phases",
-          "agents",
-          "totalTokens",
-          "totalToolCalls",
-          "agentCount",
-          "status"
-        ],
-        "title": "AgentWorkflow",
         "type": "object"
       },
       "AnswerInjectedEvent": {
@@ -1380,7 +1318,7 @@
         "type": "object"
       },
       "BlockToolCall": {
-        "description": "``result`` and ``is_error`` are absent when the call has no result.",
+        "description": "A call that did not end has no ``is_error``, but can have a part of its\noutput in ``result``.",
         "properties": {
           "agent_id": {
             "anyOf": [
@@ -1431,7 +1369,7 @@
                 "type": "null"
               }
             ],
-            "description": "The result as an MCP CallToolResult, only with mcp_app",
+            "description": "The result as an MCP CallToolResult. Only with mcp_app, and not for a call that was stopped or refused",
             "title": "Mcp App Result"
           },
           "result": {
@@ -1466,7 +1404,7 @@
                 "type": "null"
               }
             ],
-            "description": "Only for an ended Workflow call"
+            "description": "Only for a Workflow call"
           }
         },
         "required": [
@@ -1518,11 +1456,7 @@
             "type": "array"
           },
           "status": {
-            "enum": [
-              "completed",
-              "failed",
-              "stopped"
-            ],
+            "description": "pending, running, paused, completed, failed, stopped. From the runtime",
             "title": "Status",
             "type": "string"
           },
@@ -1535,6 +1469,7 @@
                 "type": "null"
               }
             ],
+            "default": null,
             "title": "Summary"
           },
           "totalTokens": {
@@ -1548,12 +1483,12 @@
         },
         "required": [
           "name",
+          "status",
           "phases",
           "agents",
           "totalTokens",
           "totalToolCalls",
-          "agentCount",
-          "status"
+          "agentCount"
         ],
         "title": "BlockWorkflow",
         "type": "object"
@@ -5667,6 +5602,69 @@
         "title": "QueueUpdateEvent",
         "type": "object"
       },
+      "RefusedOrText_ContextCompactRefusal_": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/Refused_ContextCompactRefusal_"
+          },
+          {
+            "$ref": "#/components/schemas/RefusedText"
+          }
+        ],
+        "title": "RefusedOrText[ContextCompactRefusal]"
+      },
+      "RefusedOrText_SessionQueueRefusal_": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/Refused_SessionQueueRefusal_"
+          },
+          {
+            "$ref": "#/components/schemas/RefusedText"
+          }
+        ],
+        "title": "RefusedOrText[SessionQueueRefusal]"
+      },
+      "RefusedOrText_SideQuestionRefusal_": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/Refused_SideQuestionRefusal_"
+          },
+          {
+            "$ref": "#/components/schemas/RefusedText"
+          }
+        ],
+        "title": "RefusedOrText[SideQuestionRefusal]"
+      },
+      "RefusedText": {
+        "description": "A refusal of the sign-in, or of a turn in a closed session.",
+        "properties": {
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "archived",
+                  "deleted"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only for a closed session",
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "detail"
+        ],
+        "title": "RefusedText",
+        "type": "object"
+      },
       "Refused_ContextCompactRefusal_": {
         "properties": {
           "detail": {
@@ -6290,21 +6288,13 @@
             "title": "Archived At"
           },
           "backend": {
-            "anyOf": [
-              {
-                "enum": [
-                  "claude",
-                  "codex",
-                  "antigravity"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
+            "enum": [
+              "claude",
+              "codex",
+              "antigravity"
             ],
-            "description": "null is claude, in a session from before this field",
-            "title": "Backend"
+            "title": "Backend",
+            "type": "string"
           },
           "caused_by_actor_id": {
             "anyOf": [
@@ -6539,8 +6529,15 @@
             "type": "string"
           },
           "title": {
-            "title": "Title",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
           },
           "title_source": {
             "anyOf": [
@@ -6876,21 +6873,13 @@
             "title": "Archived At"
           },
           "backend": {
-            "anyOf": [
-              {
-                "enum": [
-                  "claude",
-                  "codex",
-                  "antigravity"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
+            "enum": [
+              "claude",
+              "codex",
+              "antigravity"
             ],
-            "description": "null is claude, in a session from before this field",
-            "title": "Backend"
+            "title": "Backend",
+            "type": "string"
           },
           "caused_by_actor_id": {
             "anyOf": [
@@ -7137,8 +7126,15 @@
             "type": "string"
           },
           "title": {
-            "title": "Title",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
           },
           "title_source": {
             "anyOf": [
@@ -7307,21 +7303,13 @@
             "type": "boolean"
           },
           "backend": {
-            "anyOf": [
-              {
-                "enum": [
-                  "claude",
-                  "codex",
-                  "antigravity"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
+            "enum": [
+              "claude",
+              "codex",
+              "antigravity"
             ],
-            "description": "null is claude, in a session from before this field",
-            "title": "Backend"
+            "title": "Backend",
+            "type": "string"
           },
           "background_count": {
             "title": "Background Count",
@@ -7578,7 +7566,7 @@
                 "type": "null"
               }
             ],
-            "description": "The newest one, only in a session that has one"
+            "description": "The newest one. A session without this field can still have a loop"
           },
           "sdk_session_id": {
             "anyOf": [
@@ -7612,8 +7600,15 @@
             "type": "string"
           },
           "title": {
-            "title": "Title",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
           },
           "title_source": {
             "anyOf": [
@@ -8208,6 +8203,51 @@
         "title": "SessionStopAll",
         "type": "object"
       },
+      "SessionStopFault": {
+        "properties": {
+          "ctx": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ctx"
+          },
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "title": "Loc",
+            "type": "array"
+          },
+          "msg": {
+            "title": "Msg",
+            "type": "string"
+          },
+          "type": {
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "loc",
+          "msg"
+        ],
+        "title": "SessionStopFault",
+        "type": "object"
+      },
       "SessionStopForce": {
         "properties": {
           "ended": {
@@ -8237,6 +8277,49 @@
           "ended"
         ],
         "title": "SessionStopForce",
+        "type": "object"
+      },
+      "SessionStopInvalid": {
+        "properties": {
+          "detail": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SessionStopRefusal"
+              },
+              {
+                "items": {
+                  "$ref": "#/components/schemas/SessionStopFault"
+                },
+                "type": "array"
+              }
+            ],
+            "description": "A list when the body is not a JSON object",
+            "title": "Detail"
+          }
+        },
+        "required": [
+          "detail"
+        ],
+        "title": "SessionStopInvalid",
+        "type": "object"
+      },
+      "SessionStopRefusal": {
+        "properties": {
+          "code": {
+            "const": "bad_scope",
+            "title": "Code",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "SessionStopRefusal",
         "type": "object"
       },
       "SessionStopTurn": {
@@ -8338,21 +8421,13 @@
             "title": "Archived At"
           },
           "backend": {
-            "anyOf": [
-              {
-                "enum": [
-                  "claude",
-                  "codex",
-                  "antigravity"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
+            "enum": [
+              "claude",
+              "codex",
+              "antigravity"
             ],
-            "description": "null is claude, in a session from before this field",
-            "title": "Backend"
+            "title": "Backend",
+            "type": "string"
           },
           "caused_by_actor_id": {
             "anyOf": [
@@ -8604,8 +8679,15 @@
             "type": "string"
           },
           "title": {
-            "title": "Title",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
           },
           "title_source": {
             "anyOf": [
@@ -12018,7 +12100,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Refused_ContextCompactRefusal_"
+                  "$ref": "#/components/schemas/RefusedOrText_ContextCompactRefusal_"
                 }
               }
             },
@@ -12038,7 +12120,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Refused_ContextCompactRefusal_"
+                  "$ref": "#/components/schemas/RefusedOrText_ContextCompactRefusal_"
                 }
               }
             },
@@ -12217,7 +12299,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Refused_SessionQueueRefusal_"
+                  "$ref": "#/components/schemas/RefusedOrText_SessionQueueRefusal_"
                 }
               }
             },
@@ -12317,7 +12399,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Refused_SideQuestionRefusal_"
+                  "$ref": "#/components/schemas/RefusedOrText_SideQuestionRefusal_"
                 }
               }
             },
@@ -12380,6 +12462,16 @@
               }
             },
             "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionStopInvalid"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
           }
         },
         "summary": "Stop Session"

@@ -25,7 +25,7 @@ from nerve.gateway.routes.session_answers import (
     ContextUsage,
     SessionNotFound,
 )
-from nerve.gateway.routes.tasks import Refused
+from nerve.gateway.routes.tasks import Refused, RefusedOrText
 from nerve.identity import Actor
 
 router = APIRouter()
@@ -106,9 +106,9 @@ async def get_context(session_id: str, actor: Actor = Depends(require_auth)):
 @router.post("/api/sessions/{session_id}/compact", responses={
     200: {"model": ContextUsage},
     404: {"model": Refused[SessionNotFound]},
-    409: {"model": Refused[ContextCompactRefusal]},
+    409: {"model": RefusedOrText[ContextCompactRefusal]},
     502: {"model": Refused[ContextCompactRefusal]},
-    503: {"model": Refused[ContextCompactRefusal]},
+    503: {"model": RefusedOrText[ContextCompactRefusal]},
 })
 async def compact(session_id: str, actor: Actor = Depends(require_auth)):
     """Compact the conversation as a turn, then return the context again."""
