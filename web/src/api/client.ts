@@ -753,6 +753,16 @@ export interface SessionTask extends Task {
   relation: TaskSessionRelation;
 }
 
+/** The turn that a session has scheduled, from `GET /api/sessions/{id}/wakeup`. */
+export interface SessionWakeup {
+  id: number;
+  /** `run_later`: a message that a person deferred. It has no reason and no prompt here. */
+  kind: 'wakeup' | 'run_later';
+  fire_at: string;
+  reason: string;
+  prompt: string;
+}
+
 export interface UltracodeUsage {
   input_tokens?: number;
   cached_input_tokens?: number;
@@ -1875,6 +1885,13 @@ export const api = {
   cancelQueued: (sessionId: string, queueId: string) =>
     request<{ cancelled: true; content: string | null }>(
       `/sessions/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(queueId)}`,
+      { method: 'DELETE' },
+    ),
+  getWakeup: (sessionId: string) =>
+    request<{ wakeup: SessionWakeup | null }>(`/sessions/${encodeURIComponent(sessionId)}/wakeup`),
+  cancelWakeup: (sessionId: string, wakeupId: number) =>
+    request<{ cancelled: true }>(
+      `/sessions/${encodeURIComponent(sessionId)}/wakeup/${wakeupId}`,
       { method: 'DELETE' },
     ),
   /** Set the run order of the queued messages, the one that runs next first. */

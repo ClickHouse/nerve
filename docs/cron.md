@@ -1142,8 +1142,9 @@ Forecasts are judged from what is known when you ask. Code that keeps the answer
 around can register a schedule listener (`CronService.add_schedule_listener`) to
 recompute it when it may have changed: after a start, a reload or a source
 reload; when a job or source run ends, including one a gate skipped; when a
-session wakeup is claimed; when triggers move past a pause; and when a source is
-synced by hand (`POST /api/sources/{name}/sync`, `POST /api/sources/sync-all`).
+session wakeup is claimed, or a person cancels one in the web UI; when triggers
+move past a pause; and when a source is synced by hand
+(`POST /api/sources/{name}/sync`, `POST /api/sources/sync-all`).
 
 Not every change is announced. A wakeup that a session records during its turn,
 tasks created, moved or edited from a chat turn, the web UI or the API (which

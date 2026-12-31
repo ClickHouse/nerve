@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { api, apiErrorSentence, type SessionTask } from '../api/client';
+import { api, apiErrorCode, apiErrorSentence, type SessionTask, type SessionWakeup } from '../api/client';
 import { setBeforeReenter } from '../api/hosted';
 import { ws } from '../api/websocket';
 import type { SendMode, WSMessage } from '../api/websocket';
@@ -26,7 +26,7 @@ import { registerSessionsLoader, reloadSessionsSoon } from './helpers/sessionsRe
 // Handlers
 import { withLiveContext } from '../components/Chat/contextUsage';
 import { discardStreamDeltas, flushStreamDeltas, handleThinking, handleToken, handleToolUse, handleToolResult, handleToolOutput, handleSteerDelivered, handleContextUsage, handleDone, turnEndCount, handleStopped, handleError, handleWakeup, handleAutoTurn, handleModelChanged } from './handlers/streamingHandlers';
-import { handleSessionUpdated, handleSessionStatus, handleSessionSwitched, handleSessionNotFound, handleSessionForked, handleSessionResumed, handleSessionArchived, handleSessionRunning, handleSessionAwaitingInput, handleAnswerInjected, handleUserMessage, handleLibraryDecision, handleReviewLoopUpdate, emptyChatView, exitStreaming } from './handlers/sessionHandlers';
+import { handleSessionUpdated, handleSessionStatus, handleSessionSwitched, handleSessionNotFound, handleSessionForked, handleSessionResumed, handleSessionArchived, handleSessionRunning, handleSessionAwaitingInput, handleWakeupChanged, handleAnswerInjected, handleUserMessage, handleLibraryDecision, handleReviewLoopUpdate, emptyChatView, exitStreaming } from './handlers/sessionHandlers';
 import { handlePlanUpdate, handleWorkflowProgress } from './handlers/panelHandlers';
 import { handleInteraction, handleInteractionResolved, handlePlanSummary, handleFileChanged, handleNotification, handleNotificationAnswered, handleNotificationExpired, handleNotificationDismissed } from './handlers/auxiliaryHandlers';
 
@@ -314,6 +314,8 @@ export const TASKS_PANEL_ID = 'tasks-panel';
 const SESSION_TASK_EVENTS = new Set(['created', 'updated', 'moved', 'done']);
 /** The newest read of the session's tasks; an older answer is dropped. */
 let sessionTasksRequest = 0;
+/** The newest read or change of the session's wakeup; an older answer is dropped. */
+let wakeupRequest = 0;
 /** The tab of one agent's transcript. */
 export const agentTabId = (agentId: string) => `agent:${agentId}`;
 /** At most this many agent tabs stay open (the least recently focused closes). */
@@ -444,6 +446,8 @@ interface ChatState {
   sessionTasks: SessionTask[] | null;
   /** The last read of `sessionTasks` failed. */
   sessionTasksFailed: boolean;
+  /** The turn that the open session has scheduled, or null. */
+  sessionWakeup: SessionWakeup | null;
 
   // Feed pagination: the server sends one page of conversations (page size = sessions.sidebar_page_size, 0 = unlimited) plus every starred session.
   sessionsHasMore: boolean;
@@ -690,6 +694,13 @@ interface ChatState {
   fetchSessionTasks: (sessionId: string) => Promise<void>;
   /** Open (or focus) the Tasks tab, and read the list again. */
   openTasksPanel: () => void;
+  /**
+   * Read the scheduled turn of the open session. With `pending` false the
+   * server said that there is none, and nothing is read.
+   */
+  loadWakeup: (sessionId: string, pending?: boolean) => Promise<void>;
+  /** Cancel the scheduled turn on screen. Resolves false when that failed. */
+  cancelWakeup: () => Promise<boolean>;
 }
 
 /**
@@ -768,6 +779,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   modifiedFilesCount: 0,
   sessionTasks: null,
   sessionTasksFailed: false,
+  sessionWakeup: null,
   searchQuery: '',
   searchResults: null,
   searchLoading: false,
@@ -1072,6 +1084,49 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   // ------------------------------------------------------------------ //
+  //  Scheduled turn of the session                                       //
+  // ------------------------------------------------------------------ //
+
+  loadWakeup: async (sessionId, pending = true) => {
+    // A new chat is not on the server until its first message.
+    if (!sessionId || sessionId === get().virtualSession?.id) return;
+    const request = ++wakeupRequest;
+    if (!pending) {
+      set({ sessionWakeup: null });
+      return;
+    }
+    try {
+      const { wakeup } = await api.getWakeup(sessionId);
+      if (request === wakeupRequest && get().activeSession === sessionId) {
+        set({ sessionWakeup: wakeup ?? null });
+      }
+    } catch (e) {
+      console.error('Failed to read the scheduled turn:', e);
+    }
+  },
+
+  cancelWakeup: async () => {
+    const { activeSession: sessionId, sessionWakeup: wakeup } = get();
+    if (!wakeup) return true;
+    try {
+      await api.cancelWakeup(sessionId, wakeup.id);
+    } catch (e) {
+      if (apiErrorCode(e) !== 'wakeup_not_pending') {
+        console.error('Failed to cancel the scheduled turn:', e);
+        return false;
+      }
+      // It fired, or another one took its place: show what is scheduled now.
+      if (get().activeSession === sessionId) await get().loadWakeup(sessionId);
+      return true;
+    }
+    if (get().sessionWakeup?.id === wakeup.id) {
+      wakeupRequest++;
+      set({ sessionWakeup: null });
+    }
+    return true;
+  },
+
+  // ------------------------------------------------------------------ //
   //  Session management                                                  //
   // ------------------------------------------------------------------ //
 
@@ -1155,6 +1210,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     // The roster also rides on session_status; the REST snapshot covers a
     // socket that is still connecting (the rev merge makes the order moot).
     void useAgentStore.getState().loadSnapshot(id);
+    void get().loadWakeup(id);
     // Note: opening a chat deliberately does NOT touch updated_at (locally or
     // server-side) — updated_at means "last message activity", so browsing
     // never reorders the session list.
@@ -1214,6 +1270,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     catchUpRun = run;
     // The task events sent while the socket was down are lost too.
     void get().fetchSessionTasks(session);
+    void get().loadWakeup(session);
     try {
       // Live events can change the rows during the read. Then the read can
       // be older than the rows on screen, so read again.
@@ -2146,6 +2203,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         // The new chat has no reply: what answered the chat before is not its.
         servingModel: null,
         historyExpired: false,
+        sessionWakeup: null,
         messages: [
           // Attribute the deferred prompt to the requester; the Nerve-generated
           // acknowledgement has no actor_id.
@@ -2156,7 +2214,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
     });
     if (vs) clearVirtualSession();
     // The view moved to the new session without switchSession.
-    if (get().activeSession === real.id) adoptAgentSession(real.id);
+    if (get().activeSession === real.id) {
+      adoptAgentSession(real.id);
+      void get().loadWakeup(real.id);
+    }
   },
 
   stopSession: async () => {
@@ -2237,6 +2298,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       // A session that the list does not have yet (one that another session
       // started, an imported thread): the list is read again.
       case 'session_created':  return reloadSessionsSoon();
+      case 'wakeup_changed':         return handleWakeupChanged(msg, get, set);
       case 'session_awaiting_input': return handleSessionAwaitingInput(msg, get, set);
       case 'answer_injected':  return handleAnswerInjected(msg, get, set);
       case 'user_message':     return handleUserMessage(msg, get, set);

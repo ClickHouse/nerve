@@ -21,6 +21,7 @@ const STATES: Record<ImplState, { label: string; dot?: string }> = {
 /** Session events after which the card loads the plan again. */
 const SESSION_EVENTS = new Set<WSMessage['type']>([
   'session_running', 'session_awaiting_input', 'session_agents', 'session_updated',
+  'wakeup_changed',
 ]);
 
 /**

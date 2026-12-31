@@ -4393,6 +4393,40 @@ class AgentEngine:
         wakeup = await self.pending_wakeup(session_id)
         return wakeup.get("fire_at") if wakeup else None
 
+    async def cancel_wakeup(
+        self, session_id: str, wakeup_id: int,
+        *, attribution: Attribution = UNATTRIBUTED,
+    ) -> bool:
+        """Cancel one pending wakeup of the session and tell every client.
+        ``attribution`` names who cancels it.
+
+        ``False`` when that wakeup is not pending any more (see
+        :meth:`WakeupStore.cancel_wakeup`); then nothing is broadcast.
+        """
+        if not await self.db.cancel_wakeup(
+            session_id, wakeup_id, attribution=attribution,
+        ):
+            return False
+        logger.info("Cancelled wakeup %s of session %s", wakeup_id, session_id[:8])
+        # Not ``session_running``: clients read that one as the start or the
+        # end of a turn.
+        await broadcaster.broadcast("__global__", {
+            "type": "wakeup_changed",
+            "session_id": session_id,
+            **await self._wakeup_fields(session_id),
+        })
+        return True
+
+    async def _wakeup_fields(self, session_id: str) -> dict:
+        """The pending wakeup as the global events carry it: when it fires,
+        who scheduled it and for whom (see GET /api/sessions)."""
+        wakeup = await self.pending_wakeup(session_id) or {}
+        return {
+            "pending_wakeup_at": wakeup.get("fire_at"),
+            "pending_wakeup_created_by_actor_id": wakeup.get("created_by_actor_id"),
+            "pending_wakeup_caused_by_actor_id": wakeup.get("caused_by_actor_id"),
+        }
+
     async def _broadcast_session_running(
         self, session_id: str, is_running: bool,
     ) -> None:
@@ -4405,15 +4439,12 @@ class AgentEngine:
         with the transition means the client can redraw the row without a
         follow-up list fetch — which it skips for the active session.
         """
-        wakeup = await self.pending_wakeup(session_id) or {}
+        wakeup = await self._wakeup_fields(session_id)
         await broadcaster.broadcast("__global__", {
             "type": "session_running",
             "session_id": session_id,
             "is_running": is_running,
-            "pending_wakeup_at": wakeup.get("fire_at"),
-            # Who scheduled the wakeup, and for whom; see GET /api/sessions.
-            "pending_wakeup_created_by_actor_id": wakeup.get("created_by_actor_id"),
-            "pending_wakeup_caused_by_actor_id": wakeup.get("caused_by_actor_id"),
+            **wakeup,
             "has_background_tasks": self._has_live_background_tasks(session_id),
             "background_count": self.agents.live_count(session_id),
         })

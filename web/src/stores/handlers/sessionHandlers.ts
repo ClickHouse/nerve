@@ -28,6 +28,7 @@ export function emptyChatView(): Partial<ChatState> {
     panels: [], activePanelId: null, panelVisible: false,
     modifiedFiles: [], modifiedFilesCount: 0,
     sessionTasks: null, sessionTasksFailed: false,
+    sessionWakeup: null,
   };
 }
 
@@ -448,6 +449,10 @@ export function handleSessionRunning(
     return;
   }
 
+  if (msg.session_id === get().activeSession) {
+    void get().loadWakeup(msg.session_id, !!msg.pending_wakeup_at);
+  }
+
   // A backgrounded feed session that just STOPPED may have produced new content;
   // its updated_at only refreshes via loadSessions() (session_running carries
   // just is_running), so pull a fresh list to keep the unread marker accurate.
@@ -457,6 +462,27 @@ export function handleSessionRunning(
       && msg.session_id !== get().activeSession
       && get().sessions.some(sess => sess.id === msg.session_id)) {
     get().loadSessions();
+  }
+}
+
+export function handleWakeupChanged(
+  msg: Extract<WSMessage, { type: 'wakeup_changed' }>,
+  get: Get,
+  set: Set,
+): void {
+  // Says nothing about the turn: a reply that streams goes on.
+  const apply = (sess: Session): Session => (sess.id === msg.session_id ? {
+    ...sess,
+    pending_wakeup_at: msg.pending_wakeup_at,
+    pending_wakeup_created_by_actor_id: msg.pending_wakeup_created_by_actor_id,
+    pending_wakeup_caused_by_actor_id: msg.pending_wakeup_caused_by_actor_id,
+  } : sess);
+  set(s => ({
+    sessions: s.sessions.map(apply),
+    searchResults: s.searchResults?.map(apply) ?? null,
+  }));
+  if (msg.session_id === get().activeSession) {
+    void get().loadWakeup(msg.session_id, !!msg.pending_wakeup_at);
   }
 }
 

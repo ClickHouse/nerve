@@ -1,8 +1,9 @@
 """Tests for session wakeups (the ``schedule_wakeup`` tool).
 
-Covers three layers:
+Covers four layers:
   * ``AgentEngine._wakeup_fire_at`` — delaySeconds clamping.
   * ``WakeupStore`` — persistence, de-dup, atomic claim, FK cascade.
+  * ``/api/sessions/{id}/wakeup`` — the read and the cancel of the web UI.
   * ``CronService._sweep_wakeups`` — firing due wakeups via engine.run,
     skipping busy sessions, and not double-firing.
 """
@@ -14,15 +15,21 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock
 from zoneinfo import ZoneInfo
 
+import httpx
 import pytest
 import pytest_asyncio
+from fastapi import FastAPI
 
 from nerve import notes
+from nerve.agent.agents import AgentRegistry
 from nerve.agent.engine import AgentEngine, _current_turn_options
 from nerve.cron.service import CronService, _wakeup_text
+from nerve.gateway.routes._deps import init_deps
+from nerve.gateway.routes.agents import router as agents_router
 from nerve.identity import Actor, attribution_for
 
 from tests.actor_rows import ensure_actor_row, ensure_system_principal
+from tests.conftest import TEST_ACTOR
 
 
 @pytest_asyncio.fixture
@@ -131,6 +138,22 @@ class TestWakeupStore:
         assert await seeded_db.list_pending_wakeups("s1") == []
 
     @pytest.mark.asyncio
+    async def test_cancel_one_takes_only_that_pending_wakeup(self, seeded_db):
+        old = await seeded_db.add_wakeup("s1", prompt="old", fire_at=_future())
+        new = await seeded_db.add_wakeup("s1", prompt="new", fire_at=_future())
+        assert await seeded_db.cancel_wakeup("s1", old) is False
+        assert await seeded_db.cancel_wakeup("other", new) is False
+        assert [w["id"] for w in await seeded_db.list_pending_wakeups("s1")] == [new]
+        assert await seeded_db.cancel_wakeup("s1", new) is True
+        assert await seeded_db.list_pending_wakeups("s1") == []
+
+    @pytest.mark.asyncio
+    async def test_cancel_one_leaves_a_fired_wakeup(self, seeded_db):
+        wid = await seeded_db.add_wakeup("s1", prompt="tick", fire_at=_past())
+        await seeded_db.claim_wakeup(wid)
+        assert await seeded_db.cancel_wakeup("s1", wid) is False
+
+    @pytest.mark.asyncio
     async def test_list_pending_scoping(self, seeded_db):
         await seeded_db.add_wakeup("s1", prompt="a", fire_at=_future())
         await seeded_db.add_wakeup("s2", prompt="b", fire_at=_future())
@@ -143,6 +166,91 @@ class TestWakeupStore:
         await seeded_db.db.execute("DELETE FROM sessions WHERE id = ?", ("s1",))
         await seeded_db.db.commit()
         assert await seeded_db.list_pending_wakeups() == []
+
+
+# --------------------------------------------------------------------------- #
+#  /api/sessions/{id}/wakeup — read and cancel                                 #
+# --------------------------------------------------------------------------- #
+
+class TestWakeupRoutes:
+    @pytest_asyncio.fixture
+    async def client(self, db, bypass_auth, monkeypatch):
+        await db.create_session("s1", source="web", actor=None)
+        await ensure_actor_row(db, TEST_ACTOR)
+        engine = AgentEngine.__new__(AgentEngine)
+        engine.db = db
+        engine.agents = AgentRegistry.for_tests()
+        init_deps(engine=engine, db=db)
+        self.cron = MagicMock()
+        monkeypatch.setattr("nerve.gateway.server._cron_service", self.cron)
+        self.broadcast = AsyncMock()
+        monkeypatch.setattr("nerve.agent.engine.broadcaster.broadcast", self.broadcast)
+        app = FastAPI()
+        app.include_router(agents_router)
+        bypass_auth(app)
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+            yield c
+
+    @pytest.mark.asyncio
+    async def test_reads_the_wakeup_of_the_session(self, client, db):
+        assert (await client.get("/api/sessions/s1/wakeup")).json() == {"wakeup": None}
+        fire_at = _future()
+        wid = await db.add_wakeup("s1", prompt="Check CI", reason="CI runs", fire_at=fire_at)
+        assert (await client.get("/api/sessions/s1/wakeup")).json() == {"wakeup": {
+            "id": wid, "kind": "wakeup", "fire_at": fire_at,
+            "reason": "CI runs", "prompt": "Check CI",
+        }}
+
+    @pytest.mark.asyncio
+    async def test_a_deferred_message_is_named_as_one(self, client, db):
+        await db.add_wakeup("s1", prompt="my text", reason="run-later", fire_at=_future())
+        wakeup = (await client.get("/api/sessions/s1/wakeup")).json()["wakeup"]
+        assert (wakeup["kind"], wakeup["reason"], wakeup["prompt"]) == ("run_later", "", "")
+
+    @pytest.mark.asyncio
+    async def test_cancel_removes_it_and_tells_the_clients_and_the_schedule(self, client, db):
+        wid = await db.add_wakeup("s1", prompt="tick", fire_at=_future())
+        response = await client.delete(f"/api/sessions/s1/wakeup/{wid}")
+        assert (response.status_code, response.json()) == (200, {"cancelled": True})
+        assert await db.list_pending_wakeups("s1") == []
+        channel, event = self.broadcast.await_args.args
+        assert channel == "__global__"
+        assert event == {
+            "type": "wakeup_changed", "session_id": "s1", "pending_wakeup_at": None,
+            "pending_wakeup_created_by_actor_id": None,
+            "pending_wakeup_caused_by_actor_id": None,
+        }
+        self.cron.notify_schedule_changed.assert_called_once_with()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("reason,kind", [("CI runs", "wakeup"), ("run-later", "run_later")])
+    async def test_cancel_records_who_did_it(self, client, db, reason, kind):
+        fire_at = _future()
+        wid = await db.add_wakeup("s1", prompt="tick", reason=reason, fire_at=fire_at)
+        await client.delete(f"/api/sessions/s1/wakeup/{wid}")
+        await client.delete(f"/api/sessions/s1/wakeup/{wid}")
+        (event,) = await db.get_session_events("s1", event_type="wakeup_cancelled")
+        assert event["details"] == {
+            "wakeup_id": wid, "fire_at": fire_at, "kind": kind,
+        }
+        assert event["actor_id"] == event["caused_by_actor_id"] == TEST_ACTOR.actor_id
+
+    @pytest.mark.asyncio
+    async def test_cancel_of_a_replaced_wakeup_keeps_the_new_one(self, client, db):
+        old = await db.add_wakeup("s1", prompt="old", fire_at=_future())
+        new = await db.add_wakeup("s1", prompt="new", fire_at=_future())
+        response = await client.delete(f"/api/sessions/s1/wakeup/{old}")
+        assert response.status_code == 409
+        assert response.json()["detail"]["code"] == "wakeup_not_pending"
+        assert [w["id"] for w in await db.list_pending_wakeups("s1")] == [new]
+        self.broadcast.assert_not_awaited()
+        self.cron.notify_schedule_changed.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_an_unknown_session_is_404(self, client):
+        assert (await client.get("/api/sessions/nope/wakeup")).status_code == 404
+        assert (await client.delete("/api/sessions/nope/wakeup/1")).status_code == 404
 
 
 # --------------------------------------------------------------------------- #
