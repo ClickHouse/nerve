@@ -3214,6 +3214,7 @@
             "session_not_found": "#/components/schemas/SessionNotFoundEvent",
             "session_running": "#/components/schemas/SessionRunningEvent",
             "session_status": "#/components/schemas/SessionStatusEvent",
+            "session_switched": "#/components/schemas/SessionSwitchedEvent",
             "session_updated": "#/components/schemas/SessionUpdatedEvent",
             "steer_delivered": "#/components/schemas/SteerDeliveredEvent",
             "stopped": "#/components/schemas/StoppedEvent",
@@ -3232,6 +3233,9 @@
         "oneOf": [
           {
             "$ref": "#/components/schemas/SessionStatusEvent"
+          },
+          {
+            "$ref": "#/components/schemas/SessionSwitchedEvent"
           },
           {
             "$ref": "#/components/schemas/SessionNotFoundEvent"
@@ -8494,6 +8498,26 @@
         ],
         "title": "SessionStopped"
       },
+      "SessionSwitchedEvent": {
+        "description": "The session that the socket follows now.",
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "type": {
+            "const": "session_switched",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "type"
+        ],
+        "title": "SessionSwitchedEvent",
+        "type": "object"
+      },
       "SessionUpdateRefusal": {
         "properties": {
           "code": {
@@ -11761,6 +11785,35 @@
           }
         },
         "summary": "Dismiss All Notifications"
+      }
+    },
+    "/api/notifications/{notification_id}": {
+      "get": {
+        "operationId": "get_notification_api_notifications__notification_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "notification_id",
+            "required": true,
+            "schema": {
+              "title": "Notification Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Notification"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Notification"
       }
     },
     "/api/notifications/{notification_id}/answer": {

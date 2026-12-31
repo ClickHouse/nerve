@@ -236,6 +236,12 @@ class SessionStatusEvent(SessionEvent):
     agents: AgentSnapshot
 
 
+class SessionSwitchedEvent(SessionEvent):
+    """The session that the socket follows now."""
+
+    type: Literal["session_switched"]
+
+
 class SessionNotFoundEvent(SessionEvent):
     type: Literal["session_not_found"]
     session_id: str = Field(description="The value that the client sent, unchanged")
@@ -510,6 +516,7 @@ class CronRunEvent(BaseModel):
 
 LiveEvent = Annotated[
     SessionStatusEvent
+    | SessionSwitchedEvent
     | SessionNotFoundEvent
     | PongEvent
     | UserMessageEvent

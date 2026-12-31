@@ -4108,7 +4108,9 @@ fresh.
 Session events go to the sockets bound to that session; the client drops
 those for another session. Events marked *global* go to every socket.
 [openapi.json](openapi.json) has the models of most events under
-`components.schemas`, and `LiveEvent` is their union.
+`components.schemas`, and `LiveEvent` is their union. Some events have no
+model, for example `agent_update`, so a client must skip a `type` that it does
+not know.
 
 ```typescript
 // Streaming token, thinking, tool calls and results of the orchestrator's
@@ -4183,6 +4185,7 @@ those for another session. Events marked *global* go to every socket.
 // no fork), the agent snapshot, and, when a turn runs, its last buffered
 // events (at most 10,000: the start of a long turn is not in them)
 { type: "session_status", session_id: "abc123", is_running: true, status: "active", serving_model: null, history_expired: false, buffered_events?: [...], agents: AgentSnapshot }
+// The session that this socket follows: at connect, and after a switch_session
 { type: "session_switched", session_id: "abc123" }
 // The answer to a switch_session that names a session that does not exist: a
 // link that outlived its session, or a session deleted in another tab. The

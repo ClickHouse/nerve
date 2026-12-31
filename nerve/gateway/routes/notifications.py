@@ -176,7 +176,7 @@ async def delete_silence(silence_id: str, actor: Actor = Depends(require_auth)):
     return {"silence_id": silence_id, "deleted": True}
 
 
-@router.get("/api/notifications/{notification_id}")
+@router.get("/api/notifications/{notification_id}", responses={200: {"model": Notification}})
 async def get_notification(notification_id: str):
     deps = get_deps()
     notif = await deps.db.get_notification(notification_id)
