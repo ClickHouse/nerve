@@ -20,9 +20,12 @@ import contextlib
 import logging
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Coroutine
 from uuid import uuid4
+
+from nerve.utils.time import utc_now
 
 if TYPE_CHECKING:
     from nerve.identity import Actor
@@ -80,6 +83,9 @@ class PendingInteraction:
     #: The ``interaction_type`` the UI was sent (``question``, ``plan_exit``,
     #: one of :data:`APPROVAL_KINDS`, …).
     interaction_type: str = ""
+    #: When the wait started, and when it ends without an answer.
+    asked_at: datetime = field(default_factory=utc_now)
+    expires_at: datetime | None = None
     #: The actor of the connection that sent the answer, when the channel
     #: names one (the web chat does).
     answered_by: "Actor | None" = None
@@ -267,11 +273,13 @@ class InteractiveToolHandler:
         ``agent`` names the sub-agent that asked (``None``: the
         orchestrator)."""
         interaction_id = str(uuid4())
+        wait_timeout = INTERACTION_TIMEOUT if timeout is None else max(0.1, timeout)
         pending = PendingInteraction(
             interaction_id=interaction_id,
             tool_name=tool_name,
             tool_input=tool_input,
             interaction_type=interaction_type,
+            expires_at=utc_now() + timedelta(seconds=wait_timeout),
         )
         self._pending[interaction_id] = pending
 
@@ -298,7 +306,6 @@ class InteractiveToolHandler:
 
         try:
             try:
-                wait_timeout = INTERACTION_TIMEOUT if timeout is None else max(0.1, timeout)
                 await asyncio.wait_for(pending.event.wait(), timeout=wait_timeout)
             except asyncio.TimeoutError:
                 logger.warning(
@@ -485,6 +492,11 @@ def get_handler(session_id: str) -> InteractiveToolHandler | None:
     return _handlers.get(session_id)
 
 
+def get_pending() -> dict[str, list[PendingInteraction]]:
+    """What each session that is paused waits for, oldest first."""
+    return {sid: handler.pending() for sid, handler in _handlers.items() if handler.has_pending}
+
+
 def get_awaiting_ids() -> set[str]:
     """Return session IDs currently paused waiting for user input.
 
@@ -492,7 +504,7 @@ def get_awaiting_ids() -> set[str]:
     the REST sessions list uses it so a freshly-loaded UI shows the
     "waiting for input" indicator without relying on the live broadcast.
     """
-    return {sid for sid, handler in _handlers.items() if handler.has_pending}
+    return set(get_pending())
 
 
 # The Nerve tool calls that wait on purpose (session_wait), by session.
