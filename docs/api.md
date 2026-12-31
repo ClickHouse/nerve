@@ -1042,7 +1042,7 @@ times and is snoozed again expires at `redeliver_at`.
 Dismisses a pending notification of any type and records the signed-in
 person in `dismissed_by_actor_id`. Answers `{notification_id, dismissed: true}`,
 or `409` when there is no such row, it is not pending, or an answer to the
-approval is already running. Every dismissal sends a
+approval is already running. Every dismissal with this route sends a
 `notification_dismissed` event.
 
 A question or an approval ends without an answer, as at expiry: the Telegram
@@ -1171,7 +1171,7 @@ Each row of this list, and of the archived, system and search lists, has an `att
 |---|---|---|
 | `questions` | integer | Pending `ask_user` questions of the session. |
 | `approvals` | integer | Pending approvals (`propose_action`) of the session. |
-| `plans` | integer | Pending plans that the session proposed. |
+| `plans` | integer | Pending plans that the session proposed in the last `sessions.plan_attention_days` days (default 7, `0` = no limit). [`GET /api/plans`](#plans) also has the older ones. |
 | `awaiting_input` | boolean | A question inside a running turn (equal to `awaiting_input` of the row). |
 | `review` | boolean | The newest review loop of the session waits for a decision. |
 
@@ -1218,6 +1218,10 @@ Create a new session.
 Request:  { "title": "My Session", "model": "claude-opus-5-6", "effort": "medium" }
 Response: { "id": "a1b2c3d4", "title": "My Session", "source": "web", "effort": "medium", "created_by_actor_id": "…", "caused_by_actor_id": "…" }
 ```
+
+`backend` and `model` take the values of [`GET /api/models`](#models). Without
+`backend`, the session uses `agent.backend`, and without `model`, the default
+model of its backend.
 
 `effort` is the session's reasoning effort: `low`, `medium`, `high`, `xhigh`
 or `max`. Omitted or `null` means Default: `agent.effort`, or
@@ -1598,6 +1602,88 @@ runtime no longer has it, or its backend takes no side question) or `busy`
 (three questions of the session run already); `502` `failed` (the runtime
 reported an error or gave no answer within 2 minutes); `503`
 `not_accepting_turns` (Nerve shuts down).
+
+### Models
+
+#### `GET /api/models`
+
+The backends of this agent and the models that a person can select.
+
+```json
+Response: {
+  "default": "claude-opus-5-6",
+  "defaults": { "claude": "claude-opus-5-6", "codex": "gpt-6-astra", "antigravity": "gemini-4-neon" },
+  "models": [
+    { "id": "claude-opus-5-6", "provider": "anthropic", "backend": "claude" },
+    { "id": "claude-haiku-5-5", "provider": "anthropic", "backend": "claude" }
+  ],
+  "backends": {
+    "default": "claude",
+    "options": [
+      { "id": "claude", "label": "Claude", "model": "claude-opus-5-6", "models": ["claude-opus-5-6", "claude-haiku-5-5"],
+        "available": true, "fork": true, "context_window": true, "compact": true, "side_question": true },
+      { "id": "codex", "label": "Codex", "model": "gpt-6-astra", "models": ["gpt-6-astra"],
+        "available": false, "reason": "Codex is not authenticated. ...",
+        "fork": true, "context_window": false, "compact": true, "side_question": true,
+        "daybreak_programs": {}, "persistent_models": [] }
+    ],
+    "diagnostics": { "codex": { ... }, "antigravity": { ... } }
+  },
+  "effort_default": "xhigh",
+  "effort_levels": { "claude-opus-5-6": ["low", "medium", "high", "xhigh", "max"], ... },
+  "context_window_default": null,
+  "ollama": { "enabled": false, "routable": false, "available": false }
+}
+```
+
+| Field | Value |
+|---|---|
+| `models` | The models of the available backends: first Claude, then Codex, Antigravity and Ollama. `provider` is `anthropic`, `openai`, `google` or `ollama`. `backend` is `claude`, `codex` or `antigravity`. An Ollama model has the backend `claude` |
+| `defaults` | The default model of each of the three backends, also of a backend that is not available or not in `options` |
+| `default` | The default Claude model, the same as `defaults.claude` |
+| `backends.default` | The backend of `agent.backend`, or `claude` when that backend is not available |
+| `backends.options` | One object for each backend, see below |
+| `backends.diagnostics` | The result of the last check of Codex and of Antigravity, for a diagnostics page. The keys change with the backend and its state |
+| `effort_default` | The effort of a chat without its own effort (`agent.effort`) |
+| `effort_levels` | The effort levels of each Claude model, the weakest first. `[]` for an Ollama model, which has no effort. A model that is not in the object (Codex, Antigravity) takes each level |
+| `context_window_default` | The context window of a chat without its own, in tokens (`agent.context_window`), or `null` when the runtime selects it |
+| `ollama` | `enabled`: Ollama is on in the configuration. `routable`: the proxy that it needs is on too. `available`: the Ollama server gave at least one model |
+
+Fields of an object in `backends.options`:
+
+| Field | Value |
+|---|---|
+| `id`, `label` | `claude`, `codex` or `antigravity`, and the name to show |
+| `model` | The default model of the backend |
+| `models` | The model ids of the backend, without the Ollama models. The list is not empty when the backend is not available |
+| `available` | Whether a session can start. Always `true` for `claude`, which the server does not check |
+| `reason` | Why the backend is not available, else `null`. `claude` does not have this key |
+| `fork`, `compact`, `side_question`, `context_window` | Whether a chat on this backend can be forked, can be compacted, takes a side question, and takes its own context window |
+| `daybreak_programs` | Only `codex`: an object from model id to its [Daybreak](config.md#daybreak-per-chat-switch) program |
+| `persistent_models` | Only `codex`: the models that take the effort `persistent` |
+
+**A backend that is not available** is not an error of this request. The
+backend stays in `backends.options` with `available: false` and a `reason`, and
+`models` has none of its models. `codex` is always in `options`. `antigravity`
+is there only when its SDK is installed, or when `agent.backend` or
+`agent.cron_backend` selects it.
+
+**The default model** is `defaults[backends.default]`, on the backend
+`backends.default`. Do not use `default` for this: it is always a Claude model.
+A request that names no backend uses `agent.backend`, also when that backend is
+not available and `backends.default` is `claude`. To get the default of this
+response in each case, send its `backend` and `model`.
+
+**To select a model**, send its `id` as `model` and its `backend` as `backend`
+to [`POST /api/sessions`](#post-apisessions) or to
+[`POST /api/plans/{id}/approve`](#post-apiplansidapprove). An unknown backend,
+or a model that Codex or Antigravity does not have, gives `400`. A backend that
+is not available gives `503`. The server does not check a Claude model: with an
+unknown one, the turn fails. `PATCH /api/sessions/{id}` takes a `model` of the
+session's backend and no `backend`, because a session keeps its backend.
+
+The server keeps the result of a backend check for 60 seconds. A request that
+starts a new check can take some seconds.
 
 ### Modified Files
 
@@ -2044,6 +2130,234 @@ leaves the plan closed (see [plans.md](plans.md#closing-the-task)).
 Request:  { "status": "in_progress", "before_id": "2026-03-01-a", "after_id": "2026-03-01-b" }
 Response: { "task": { "id": "...", "status": "in_progress", "position": 3072.0, ... } }
 ```
+
+### Plans
+
+An agent proposes a plan for a task, and a person approves it, asks for
+changes or declines it. See [plans.md](plans.md) for the agent's tools and the
+rules. These plans are not the plan mode of a chat (`ExitPlanMode`).
+
+#### `GET /api/plans?status=&task_id=`
+
+At most 100 plans, the newest `created_at` first. There is no paging. `status`
+takes one status, and `task_id` gives the plans of one task. A value that does
+not exist gives an empty list. Each row has the full text of its plan, so the
+response can be large.
+
+```json
+Response: { "plans": [{
+  "id": "plan-3f9a1c2b", "task_id": "2026-03-01-dark-mode", "task_title": "Add dark mode",
+  "session_id": "a1b2c3d4", "impl_session_id": null,
+  "status": "pending", "plan_type": "generic", "version": 2, "parent_plan_id": "plan-7be204d1",
+  "summary": "Adds a dark mode switch to the settings page.\nOne PR.", "content": "# Dark mode\n\n1. ...",
+  "feedback": null, "model": "",
+  "created_at": "2026-03-01T10:00:00.000000+00:00", "created_by_actor_id": "…", "caused_by_actor_id": "…",
+  "reviewed_at": null, "reviewed_by_actor_id": null, "reviewed_caused_by_actor_id": null
+}] }
+```
+
+Each row has all of these fields. Times are ISO 8601 in UTC. Actor ids are for
+[`GET /api/actors`](#actors).
+
+| Field | Type | Value |
+|---|---|---|
+| `id` | string | `plan-…` |
+| `task_id` | string | The task of the plan |
+| `task_title` | string or `null` | The title of that task. `null` when the task does not exist |
+| `session_id` | string or `null` | The session that wrote this version, or `null` when none is recorded. The session can be archived or deleted |
+| `impl_session_id` | string or `null` | The session that implements the plan. `null` before the approval. It can be the session that proposed the plan (`plan_approve` with `implement_here`). The session can be deleted |
+| `status` | string | See the table below |
+| `plan_type` | string | `generic`, `skill-create` or `skill-update`. An agent can write another text: treat it as `generic` |
+| `version` | integer | `1` for the first plan of the task. Each later plan of the task has a higher number |
+| `parent_plan_id` | string or `null` | The plan that this version replaced. `null` for a new proposal, also when its `version` is more than 1 |
+| `summary` | string or `null` | Plain text from the agent, at most 400 characters. It can have line breaks. `null` when the agent gave none |
+| `content` | string | The plan as Markdown |
+| `feedback` | string or `null` | See below |
+| `model` | string | Always `""`: Nerve does not record which model wrote the plan |
+| `created_at` | string | When this version was written |
+| `created_by_actor_id`, `caused_by_actor_id` | string or `null` | Who wrote this version (usually the system principal) and on whose behalf |
+| `reviewed_at` | string or `null` | The time of the approval or the decline. A request for changes does not set it |
+| `reviewed_by_actor_id`, `reviewed_caused_by_actor_id` | string or `null` | Who made the last decision (approval, decline or request for changes) and on whose behalf. `null` without a decision, and for a decision from Telegram |
+
+| `status` | Meaning |
+|---|---|
+| `pending` | The plan waits for a decision. Only a pending plan can be approved, revised or declined |
+| `implementing` | The plan is approved and its task is not closed. This does not say that work runs: read `impl_session` |
+| `done` | The plan was approved and its task is closed |
+| `failed` | The first turn of the implementation failed. It becomes `done` when the implementation session closes the task later |
+| `declined` | The plan was declined |
+| `superseded` | A newer version replaced the plan |
+| `closed` | The task was closed while the plan was `pending`. It becomes `pending` again when a person opens the task again (see [Closing the task](plans.md#closing-the-task)) |
+| `approved` | Nerve does not write this status. Only a `PATCH` can set it |
+
+`feedback` has three meanings:
+
+- **`pending`**: the last request for changes. The agent did not send a new
+  version yet.
+- **`declined`**: the reason. When the person gave no reason, the last request
+  for changes stays there.
+- **`superseded`**: what the agent changed. This text replaces the request of
+  the person. When the agent gave no text, the request stays there.
+
+In each other status it is the last request for changes. It is `null` when
+nobody wrote one, and a new version starts with `null`.
+
+#### `GET /api/plans/{id}`
+
+One row with the same fields, and `impl_session`: the current state of the
+implementation session. `404` (`Plan not found`) when there is no such plan.
+
+```json
+"impl_session": { "id": "impl-5c2e9a1f", "title": "Implement: Add dark mode", "updated_at": "…", "is_running": false, "awaiting_input": false, "parked": true }
+```
+
+`impl_session` is `null` when `impl_session_id` is `null` or that session was
+deleted. Its `title` can be `null`.
+
+| Field | `true` when |
+|---|---|
+| `is_running` | A turn of the session runs |
+| `awaiting_input` | The turn waits for an answer or a decision of a person in the chat |
+| `parked` | A wake-up is scheduled or background work runs. It can also be `true` while a turn runs, so read `is_running` first |
+
+When all three are `false` and the plan is `implementing`, no work runs: the
+turn ended and the task is open. For a moment after an approval, all three are
+also `false`, until the first turn starts.
+
+#### `GET /api/tasks/{id}/plans`
+
+All plans of the task, the highest `version` first, without a limit. The rows
+have no `task_title` and no `impl_session`. A task that does not exist gives an
+empty list, not `404`.
+
+```json
+Response: { "plans": [{ "id": "plan-3f9a1c2b", "version": 2, "parent_plan_id": "plan-7be204d1", "status": "pending", ... },
+                      { "id": "plan-7be204d1", "version": 1, "parent_plan_id": null, "status": "superseded", ... }] }
+```
+
+#### `POST /api/plans/{id}/approve`
+
+Approves a pending plan as the signed-in person, and starts a new session that
+implements it.
+
+```json
+Request:  (no body)
+Request:  { "backend": "codex", "model": "gpt-6-astra" }
+Response: { "plan_id": "plan-3f9a1c2b", "impl_session_id": "impl-5c2e9a1f" }
+```
+
+Without a body, the session uses `agent.backend` and the default model of that
+backend. To select a model, send `backend` and `model` together, as
+[`GET /api/models`](#models) gives them. The selection is for this session only.
+
+- **Plan**: `implementing`, with `impl_session_id`, `reviewed_at` and the
+  reviewer.
+- **Task**: `in_progress`, also when it was `done`, with a note that links to
+  the plan and the session.
+- **Notifications**: the pending notification of the plan becomes `dismissed`,
+  without an event.
+- **Chats**: a new session with the title `Implement: <task title>` and the
+  `trigger` `plan`. The response comes before its first turn. The session that
+  proposed the plan gets no message.
+
+Two problems show only after the response:
+
+- The first turn fails: the plan becomes `failed`. This is also the result of
+  a Claude model that does not exist, because the server does not check it, and
+  of a request without a body when `agent.backend` is not available.
+- Nerve shuts down before the first turn: the plan is `pending` again, with
+  `impl_session_id` `null`. The task stays `in_progress`, the notification stays
+  dismissed, and no event goes out.
+
+| Status | `detail` | When |
+|---|---|---|
+| `400` | `Select both a backend and a model.` | The body has only one of the two, or one is empty |
+| `400` | Names the backend or the model | The backend does not exist, or Codex or Antigravity does not have the model |
+| `404` | `Plan not found` or `Task not found` | There is no such plan, or its task does not exist |
+| `409` | Names the status of the plan | The plan is not `pending`, for example because another person decided first |
+| `503` | `<Backend> is unavailable: <reason>` | The selected backend is not available |
+| `503` | `Nerve is shutting down and did not run this message. Send it again when Nerve is back.` | The engine drains |
+
+A request that gets one of these errors changes nothing.
+
+#### `POST /api/plans/{id}/revise`
+
+Sends a request for changes to the session that proposed the plan.
+
+```json
+Request:  { "feedback": "Split the change in two PRs." }
+Response: { "plan_id": "plan-3f9a1c2b", "task_id": "2026-03-01-dark-mode", "session_id": "a1b2c3d4", "status": "revision_requested" }
+```
+
+- **Plan**: stays `pending`, with the request in `feedback` and the person as
+  the reviewer. All three decisions stay possible.
+- **Task**: a note with the start of the request. The status does not change.
+- **Notifications**: the notification of the plan stays `pending`.
+- **Chats**: the session in `session_id` gets the request as a message and runs
+  a turn, after a turn that already runs there. This is the session that
+  proposed the plan. An archived session is unarchived first. When that session
+  was deleted or is not recorded, it is `cron:task-planner`.
+
+The agent answers with a new version, which is a new row with its own `id`. The
+new row is `pending` and has the old `id` in `parent_plan_id`. The old row
+becomes `superseded`. The task moves to `plan_review` (from `pending`, `backlog`
+or `in_progress`), and a new notification replaces the old one. To find the new
+version, look for the old `id` in `parent_plan_id` of
+`GET /api/tasks/{id}/plans`. An agent can also end its turn without a new
+version.
+
+| Status | `detail` | When |
+|---|---|---|
+| `400` | `Feedback is required` | `feedback` is empty or has only spaces. Without the key: `422` |
+| `404` | `Plan not found` or `Task not found` | As for the approval |
+| `409` | Names the status of the plan | The plan is not `pending` |
+| `503` | `Nerve is shutting down and did not run this message. Send it again when Nerve is back.` | The engine drains. The request is not stored |
+
+#### `PATCH /api/plans/{id}`
+
+Declines a pending plan and closes its task. `feedback` is the reason and is
+optional.
+
+```json
+Request:  { "status": "declined", "feedback": "We do not need this now." }
+Response: { "plan_id": "plan-3f9a1c2b", "updated": true }
+```
+
+- **Plan**: `declined`, with `reviewed_at`, the reviewer and the reason.
+- **Task**: `done`, with a note that has the reason.
+- **Notifications**: the pending notification of the plan becomes `dismissed`,
+  without an event.
+- **Chats**: no session gets a message.
+
+`404` and `409` are the same as for the approval. A decline also works while the
+engine drains.
+
+Use this route only to decline. Another `status`, or `feedback` alone, is
+written to the row as it is: the server does not check the value or that the
+plan is `pending`, starts no session, does not change the task and sends no
+event. It answers `409` only when the status changed during the request.
+
+#### Events for plans
+
+There is no event for a plan. Read the plan again after these events, which go
+to every socket (see [Server → Client](#server--client)), and after a
+reconnect:
+
+| Event | What it can mean |
+|---|---|
+| `task_updated` with the plan's `task_id` in `task.id` | A proposal, a new version, a decision, a failed first turn, or a task that was closed or opened again. Other changes of the task send it too |
+| `notification` with `plan_id` and `task_id` in `metadata` | A plan or a new version waits for review |
+| `session_running`, `session_awaiting_input` or `session_agents` with the plan's `impl_session_id` in `session_id` | `impl_session` changed |
+
+The plan is written before its event goes out.
+
+Nerve dismisses the notification of a plan at an approval, at a decline, when a
+new version comes and when the task is closed. It sends no
+`notification_dismissed` event for this. An approval and a decline do it after
+the `task_updated` event, so read the notifications again after the response.
+
+The events `plan_update` and `plan_summary` are about the plan mode of a chat,
+not about these plans.
 
 ### Workflow Runs
 
