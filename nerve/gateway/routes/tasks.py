@@ -312,10 +312,10 @@ async def task_board(
     """Every lane in one round trip: statuses + their ordered tasks.
 
     The board needs one page of each configured status plus that status's
-    full count. Fetching it here rather than as N parallel filtered calls
-    keeps the lanes consistent with each other (a task that moves mid-load
-    can't appear in two lanes or neither) and keeps the client from having
-    to know the status list before it can start fetching.
+    full count. Fetching it here rather than as N filtered calls keeps the
+    client from having to know the status list before it can start fetching.
+    The lanes are read one after the other, so a task that moves in that
+    time can be in two of them, or in none.
 
     ``q`` searches server-side, per lane. It has to happen here rather than
     as a client-side filter over the loaded cards: a lane is paginated, so

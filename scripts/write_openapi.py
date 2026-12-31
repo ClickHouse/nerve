@@ -22,9 +22,12 @@ from pydantic import BaseModel
 FILE = Path(__file__).resolve().parents[1] / "docs" / "openapi.json"
 
 
-def answer_models(route: APIRoute) -> dict[int | str, type[BaseModel]]:
-    """The model of each answer of the route that has one, by status code."""
-    models = {status: answer.get("model") for status, answer in route.responses.items()}
+def answer_models(route: APIRoute) -> dict[int, type[BaseModel]]:
+    """The model of each answer of the route that has one, by status code.
+
+    A route names each code: ``4XX`` and ``default`` raise.
+    """
+    models = {int(status): answer.get("model") for status, answer in route.responses.items()}
     if route.response_model:
         models[route.status_code or 200] = route.response_model
     return {

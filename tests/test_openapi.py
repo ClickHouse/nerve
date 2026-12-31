@@ -23,7 +23,7 @@ class Answer(BaseModel):
     detail: Part
 
 
-@pytest.mark.parametrize("status", [200, 409])
+@pytest.mark.parametrize("status", [200, 409, "409"])
 @pytest.mark.parametrize(("part", "field"), [
     ({}, "detail.count"),
     ({"count": "1"}, "detail.count"),
@@ -35,7 +35,7 @@ def test_an_answer_that_does_not_fit_its_model_fails(status, part, field):
 
     @app.get("/parts/{part_id}", responses={status: {"model": Answer}})
     async def get_part(part_id: str):
-        if status == 409:
+        if int(status) == 409:
             raise HTTPException(409, detail=part)
         return {"detail": part}
 
