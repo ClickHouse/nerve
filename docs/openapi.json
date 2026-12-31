@@ -883,8 +883,16 @@
             "type": "string"
           },
           "answered_by_actor": {
-            "title": "Answered By Actor",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Answered By Actor"
           },
           "client_msg_id": {
             "title": "Client Msg Id",
@@ -962,19 +970,35 @@
       "AutoTurnEvent": {
         "properties": {
           "more": {
-            "title": "More",
-            "type": "integer"
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "More"
           },
           "session_id": {
             "title": "Session Id",
             "type": "string"
           },
           "triggers": {
-            "items": {
-              "$ref": "#/components/schemas/AutoTurnTrigger"
-            },
-            "title": "Triggers",
-            "type": "array"
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/AutoTurnTrigger"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Triggers"
           },
           "type": {
             "const": "auto_turn",
@@ -2093,16 +2117,40 @@
       "DoneEvent": {
         "properties": {
           "context_tokens": {
-            "title": "Context Tokens",
-            "type": "integer"
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Context Tokens"
           },
           "max_context_tokens": {
-            "title": "Max Context Tokens",
-            "type": "integer"
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Max Context Tokens"
           },
           "num_turns": {
-            "title": "Num Turns",
-            "type": "integer"
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Num Turns"
           },
           "session_id": {
             "title": "Session Id",
@@ -2114,10 +2162,18 @@
             "type": "string"
           },
           "usage": {
-            "additionalProperties": true,
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
             "description": "The token counts of the turn, as the runtime gives them",
-            "title": "Usage",
-            "type": "object"
+            "title": "Usage"
           }
         },
         "required": [
@@ -2138,6 +2194,7 @@
                 "type": "null"
               }
             ],
+            "default": null,
             "description": "Only when Nerve refused a message. A running turn goes on",
             "title": "Client Msg Id"
           },
@@ -3161,6 +3218,7 @@
                 "type": "null"
               }
             ],
+            "default": null,
             "title": "Answered At"
           },
           "answered_by": {
@@ -3168,25 +3226,57 @@
             "type": "string"
           },
           "answered_by_actor": {
-            "title": "Answered By Actor",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Answered By Actor"
           },
           "approval_status": {
-            "enum": [
-              "answered",
-              "snoozed"
+            "anyOf": [
+              {
+                "enum": [
+                  "answered",
+                  "snoozed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
             ],
-            "title": "Approval Status",
-            "type": "string"
+            "default": null,
+            "title": "Approval Status"
           },
           "dispatch_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
             "description": "Empty when the action worked",
-            "title": "Dispatch Error",
-            "type": "string"
+            "title": "Dispatch Error"
           },
           "dispatch_ok": {
-            "title": "Dispatch Ok",
-            "type": "boolean"
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Dispatch Ok"
           },
           "notification_id": {
             "title": "Notification Id",
@@ -3197,8 +3287,16 @@
             "type": "string"
           },
           "snooze_until": {
-            "title": "Snooze Until",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Snooze Until"
           },
           "type": {
             "const": "notification_answered",
@@ -3306,9 +3404,17 @@
             "type": "string"
           },
           "metadata": {
-            "additionalProperties": true,
-            "title": "Metadata",
-            "type": "object"
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Metadata"
           },
           "notification_id": {
             "title": "Notification Id",
@@ -3324,12 +3430,20 @@
             "type": "string"
           },
           "option_labels": {
-            "additionalProperties": {
-              "type": "string"
-            },
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
             "description": "The text of the button for each option of an approval",
-            "title": "Option Labels",
-            "type": "object"
+            "title": "Option Labels"
           },
           "options": {
             "anyOf": [
@@ -3350,48 +3464,120 @@
             "type": "string"
           },
           "redelivered": {
-            "const": true,
-            "title": "Redelivered",
-            "type": "boolean"
+            "anyOf": [
+              {
+                "const": true,
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Redelivered"
           },
           "redelivery_count": {
-            "title": "Redelivery Count",
-            "type": "integer"
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Redelivery Count"
           },
           "session_id": {
             "title": "Session Id",
             "type": "string"
           },
           "silence_pattern": {
-            "title": "Silence Pattern",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Silence Pattern"
           },
           "silence_reason": {
-            "title": "Silence Reason",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Silence Reason"
           },
           "silenced": {
-            "const": true,
-            "title": "Silenced",
-            "type": "boolean"
+            "anyOf": [
+              {
+                "const": true,
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Silenced"
           },
           "silenced_by": {
-            "title": "Silenced By",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Silenced By"
           },
           "silent": {
-            "const": true,
-            "title": "Silent",
-            "type": "boolean"
+            "anyOf": [
+              {
+                "const": true,
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Silent"
           },
           "target_id": {
-            "title": "Target Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Target Id"
           },
           "target_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
             "description": "What an approval acts on, with target_id for which one",
-            "title": "Target Kind",
-            "type": "string"
+            "title": "Target Kind"
           },
           "title": {
             "title": "Title",
@@ -4500,11 +4686,19 @@
             "type": "array"
           },
           "removed": {
-            "items": {
-              "$ref": "#/components/schemas/QueueRemoval"
-            },
-            "title": "Removed",
-            "type": "array"
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/QueueRemoval"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Removed"
           },
           "session_id": {
             "title": "Session Id",
@@ -4935,7 +5129,15 @@
             "$ref": "#/components/schemas/ReviewLoop"
           },
           "message": {
-            "$ref": "#/components/schemas/ReviewLoopMessage"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReviewLoopMessage"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           },
           "session_id": {
             "anyOf": [
@@ -5026,6 +5228,7 @@
                 "type": "null"
               }
             ],
+            "default": null,
             "title": "Parent Session Id"
           },
           "session_id": {
@@ -5141,13 +5344,21 @@
             "$ref": "#/components/schemas/AgentSnapshot"
           },
           "buffered_events": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
             "description": "Only while a turn runs: its last events, at most 10,000, also those that have no model. Changes of agents and of the queue are not in it: agents has their state",
-            "items": {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            "title": "Buffered Events",
-            "type": "array"
+            "title": "Buffered Events"
           },
           "history_expired": {
             "title": "History Expired",
@@ -6897,15 +7108,31 @@
             "type": "boolean"
           },
           "mcp_app_result": {
-            "additionalProperties": true,
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
             "description": "An MCP CallToolResult, only for a call with an mcp_app",
-            "title": "Mcp App Result",
-            "type": "object"
+            "title": "Mcp App Result"
           },
           "message_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
             "description": "The stored message of the call, only in a synced Codex thread",
-            "title": "Message Id",
-            "type": "integer"
+            "title": "Message Id"
           },
           "result": {
             "title": "Result",
@@ -6950,7 +7177,15 @@
             "type": "object"
           },
           "mcp_app": {
-            "$ref": "#/components/schemas/McpApp"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/McpApp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           },
           "session_id": {
             "title": "Session Id",

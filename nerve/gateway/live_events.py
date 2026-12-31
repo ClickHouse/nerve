@@ -3,15 +3,15 @@
 Nerve builds an event as a dict and does not use these models.
 scripts/write_openapi.py writes them into docs/openapi.json, and
 tests/conftest.py checks that each event that Nerve sends fits its model. An
-event without a model is not in ``LiveEvent``. A field with ``MISSING`` is not
-in each event.
+event without a model is not in ``LiveEvent``. A field with a default is not in
+each event.
 """
 
 from __future__ import annotations
 
 from typing import Annotated, Any, Literal
 
-from pydantic import MISSING, BaseModel, BeforeValidator, Field, StrictBool, TypeAdapter
+from pydantic import BaseModel, BeforeValidator, Field, StrictBool, TypeAdapter
 
 from nerve.agent.agents.model import AgentKind, AgentStatus, Attention, EndReason
 from nerve.gateway.routes.tasks import Task
@@ -245,8 +245,8 @@ class SessionStatusEvent(SessionEvent):
     status: Literal["created", "active", "idle", "stopped", "archived", "error", "unknown"]
     serving_model: str | None
     history_expired: bool
-    buffered_events: list[dict[str, Any]] | MISSING = Field(
-        MISSING,
+    buffered_events: list[dict[str, Any]] | None = Field(
+        None,
         description=(
             "Only while a turn runs: its last events, at most 10,000, also those that have no "
             "model. Changes of agents and of the queue are not in it: agents has their state"
@@ -287,7 +287,7 @@ class AnswerInjectedEvent(SessionEvent):
     title: str
     answer: str
     answered_by: str
-    answered_by_actor: str | MISSING = MISSING
+    answered_by_actor: str | None = None
     content: str
     actor_id: str | None
     client_msg_id: str
@@ -308,7 +308,7 @@ class ToolUseEvent(SessionEvent):
     tool: str
     input: dict[str, Any]
     tool_use_id: str | None
-    mcp_app: McpApp | MISSING = MISSING
+    mcp_app: McpApp | None = None
 
 
 class ToolResultEvent(SessionEvent):
@@ -316,11 +316,11 @@ class ToolResultEvent(SessionEvent):
     tool_use_id: str | None
     result: str
     is_error: bool
-    mcp_app_result: dict[str, Any] | MISSING = Field(
-        MISSING, description="An MCP CallToolResult, only for a call with an mcp_app",
+    mcp_app_result: dict[str, Any] | None = Field(
+        None, description="An MCP CallToolResult, only for a call with an mcp_app",
     )
-    message_id: int | MISSING = Field(
-        MISSING, description="The stored message of the call, only in a synced Codex thread",
+    message_id: int | None = Field(
+        None, description="The stored message of the call, only in a synced Codex thread",
     )
 
 
@@ -332,12 +332,12 @@ class ToolOutputEvent(SessionEvent):
 
 class DoneEvent(SessionEvent):
     type: Literal["done"]
-    usage: dict[str, Any] | MISSING = Field(
-        MISSING, description="The token counts of the turn, as the runtime gives them",
+    usage: dict[str, Any] | None = Field(
+        None, description="The token counts of the turn, as the runtime gives them",
     )
-    max_context_tokens: int | MISSING = MISSING
-    num_turns: int | MISSING = MISSING
-    context_tokens: int | MISSING = MISSING
+    max_context_tokens: int | None = None
+    num_turns: int | None = None
+    context_tokens: int | None = None
 
 
 class StoppedEvent(SessionEvent):
@@ -350,15 +350,15 @@ class ErrorEvent(SessionEvent):
         description="When Nerve refused a message, the value that the client sent, unchanged",
     )
     error: str
-    client_msg_id: str | None | MISSING = Field(
-        MISSING, description="Only when Nerve refused a message. A running turn goes on",
+    client_msg_id: str | None = Field(
+        None, description="Only when Nerve refused a message. A running turn goes on",
     )
 
 
 class AutoTurnEvent(SessionEvent):
     type: Literal["auto_turn"]
-    triggers: list[AutoTurnTrigger] | MISSING = MISSING
-    more: int | MISSING = MISSING
+    triggers: list[AutoTurnTrigger] | None = None
+    more: int | None = None
 
 
 class WakeupEvent(SessionEvent):
@@ -382,7 +382,7 @@ class QueueUpdateEvent(SessionEvent):
     type: Literal["queue_update"]
     queue: list[QueueEntryView]
     steering: list[SteeringEntryView]
-    removed: list[QueueRemoval] | MISSING = MISSING
+    removed: list[QueueRemoval] | None = None
 
 
 class InteractionEvent(SessionEvent):
@@ -421,7 +421,7 @@ class SessionUpdatedEvent(SessionEvent):
 
 class SessionCreatedEvent(SessionEvent):
     type: Literal["session_created"]
-    parent_session_id: str | None | MISSING = MISSING
+    parent_session_id: str | None = None
 
 
 class SessionRunningEvent(SessionEvent):
@@ -460,21 +460,21 @@ class NotificationEvent(SessionEvent):
     body: str
     priority: str
     options: list[str] | None
-    option_labels: dict[str, str] | MISSING = Field(
-        MISSING, description="The text of the button for each option of an approval",
+    option_labels: dict[str, str] | None = Field(
+        None, description="The text of the button for each option of an approval",
     )
-    target_kind: str | MISSING = Field(
-        MISSING, description="What an approval acts on, with target_id for which one",
+    target_kind: str | None = Field(
+        None, description="What an approval acts on, with target_id for which one",
     )
-    target_id: str | MISSING = MISSING
-    metadata: dict[str, Any] | MISSING = MISSING
-    silent: OnlyTrue | MISSING = MISSING
-    redelivered: OnlyTrue | MISSING = MISSING
-    redelivery_count: int | MISSING = MISSING
-    silenced: OnlyTrue | MISSING = MISSING
-    silenced_by: str | MISSING = MISSING
-    silence_reason: str | MISSING = MISSING
-    silence_pattern: str | MISSING = MISSING
+    target_id: str | None = None
+    metadata: dict[str, Any] | None = None
+    silent: OnlyTrue | None = None
+    redelivered: OnlyTrue | None = None
+    redelivery_count: int | None = None
+    silenced: OnlyTrue | None = None
+    silenced_by: str | None = None
+    silence_reason: str | None = None
+    silence_pattern: str | None = None
 
 
 class NotificationAnsweredEvent(SessionEvent):
@@ -482,13 +482,13 @@ class NotificationAnsweredEvent(SessionEvent):
     notification_id: str
     answer: str
     answered_by: str
-    answered_by_actor: str | MISSING = MISSING
-    answered_at: str | None | MISSING = MISSING
+    answered_by_actor: str | None = None
+    answered_at: str | None = None
     actor_id: str | None
-    approval_status: Literal["answered", "snoozed"] | MISSING = MISSING
-    dispatch_ok: bool | MISSING = MISSING
-    dispatch_error: str | MISSING = Field(MISSING, description="Empty when the action worked")
-    snooze_until: str | MISSING = MISSING
+    approval_status: Literal["answered", "snoozed"] | None = None
+    dispatch_ok: bool | None = None
+    dispatch_error: str | None = Field(None, description="Empty when the action worked")
+    snooze_until: str | None = None
 
 
 class NotificationExpiredEvent(SessionEvent):
@@ -510,7 +510,7 @@ class ReviewLoopUpdateEvent(BaseModel):
     type: Literal["review_loop_update"]
     session_id: str | None
     loop: ReviewLoop
-    message: ReviewLoopMessage | MISSING = MISSING
+    message: ReviewLoopMessage | None = None
 
 
 class TaskUpdatedEvent(BaseModel):
