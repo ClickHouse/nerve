@@ -359,10 +359,15 @@ function SentRow({ item, notificationId, alone }: {
   return (
     <li className="border-t border-border-subtle px-4 py-3">
       <ItemHead item={item} state={state} nameId={nameId} />
-      {waiting && item.description && (
+      {!state && item.description && (
         // Library data: plain text, never Markdown.
         <p className="mt-1.5 text-xs text-text-muted leading-relaxed whitespace-pre-line break-words">
           {item.description}
+        </p>
+      )}
+      {notif === null && (
+        <p className="mt-1.5 text-xs text-text-dim">
+          Could not load this offer. You can answer it on the Notifications page.
         </p>
       )}
       {waiting && (

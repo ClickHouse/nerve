@@ -464,6 +464,14 @@ describe('library_offer_install: an offer that waits as notifications', () => {
     expect(screen.queryByRole('button')).not.toBeInTheDocument();
   });
 
+  it('names the page that takes the answer when the offer could not be loaded', async () => {
+    vi.mocked(api.getNotification).mockRejectedValue(new Error('offline'));
+    render(<LibraryInstallBlock block={sent([DECK])} />);
+    expect(screen.getByText(DECK.description)).toBeInTheDocument();
+    expect(await screen.findByText(/answer it on the Notifications page/)).toBeInTheDocument();
+    expect(screen.queryByRole('button')).not.toBeInTheDocument();
+  });
+
   it('says that the answer was not sent', async () => {
     vi.mocked(api.answerNotification).mockRejectedValue(new Error('offline'));
     render(<LibraryInstallBlock block={sent([DECK])} />);
