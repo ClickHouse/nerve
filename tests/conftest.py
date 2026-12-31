@@ -15,6 +15,8 @@ from pathlib import Path
 import bcrypt
 import pytest
 import pytest_asyncio
+from fastapi.routing import APIRoute
+from pydantic import ValidationError
 
 # The suite takes nothing from the shell that changes what Nerve does, and it
 # writes nothing into the home directory of the person who runs it. This runs
@@ -51,6 +53,7 @@ from nerve.db import Database
 from nerve.db import base as db_base
 from nerve.db.accounts import SYSTEM_ACTOR_ID_TRIGGER, SYSTEM_ACTOR_ID_TRIGGER_SQL
 from nerve.identity import Actor
+from scripts.write_openapi import answer_models
 
 # Machine-local paths that are already materialized by the time a fixture runs,
 # keyed by attribute name -> location under the state dir.
@@ -88,6 +91,40 @@ def _repoint_import_time_state_paths(monkeypatch: pytest.MonkeyPatch) -> None:
             # replaced with a Path behind its owner's back.
             if isinstance(getattr(module, attr, None), Path):
                 monkeypatch.setattr(module, attr, target)
+
+
+_HANDLE_REQUEST = APIRoute.handle
+
+
+async def _handle_and_check(self, scope, receive, send):
+    """Answer a request, then compare the answer with the model of the route.
+
+    Clients make their types from docs/openapi.json, so an answer must have
+    exactly the fields and types of its model. FastAPI does not check a model
+    in ``responses``.
+    """
+    models = answer_models(self)
+    sent = []
+
+    async def keep(message):
+        if models:
+            sent.append(message)
+        await send(message)
+
+    await _HANDLE_REQUEST(self, scope, receive, keep)
+    model = models.get(sent[0]["status"]) if sent else None
+    if model:
+        body = b"".join(message.get("body", b"") for message in sent)
+        try:
+            model.model_validate_json(body, strict=True, extra="forbid")
+        except ValidationError as error:
+            raise AssertionError(
+                f"{scope['method']} {self.path} answered {sent[0]['status']} "
+                f"and the body does not fit the model: {error}"
+            ) from None
+
+
+APIRoute.handle = _handle_and_check
 
 
 @pytest.fixture(scope="session")
