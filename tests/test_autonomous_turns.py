@@ -38,6 +38,7 @@ from nerve.agent.interactive import (
     register_handler,
     unregister_handler,
 )
+from tests.conftest import check_event
 
 
 # ---------------------------------------------------------------------------
@@ -1421,6 +1422,7 @@ async def test_auto_marker_carries_triggers():
     assert auto_turn == {
         "type": "auto_turn", "session_id": "s1", "triggers": triggers, "more": 2,
     }
+    check_event(auto_turn)
 
 
 @pytest.mark.asyncio

@@ -13,6 +13,7 @@ import pytest
 
 from nerve.agent.streaming import broadcaster
 from nerve.gateway import server
+from tests.conftest import check_event
 from tests.test_ws_agents import OTHER, SID, _Socket, ws  # noqa: F401 — ws is the fixture
 
 GONE = "gone1234"
@@ -42,6 +43,7 @@ async def test_a_switch_to_a_session_that_does_not_exist_is_answered(ws):
     await ws.endpoint(socket)
 
     assert socket.of_type("session_not_found") == [{"type": "session_not_found", "session_id": GONE}]
+    check_event(socket.of_type("session_not_found")[0])
     # Nothing was bound to the unknown ID, and the channel keeps its session.
     assert [m["session_id"] for m in socket.of_type("session_switched")] == [SID]
     assert await _channel_session(ws) == SID

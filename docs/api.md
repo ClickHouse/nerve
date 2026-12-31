@@ -4035,10 +4035,13 @@ fresh.
 
 Session events go to the sockets bound to that session; the client drops
 those for another session. Events marked *global* go to every socket.
+[openapi.json](openapi.json) has the models of most events under
+`components.schemas`, and `LiveEvent` is their union.
 
 ```typescript
 // Streaming token, thinking, tool calls and results of the orchestrator's
-// turn. Sub-agent work never appears here (see agent_event).
+// turn. Sub-agent work never appears here (see agent_event). tool_use_id is
+// null when the runtime gives none, also in tool_output.
 { type: "token", session_id: "main", content: "Hello" }
 { type: "thinking", session_id: "main", content: "Let me check..." }
 { type: "tool_use", session_id: "main", tool: "Read", input: { file_path: "..." }, tool_use_id: "toolu_..." }
@@ -4050,6 +4053,8 @@ those for another session. Events marked *global* go to every socket.
 // stopped or refused has no mcp_app_result: the tool gave no result.
 { type: "tool_use", session_id: "main", tool: "mcp__example-server__show_counter", input: {}, tool_use_id: "toolu_...", mcp_app: { server: "example-server", tool: "show_counter", resource_uri: "ui://example/view.html" } }
 { type: "tool_result", session_id: "main", tool_use_id: "toolu_...", result: "{\"n\":0}", is_error: false, mcp_app_result: { content: [{ type: "text", text: "{\"n\":0}" }], structuredContent?: { n: 0 }, isError?: true, _meta?: { … } } }
+// In a synced Codex thread: message_id is the stored message of the call
+{ type: "tool_result", session_id: "codex:…", message_id: 42, tool_use_id: "call_...", result: "...", is_error: false }
 // Live output of a running command (Codex)
 { type: "tool_output", session_id: "main", tool_use_id: "toolu_...", content: "..." }
 
@@ -4098,8 +4103,9 @@ those for another session. Events marked *global* go to every socket.
 { type: "user_message", session_id: "main", content: "Hello", blocks: null, actor_id: "…", client_msg_id: "4b6f…" | null }
 
 // Sent on every bind (connect and switch_session): running state, lifecycle
-// status, the model that answers in place of the session's own (null while
-// its own does; the web UI names it in the chat header), whether the agent
+// status (created, active, idle, stopped, archived, error, or unknown for a
+// session with no row), the model that answers in place of the session's own
+// (null while its own does; the web UI names it in the chat header), whether the agent
 // no longer has the chat's earlier messages (history_expired: the backend
 // deleted the conversation; the web UI says so above the composer and offers
 // no fork), the agent snapshot, and the turn's buffered events when a turn runs
@@ -4114,8 +4120,10 @@ those for another session. Events marked *global* go to every socket.
 
 // A new session that the session list does not have yet (global): a session
 // that another session started with session_create. The web UI reads the
-// list again.
-{ type: "session_created", session_id: "def456", parent_session_id: "abc123" }
+// list again. parent_session_id is null for a session at the top level. The
+// event for a synced Codex thread has no parent_session_id, and it is not
+// global.
+{ type: "session_created", session_id: "def456", parent_session_id?: "abc123" | null }
 
 // Turn boundary (global): is_running is the orchestrator's turn only;
 // has_background_tasks / background_count are live agents
@@ -4172,8 +4180,9 @@ those for another session. Events marked *global* go to every socket.
 // run's own session, null before dispatch)
 { type: "workflow_run_update", session_id: "workflow:wfr-a1b2c3d4", run: { id: "wfr-a1b2c3d4", status: "running", spent_usd: 3.42, budget_usd: 12.0, ... } }
 
-// Review loop changed (global)
-{ type: "review_loop_update", session_id: "…", loop: { … }, message?: { … } }
+// Review loop changed (global). session_id is the chat of the loop. message:
+// what the loop wrote into that chat
+{ type: "review_loop_update", session_id: "…" | null, loop: { … }, message?: { role: "assistant", content: "…", channel: "review-loop", created_at: "…" } }
 
 // A run of a cron job started or is over (global). Sent once the run log has
 // the fact: at the start with the run's chat, at the end with session_id null.
@@ -4188,8 +4197,8 @@ those for another session. Events marked *global* go to every socket.
 { type: "file_changed", session_id: "main", path: "/home/user/project/foo.py", operation: "edit", tool_use_id: "toolu_..." }
 
 // Interactive tool waiting for user input (AskUserQuestion, ExitPlanMode,
-// Nerve's ask_form tool, Codex approvals; EnterPlanMode never waits). agent
-// names the sub-agent that asked; null for the orchestrator (always null for
+// Nerve's ask_form and library_offer_install tools, Codex approvals;
+// EnterPlanMode never waits). agent names the sub-agent that asked; null for the orchestrator (always null for
 // ask_form: an MCP call does not say which agent made it). agent_id is null
 // when no record is known.
 // For ExitPlanMode the Claude CLI puts the plan into tool_input: plan (the
@@ -4210,7 +4219,7 @@ those for another session. Events marked *global* go to every socket.
 // "skipped": [<id>]}. A refusal, a stop, no answer within the hour (the
 // interaction's timeout), a channel without forms and an invalid call are
 // error results without JSON
-{ type: "interaction", session_id: "main", interaction_id: "uuid", interaction_type: "question" | "form" | "plan_exit" | "command_approval" | "file_approval" | "permission_approval", tool_name: "AskUserQuestion", tool_input: { ... }, agent: { agent_id: "ag_…" | null, task_id: "a1b2…", label: "build-api" } | null }
+{ type: "interaction", session_id: "main", interaction_id: "uuid", interaction_type: "question" | "form" | "library_install" | "plan_exit" | "command_approval" | "file_approval" | "permission_approval", tool_name: "AskUserQuestion", tool_input: { ... }, agent: { agent_id: "ag_…" | null, task_id: "a1b2…", label: "build-api" } | null }
 // ... for a plan_exit interaction, once: a short summary of tool_input.plan for
 // the decision card, written by agent.title_model after the interaction event
 // (within about 20 s; the pause never waits for it). ok: up to six plain
@@ -4229,9 +4238,16 @@ those for another session. Events marked *global* go to every socket.
 { type: "wakeup_changed", session_id: "main", pending_wakeup_at: null, pending_wakeup_created_by_actor_id: null, pending_wakeup_caused_by_actor_id: null }
 
 // Notifications (global). silent: true (else absent) during quiet hours for an item that is not urgent: show it without sound
-{ type: "notification", notification_id: "…", notification_type: "notify" | "question" | …, session_id: "…", title: "…", body: "…", priority: "normal", options: [...] | null, silent: true }
-{ type: "notification_answered", notification_id: "…", session_id: "…", answer: "…", answered_by: "…", answered_at: "…" | null, actor_id: "…" | null }
-// answered_at: the stored answer time (ISO 8601). A snoozed approval has approval_status: "snoozed" and snooze_until instead.
+// option_labels: the button text of each option of an approval. metadata: what the sender gave, for example plan_id and task_id
+{ type: "notification", notification_id: "…", notification_type: "notify" | "question" | "approval", session_id: "…", title: "…", body: "…", priority: "normal", options: [...] | null, option_labels?: { approve: "Approve" }, metadata?: { … }, silent?: true }
+// ... with redelivered and redelivery_count: a snoozed approval that comes back
+// ... with silenced and the rule: a silence rule keeps the item from the other channels. Show it without a toast and without sound
+{ type: "notification", …, redelivered: true, redelivery_count: 1 }
+{ type: "notification", …, silenced: true, silenced_by: "sil-…", silence_reason: "…", silence_pattern: "…" }
+{ type: "notification_answered", notification_id: "…", session_id: "…", answer: "…", answered_by: "…", answered_by_actor?: "…", answered_at?: "…" | null, actor_id: "…" | null, approval_status?: "answered" | "snoozed", dispatch_ok?: true, snooze_until?: "…" }
+// answered_at: the stored answer time (ISO 8601). answered_by_actor: the user of the chat channel that answered, as the channel names it.
+// The answer to an approval has approval_status and dispatch_ok (false: its action failed). A snoozed one has snooze_until and no
+// answered_at. When a review loop closes its own card, the event has none of these fields.
 { type: "notification_expired", notification_id: "…", session_id: "…", notification_type: "question", title: "…" }
 // One row was dismissed. actor_id: the person who dismissed it
 { type: "notification_dismissed", notification_id: "…", session_id: "…", notification_type: "question", title: "…", actor_id: "…" }
@@ -4239,7 +4255,7 @@ those for another session. Events marked *global* go to every socket.
 // server's id for that message. While a turn runs, the message is listed by
 // it in queue_update: in steering when it went into the turn (steer_delivered
 // marks where the model read it), else in queue until its own turn starts.
-{ type: "answer_injected", session_id: "…", notification_id: "…", title: "…", answer: "…", answered_by: "…", content: "…", actor_id: "…" | null, client_msg_id: "4b6f…" }
+{ type: "answer_injected", session_id: "…", notification_id: "…", title: "…", answer: "…", answered_by: "…", answered_by_actor?: "…", content: "…", actor_id: "…" | null, client_msg_id: "4b6f…" }
 
 // Keep-alive response
 { type: "pong" }

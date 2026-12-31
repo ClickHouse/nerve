@@ -22,6 +22,7 @@ from nerve.agent.streaming import broadcaster
 from nerve.config import NerveConfig, set_config
 from nerve.gateway import server
 from nerve.gateway.auth import create_session_token, pin_jwt_secret
+from tests.conftest import check_event
 
 _SECRET = "test-secret-for-ws-agents-0123456789abcdef"
 SID = "s-1234"
@@ -114,11 +115,13 @@ async def _agent(engine: AgentEngine, task_id: str, sid: str = SID):
 @pytest.mark.asyncio
 async def test_the_initial_bind_always_sends_status_with_agents(ws):
     rec = await _agent(ws.engine, "a1b2c3d4e5f6a7b8c")
+    rec.models, rec.model_changed_at = ["model-a", "model-b"], rec.created_at
     socket = _Socket(ws.token, [])
     await ws.endpoint(socket)
 
     assert [m["type"] for m in socket.sent[:2]] == ["session_switched", "session_status"]
     status = socket.sent[1]
+    check_event(status)
     assert (status["session_id"], status["is_running"]) == (SID, False)
     assert "buffered_events" not in status           # idle: nothing to replay
     snap = status["agents"]
@@ -248,7 +251,11 @@ async def test_a_disconnect_drops_the_subscriptions(ws):
 
 
 @pytest.mark.asyncio
-async def test_a_message_carries_its_client_msg_id(ws, monkeypatch):
+async def test_a_message_carries_its_client_msg_id_and_its_files(ws, monkeypatch, tmp_path):
+    (tmp_path / "log.txt").write_text("ok")
+    await ws.db.save_uploaded_file(
+        "f1", SID, "log.txt", "text/plain", "text", 2, str(tmp_path / "log.txt"),
+    )
     runs: list[dict] = []
     done = asyncio.Event()
 
@@ -269,7 +276,7 @@ async def test_a_message_carries_its_client_msg_id(ws, monkeypatch):
     try:
         await ws.endpoint(_Socket(ws.token, [{
             "type": "message", "session_id": SID, "content": "run the e2e suite",
-            "client_msg_id": "4b6f0c1e-2a1d-4c8e-9a51-0e2b7c4d9f10",
+            "client_msg_id": "4b6f0c1e-2a1d-4c8e-9a51-0e2b7c4d9f10", "file_ids": ["f1"],
         }]))
         await asyncio.wait_for(done.wait(), timeout=5)
     finally:
@@ -282,6 +289,7 @@ async def test_a_message_carries_its_client_msg_id(ws, monkeypatch):
     (echo,) = [m for m in echoes if m.get("type") == "user_message"]
     assert echo["client_msg_id"] == "4b6f0c1e-2a1d-4c8e-9a51-0e2b7c4d9f10"
     assert (echo["content"], echo["actor_id"]) == ("run the e2e suite", ws.actor_id)
+    assert [f["url"] for f in echo["blocks"]] == ["/api/files/uploads/f1"]
 
 
 @pytest.mark.asyncio

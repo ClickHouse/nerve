@@ -196,6 +196,848 @@
         "title": "ActorList",
         "type": "object"
       },
+      "AgentCapabilities": {
+        "properties": {
+          "background_task": {
+            "title": "Background Task",
+            "type": "boolean"
+          },
+          "interrupt_spares_background": {
+            "title": "Interrupt Spares Background",
+            "type": "boolean"
+          },
+          "output": {
+            "title": "Output",
+            "type": "boolean"
+          },
+          "quiet_after_minutes": {
+            "title": "Quiet After Minutes",
+            "type": "integer"
+          },
+          "steer": {
+            "title": "Steer",
+            "type": "boolean"
+          },
+          "stop_task": {
+            "title": "Stop Task",
+            "type": "boolean"
+          },
+          "transcript": {
+            "title": "Transcript",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "stop_task",
+          "transcript",
+          "output",
+          "interrupt_spares_background",
+          "steer",
+          "background_task",
+          "quiet_after_minutes"
+        ],
+        "title": "AgentCapabilities",
+        "type": "object"
+      },
+      "AgentControls": {
+        "properties": {
+          "message": {
+            "title": "Message",
+            "type": "boolean"
+          },
+          "output": {
+            "title": "Output",
+            "type": "boolean"
+          },
+          "stop": {
+            "title": "Stop",
+            "type": "boolean"
+          },
+          "transcript": {
+            "title": "Transcript",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "stop",
+          "transcript",
+          "output",
+          "message"
+        ],
+        "title": "AgentControls",
+        "type": "object"
+      },
+      "AgentModelChange": {
+        "properties": {
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "from": {
+            "title": "From",
+            "type": "string"
+          },
+          "to": {
+            "title": "To",
+            "type": "string"
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "at"
+        ],
+        "title": "AgentModelChange",
+        "type": "object"
+      },
+      "AgentSnapshot": {
+        "properties": {
+          "agents": {
+            "items": {
+              "$ref": "#/components/schemas/AgentView"
+            },
+            "title": "Agents",
+            "type": "array"
+          },
+          "capabilities": {
+            "$ref": "#/components/schemas/AgentCapabilities"
+          },
+          "foreground": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Foreground",
+            "type": "array"
+          },
+          "generated_at": {
+            "title": "Generated At",
+            "type": "string"
+          },
+          "queue": {
+            "items": {
+              "$ref": "#/components/schemas/QueueEntryView"
+            },
+            "title": "Queue",
+            "type": "array"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "steering": {
+            "items": {
+              "$ref": "#/components/schemas/SteeringEntryView"
+            },
+            "title": "Steering",
+            "type": "array"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/AgentSummary"
+          }
+        },
+        "required": [
+          "session_id",
+          "agents",
+          "summary",
+          "capabilities",
+          "foreground",
+          "queue",
+          "steering",
+          "generated_at"
+        ],
+        "title": "AgentSnapshot",
+        "type": "object"
+      },
+      "AgentSummary": {
+        "properties": {
+          "attention": {
+            "title": "Attention",
+            "type": "integer"
+          },
+          "completed": {
+            "title": "Completed",
+            "type": "integer"
+          },
+          "cost_usd": {
+            "title": "Cost Usd",
+            "type": "number"
+          },
+          "failed": {
+            "title": "Failed",
+            "type": "integer"
+          },
+          "interrupted": {
+            "title": "Interrupted",
+            "type": "integer"
+          },
+          "live": {
+            "title": "Live",
+            "type": "integer"
+          },
+          "lost": {
+            "title": "Lost",
+            "type": "integer"
+          },
+          "oldest_live_started_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Oldest Live Started At"
+          },
+          "running": {
+            "title": "Running",
+            "type": "integer"
+          },
+          "shells_live": {
+            "title": "Shells Live",
+            "type": "integer"
+          },
+          "starting": {
+            "title": "Starting",
+            "type": "integer"
+          },
+          "stopped": {
+            "title": "Stopped",
+            "type": "integer"
+          },
+          "stopping": {
+            "title": "Stopping",
+            "type": "integer"
+          },
+          "tokens": {
+            "title": "Tokens",
+            "type": "integer"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total",
+          "live",
+          "starting",
+          "running",
+          "stopping",
+          "completed",
+          "failed",
+          "stopped",
+          "interrupted",
+          "lost",
+          "attention",
+          "shells_live",
+          "tokens",
+          "cost_usd",
+          "oldest_live_started_at"
+        ],
+        "title": "AgentSummary",
+        "type": "object"
+      },
+      "AgentView": {
+        "description": "A sub-agent or background task of a session.",
+        "properties": {
+          "activity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Activity"
+          },
+          "agent_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Type"
+          },
+          "ambient": {
+            "title": "Ambient",
+            "type": "boolean"
+          },
+          "attention": {
+            "anyOf": [
+              {
+                "enum": [
+                  "needs_input",
+                  "failed",
+                  "interrupted",
+                  "lost",
+                  "stop_unconfirmed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Attention"
+          },
+          "backend": {
+            "enum": [
+              "claude",
+              "codex",
+              "antigravity"
+            ],
+            "title": "Backend",
+            "type": "string"
+          },
+          "background": {
+            "title": "Background",
+            "type": "boolean"
+          },
+          "command": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Command"
+          },
+          "controls": {
+            "$ref": "#/components/schemas/AgentControls"
+          },
+          "cost_usd": {
+            "title": "Cost Usd",
+            "type": "number"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "depth": {
+            "title": "Depth",
+            "type": "integer"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "end_reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "completed",
+                  "error",
+                  "spawn_failed",
+                  "user",
+                  "stop_all",
+                  "turn_stop",
+                  "orchestrator",
+                  "unknown_stop",
+                  "process_ended",
+                  "gateway_restart",
+                  "force_stop",
+                  "model_switch",
+                  "archived",
+                  "vanished"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End Reason"
+          },
+          "ended_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ended At"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "agent",
+              "workflow",
+              "shell",
+              "monitor",
+              "teammate",
+              "remote_agent",
+              "mcp_task",
+              "other"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "last_activity_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Activity At"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "model_changed": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentModelChange"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "parent_agent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Agent Id"
+          },
+          "requested_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requested Model"
+          },
+          "result_preview": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result Preview"
+          },
+          "resumable": {
+            "title": "Resumable",
+            "type": "boolean"
+          },
+          "rev": {
+            "title": "Rev",
+            "type": "integer"
+          },
+          "run_started_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Started At"
+          },
+          "runs": {
+            "title": "Runs",
+            "type": "integer"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "spawn_tool_use_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Spawn Tool Use Id"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "status": {
+            "enum": [
+              "starting",
+              "running",
+              "stopping",
+              "completed",
+              "failed",
+              "stopped",
+              "interrupted",
+              "lost"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "stop_requested_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stop Requested At"
+          },
+          "stopped_by_actor_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stopped By Actor Id"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          },
+          "task_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Type"
+          },
+          "tokens": {
+            "title": "Tokens",
+            "type": "integer"
+          },
+          "tool_uses": {
+            "title": "Tool Uses",
+            "type": "integer"
+          },
+          "workflow": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The progress tree of the runtime, only with the kind workflow",
+            "title": "Workflow"
+          }
+        },
+        "required": [
+          "id",
+          "session_id",
+          "backend",
+          "kind",
+          "task_id",
+          "task_type",
+          "spawn_tool_use_id",
+          "parent_agent_id",
+          "depth",
+          "name",
+          "label",
+          "description",
+          "agent_type",
+          "command",
+          "background",
+          "ambient",
+          "status",
+          "end_reason",
+          "error",
+          "attention",
+          "activity",
+          "summary",
+          "result_preview",
+          "requested_model",
+          "model",
+          "model_changed",
+          "tokens",
+          "tool_uses",
+          "cost_usd",
+          "runs",
+          "created_at",
+          "started_at",
+          "run_started_at",
+          "last_activity_at",
+          "ended_at",
+          "stop_requested_at",
+          "stopped_by_actor_id",
+          "resumable",
+          "controls",
+          "workflow",
+          "rev"
+        ],
+        "title": "AgentView",
+        "type": "object"
+      },
+      "AnswerInjectedEvent": {
+        "properties": {
+          "actor_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actor Id"
+          },
+          "answer": {
+            "title": "Answer",
+            "type": "string"
+          },
+          "answered_by": {
+            "title": "Answered By",
+            "type": "string"
+          },
+          "answered_by_actor": {
+            "title": "Answered By Actor",
+            "type": "string"
+          },
+          "client_msg_id": {
+            "title": "Client Msg Id",
+            "type": "string"
+          },
+          "content": {
+            "title": "Content",
+            "type": "string"
+          },
+          "notification_id": {
+            "title": "Notification Id",
+            "type": "string"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "type": {
+            "const": "answer_injected",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "type",
+          "notification_id",
+          "title",
+          "answer",
+          "answered_by",
+          "content",
+          "actor_id",
+          "client_msg_id"
+        ],
+        "title": "AnswerInjectedEvent",
+        "type": "object"
+      },
+      "AttachedFile": {
+        "description": "A file that a person sent with a message.",
+        "properties": {
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "media_type": {
+            "title": "Media Type",
+            "type": "string"
+          },
+          "type": {
+            "enum": [
+              "image",
+              "file"
+            ],
+            "title": "Type",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "url",
+          "filename",
+          "media_type"
+        ],
+        "title": "AttachedFile",
+        "type": "object"
+      },
+      "AutoTurnEvent": {
+        "properties": {
+          "more": {
+            "title": "More",
+            "type": "integer"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "triggers": {
+            "items": {
+              "$ref": "#/components/schemas/AutoTurnTrigger"
+            },
+            "title": "Triggers",
+            "type": "array"
+          },
+          "type": {
+            "const": "auto_turn",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "type"
+        ],
+        "title": "AutoTurnEvent",
+        "type": "object"
+      },
+      "AutoTurnTrigger": {
+        "description": "An agent that ended since the last turn.",
+        "properties": {
+          "agent_id": {
+            "title": "Agent Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "agent",
+              "workflow",
+              "shell",
+              "monitor",
+              "teammate",
+              "remote_agent",
+              "mcp_task",
+              "other"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "starting",
+              "running",
+              "stopping",
+              "completed",
+              "failed",
+              "stopped",
+              "interrupted",
+              "lost"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent_id",
+          "label",
+          "kind",
+          "status"
+        ],
+        "title": "AutoTurnTrigger",
+        "type": "object"
+      },
       "ClaimRequest": {
         "description": "Exactly one of ``password`` and ``passwordless: true``.\n\n``username`` is required with a password and optional without one.",
         "properties": {
@@ -262,6 +1104,42 @@
           "token"
         ],
         "title": "ClaimResponse",
+        "type": "object"
+      },
+      "ContextUsageEvent": {
+        "properties": {
+          "context_tokens": {
+            "title": "Context Tokens",
+            "type": "integer"
+          },
+          "max_context_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Context Tokens"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "type": {
+            "const": "context_usage",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "type",
+          "context_tokens",
+          "max_context_tokens"
+        ],
+        "title": "ContextUsageEvent",
         "type": "object"
       },
       "CronChat": {
@@ -1028,6 +1906,42 @@
         "title": "CronRotated",
         "type": "object"
       },
+      "CronRunEvent": {
+        "properties": {
+          "job_id": {
+            "title": "Job Id",
+            "type": "string"
+          },
+          "running": {
+            "title": "Running",
+            "type": "boolean"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "type": {
+            "const": "cron_run",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "session_id",
+          "job_id",
+          "running"
+        ],
+        "title": "CronRunEvent",
+        "type": "object"
+      },
       "CronRunning": {
         "properties": {
           "runs": {
@@ -1176,6 +2090,339 @@
         "title": "CronTriggered",
         "type": "object"
       },
+      "DoneEvent": {
+        "properties": {
+          "context_tokens": {
+            "title": "Context Tokens",
+            "type": "integer"
+          },
+          "max_context_tokens": {
+            "title": "Max Context Tokens",
+            "type": "integer"
+          },
+          "num_turns": {
+            "title": "Num Turns",
+            "type": "integer"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "type": {
+            "const": "done",
+            "title": "Type",
+            "type": "string"
+          },
+          "usage": {
+            "additionalProperties": true,
+            "description": "The token counts of the turn, as the runtime gives them",
+            "title": "Usage",
+            "type": "object"
+          }
+        },
+        "required": [
+          "session_id",
+          "type"
+        ],
+        "title": "DoneEvent",
+        "type": "object"
+      },
+      "ErrorEvent": {
+        "properties": {
+          "client_msg_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only when Nerve refused a message. A running turn goes on",
+            "title": "Client Msg Id"
+          },
+          "error": {
+            "title": "Error",
+            "type": "string"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "type": {
+            "const": "error",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "type",
+          "error"
+        ],
+        "title": "ErrorEvent",
+        "type": "object"
+      },
+      "InteractionAgentRef": {
+        "properties": {
+          "agent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Id"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent_id",
+          "task_id",
+          "label"
+        ],
+        "title": "InteractionAgentRef",
+        "type": "object"
+      },
+      "InteractionEvent": {
+        "properties": {
+          "agent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InteractionAgentRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The sub-agent that asks, null for the agent of the session"
+          },
+          "interaction_id": {
+            "title": "Interaction Id",
+            "type": "string"
+          },
+          "interaction_type": {
+            "enum": [
+              "question",
+              "form",
+              "library_install",
+              "plan_exit",
+              "command_approval",
+              "file_approval",
+              "permission_approval"
+            ],
+            "title": "Interaction Type",
+            "type": "string"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "tool_input": {
+            "additionalProperties": true,
+            "title": "Tool Input",
+            "type": "object"
+          },
+          "tool_name": {
+            "title": "Tool Name",
+            "type": "string"
+          },
+          "type": {
+            "const": "interaction",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "type",
+          "interaction_id",
+          "interaction_type",
+          "tool_name",
+          "tool_input",
+          "agent"
+        ],
+        "title": "InteractionEvent",
+        "type": "object"
+      },
+      "InteractionResolvedEvent": {
+        "properties": {
+          "interaction_id": {
+            "title": "Interaction Id",
+            "type": "string"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "type": {
+            "const": "interaction_resolved",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "type",
+          "interaction_id"
+        ],
+        "title": "InteractionResolvedEvent",
+        "type": "object"
+      },
+      "LiveEvent": {
+        "discriminator": {
+          "mapping": {
+            "answer_injected": "#/components/schemas/AnswerInjectedEvent",
+            "auto_turn": "#/components/schemas/AutoTurnEvent",
+            "context_usage": "#/components/schemas/ContextUsageEvent",
+            "cron_run": "#/components/schemas/CronRunEvent",
+            "done": "#/components/schemas/DoneEvent",
+            "error": "#/components/schemas/ErrorEvent",
+            "interaction": "#/components/schemas/InteractionEvent",
+            "interaction_resolved": "#/components/schemas/InteractionResolvedEvent",
+            "model_changed": "#/components/schemas/ModelChangedEvent",
+            "notification": "#/components/schemas/NotificationEvent",
+            "notification_answered": "#/components/schemas/NotificationAnsweredEvent",
+            "notification_dismissed": "#/components/schemas/NotificationDismissedEvent",
+            "notification_expired": "#/components/schemas/NotificationExpiredEvent",
+            "plan_summary": "#/components/schemas/PlanSummaryEvent",
+            "queue_update": "#/components/schemas/QueueUpdateEvent",
+            "review_loop_update": "#/components/schemas/ReviewLoopUpdateEvent",
+            "session_agents": "#/components/schemas/SessionAgentsEvent",
+            "session_awaiting_input": "#/components/schemas/SessionAwaitingInputEvent",
+            "session_created": "#/components/schemas/SessionCreatedEvent",
+            "session_not_found": "#/components/schemas/SessionNotFoundEvent",
+            "session_running": "#/components/schemas/SessionRunningEvent",
+            "session_status": "#/components/schemas/SessionStatusEvent",
+            "session_updated": "#/components/schemas/SessionUpdatedEvent",
+            "steer_delivered": "#/components/schemas/SteerDeliveredEvent",
+            "stopped": "#/components/schemas/StoppedEvent",
+            "task_updated": "#/components/schemas/TaskUpdatedEvent",
+            "thinking": "#/components/schemas/ThinkingEvent",
+            "token": "#/components/schemas/TokenEvent",
+            "tool_output": "#/components/schemas/ToolOutputEvent",
+            "tool_result": "#/components/schemas/ToolResultEvent",
+            "tool_use": "#/components/schemas/ToolUseEvent",
+            "user_message": "#/components/schemas/UserMessageEvent",
+            "wakeup": "#/components/schemas/WakeupEvent",
+            "wakeup_changed": "#/components/schemas/WakeupChangedEvent"
+          },
+          "propertyName": "type"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/SessionStatusEvent"
+          },
+          {
+            "$ref": "#/components/schemas/SessionNotFoundEvent"
+          },
+          {
+            "$ref": "#/components/schemas/UserMessageEvent"
+          },
+          {
+            "$ref": "#/components/schemas/SteerDeliveredEvent"
+          },
+          {
+            "$ref": "#/components/schemas/AnswerInjectedEvent"
+          },
+          {
+            "$ref": "#/components/schemas/ThinkingEvent"
+          },
+          {
+            "$ref": "#/components/schemas/TokenEvent"
+          },
+          {
+            "$ref": "#/components/schemas/ToolUseEvent"
+          },
+          {
+            "$ref": "#/components/schemas/ToolResultEvent"
+          },
+          {
+            "$ref": "#/components/schemas/ToolOutputEvent"
+          },
+          {
+            "$ref": "#/components/schemas/DoneEvent"
+          },
+          {
+            "$ref": "#/components/schemas/StoppedEvent"
+          },
+          {
+            "$ref": "#/components/schemas/ErrorEvent"
+          },
+          {
+            "$ref": "#/components/schemas/AutoTurnEvent"
+          },
+          {
+            "$ref": "#/components/schemas/WakeupEvent"
+          },
+          {
+            "$ref": "#/components/schemas/ContextUsageEvent"
+          },
+          {
+            "$ref": "#/components/schemas/ModelChangedEvent"
+          },
+          {
+            "$ref": "#/components/schemas/QueueUpdateEvent"
+          },
+          {
+            "$ref": "#/components/schemas/InteractionEvent"
+          },
+          {
+            "$ref": "#/components/schemas/InteractionResolvedEvent"
+          },
+          {
+            "$ref": "#/components/schemas/PlanSummaryEvent"
+          },
+          {
+            "$ref": "#/components/schemas/SessionUpdatedEvent"
+          },
+          {
+            "$ref": "#/components/schemas/SessionCreatedEvent"
+          },
+          {
+            "$ref": "#/components/schemas/SessionRunningEvent"
+          },
+          {
+            "$ref": "#/components/schemas/WakeupChangedEvent"
+          },
+          {
+            "$ref": "#/components/schemas/SessionAwaitingInputEvent"
+          },
+          {
+            "$ref": "#/components/schemas/SessionAgentsEvent"
+          },
+          {
+            "$ref": "#/components/schemas/NotificationEvent"
+          },
+          {
+            "$ref": "#/components/schemas/NotificationAnsweredEvent"
+          },
+          {
+            "$ref": "#/components/schemas/NotificationExpiredEvent"
+          },
+          {
+            "$ref": "#/components/schemas/NotificationDismissedEvent"
+          },
+          {
+            "$ref": "#/components/schemas/ReviewLoopUpdateEvent"
+          },
+          {
+            "$ref": "#/components/schemas/TaskUpdatedEvent"
+          },
+          {
+            "$ref": "#/components/schemas/CronRunEvent"
+          }
+        ]
+      },
       "LoginRequest": {
         "properties": {
           "password": {
@@ -1211,6 +2458,29 @@
           "token"
         ],
         "title": "LoginResponse",
+        "type": "object"
+      },
+      "McpApp": {
+        "properties": {
+          "resource_uri": {
+            "title": "Resource Uri",
+            "type": "string"
+          },
+          "server": {
+            "title": "Server",
+            "type": "string"
+          },
+          "tool": {
+            "title": "Tool",
+            "type": "string"
+          }
+        },
+        "required": [
+          "server",
+          "tool",
+          "resource_uri"
+        ],
+        "title": "McpApp",
         "type": "object"
       },
       "MessageRequest": {
@@ -1403,6 +2673,40 @@
           "diagnostics"
         ],
         "title": "ModelBackends",
+        "type": "object"
+      },
+      "ModelChangedEvent": {
+        "properties": {
+          "downgrade": {
+            "title": "Downgrade",
+            "type": "boolean"
+          },
+          "from_model": {
+            "title": "From Model",
+            "type": "string"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "to_model": {
+            "title": "To Model",
+            "type": "string"
+          },
+          "type": {
+            "const": "model_changed",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "type",
+          "from_model",
+          "to_model",
+          "downgrade"
+        ],
+        "title": "ModelChangedEvent",
         "type": "object"
       },
       "ModelDefaults": {
@@ -1826,6 +3130,83 @@
         "title": "NotificationAnswered",
         "type": "object"
       },
+      "NotificationAnsweredEvent": {
+        "properties": {
+          "actor_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actor Id"
+          },
+          "answer": {
+            "title": "Answer",
+            "type": "string"
+          },
+          "answered_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answered At"
+          },
+          "answered_by": {
+            "title": "Answered By",
+            "type": "string"
+          },
+          "answered_by_actor": {
+            "title": "Answered By Actor",
+            "type": "string"
+          },
+          "approval_status": {
+            "enum": [
+              "answered",
+              "snoozed"
+            ],
+            "title": "Approval Status",
+            "type": "string"
+          },
+          "dispatch_ok": {
+            "title": "Dispatch Ok",
+            "type": "boolean"
+          },
+          "notification_id": {
+            "title": "Notification Id",
+            "type": "string"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "snooze_until": {
+            "title": "Snooze Until",
+            "type": "string"
+          },
+          "type": {
+            "const": "notification_answered",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "type",
+          "notification_id",
+          "answer",
+          "answered_by",
+          "actor_id"
+        ],
+        "title": "NotificationAnsweredEvent",
+        "type": "object"
+      },
       "NotificationDismissed": {
         "properties": {
           "dismissed": {
@@ -1855,6 +3236,203 @@
           "dismissed"
         ],
         "title": "NotificationDismissedCount",
+        "type": "object"
+      },
+      "NotificationDismissedEvent": {
+        "properties": {
+          "actor_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actor Id"
+          },
+          "notification_id": {
+            "title": "Notification Id",
+            "type": "string"
+          },
+          "notification_type": {
+            "enum": [
+              "notify",
+              "question",
+              "approval"
+            ],
+            "title": "Notification Type",
+            "type": "string"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "type": {
+            "const": "notification_dismissed",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "type",
+          "notification_id",
+          "notification_type",
+          "title",
+          "actor_id"
+        ],
+        "title": "NotificationDismissedEvent",
+        "type": "object"
+      },
+      "NotificationEvent": {
+        "properties": {
+          "body": {
+            "title": "Body",
+            "type": "string"
+          },
+          "metadata": {
+            "additionalProperties": true,
+            "title": "Metadata",
+            "type": "object"
+          },
+          "notification_id": {
+            "title": "Notification Id",
+            "type": "string"
+          },
+          "notification_type": {
+            "enum": [
+              "notify",
+              "question",
+              "approval"
+            ],
+            "title": "Notification Type",
+            "type": "string"
+          },
+          "option_labels": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "The text of the button for each option of an approval",
+            "title": "Option Labels",
+            "type": "object"
+          },
+          "options": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Options"
+          },
+          "priority": {
+            "title": "Priority",
+            "type": "string"
+          },
+          "redelivered": {
+            "const": true,
+            "title": "Redelivered",
+            "type": "boolean"
+          },
+          "redelivery_count": {
+            "title": "Redelivery Count",
+            "type": "integer"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "silence_pattern": {
+            "title": "Silence Pattern",
+            "type": "string"
+          },
+          "silence_reason": {
+            "title": "Silence Reason",
+            "type": "string"
+          },
+          "silenced": {
+            "const": true,
+            "title": "Silenced",
+            "type": "boolean"
+          },
+          "silenced_by": {
+            "title": "Silenced By",
+            "type": "string"
+          },
+          "silent": {
+            "const": true,
+            "title": "Silent",
+            "type": "boolean"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "type": {
+            "const": "notification",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "type",
+          "notification_id",
+          "notification_type",
+          "title",
+          "body",
+          "priority",
+          "options"
+        ],
+        "title": "NotificationEvent",
+        "type": "object"
+      },
+      "NotificationExpiredEvent": {
+        "properties": {
+          "notification_id": {
+            "title": "Notification Id",
+            "type": "string"
+          },
+          "notification_type": {
+            "enum": [
+              "question",
+              "approval"
+            ],
+            "title": "Notification Type",
+            "type": "string"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "type": {
+            "const": "notification_expired",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "type",
+          "notification_id",
+          "notification_type",
+          "title"
+        ],
+        "title": "NotificationExpiredEvent",
         "type": "object"
       },
       "NotificationList": {
@@ -2488,6 +4066,47 @@
         "title": "PlanSession",
         "type": "object"
       },
+      "PlanSummaryEvent": {
+        "properties": {
+          "bullets": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Bullets",
+            "type": "array"
+          },
+          "interaction_id": {
+            "title": "Interaction Id",
+            "type": "string"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "ok",
+              "unavailable"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "type": {
+            "const": "plan_summary",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "type",
+          "interaction_id",
+          "bullets",
+          "status"
+        ],
+        "title": "PlanSummaryEvent",
+        "type": "object"
+      },
       "PlanUpdateRequest": {
         "properties": {
           "feedback": {
@@ -2737,6 +4356,149 @@
         "title": "PlanVersionList",
         "type": "object"
       },
+      "QueueEntryView": {
+        "description": "A message that waits for the end of the running turn.",
+        "properties": {
+          "actor_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actor Id"
+          },
+          "client_msg_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Msg Id"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "internal": {
+            "title": "Internal",
+            "type": "boolean"
+          },
+          "preview": {
+            "title": "Preview",
+            "type": "string"
+          },
+          "queue_id": {
+            "title": "Queue Id",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "queue_id",
+          "client_msg_id",
+          "preview",
+          "source",
+          "internal",
+          "actor_id",
+          "created_at"
+        ],
+        "title": "QueueEntryView",
+        "type": "object"
+      },
+      "QueueRemoval": {
+        "properties": {
+          "client_msg_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Msg Id"
+          },
+          "queue_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Queue Id"
+          },
+          "reason": {
+            "enum": [
+              "started",
+              "cancelled",
+              "duplicate",
+              "refused"
+            ],
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "queue_id",
+          "client_msg_id",
+          "reason"
+        ],
+        "title": "QueueRemoval",
+        "type": "object"
+      },
+      "QueueUpdateEvent": {
+        "properties": {
+          "queue": {
+            "items": {
+              "$ref": "#/components/schemas/QueueEntryView"
+            },
+            "title": "Queue",
+            "type": "array"
+          },
+          "removed": {
+            "items": {
+              "$ref": "#/components/schemas/QueueRemoval"
+            },
+            "title": "Removed",
+            "type": "array"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "steering": {
+            "items": {
+              "$ref": "#/components/schemas/SteeringEntryView"
+            },
+            "title": "Steering",
+            "type": "array"
+          },
+          "type": {
+            "const": "queue_update",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "type",
+          "queue",
+          "steering"
+        ],
+        "title": "QueueUpdateEvent",
+        "type": "object"
+      },
       "Refused_TaskCreateRefusal_": {
         "properties": {
           "detail": {
@@ -2810,6 +4572,625 @@
           "message"
         ],
         "title": "RestartResponse",
+        "type": "object"
+      },
+      "ReviewLoop": {
+        "properties": {
+          "budget_usd": {
+            "title": "Budget Usd",
+            "type": "number"
+          },
+          "caused_by_actor_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Caused By Actor Id"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "created_by": {
+            "title": "Created By",
+            "type": "string"
+          },
+          "created_by_actor_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By Actor Id"
+          },
+          "criteria": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewLoopCriterion"
+            },
+            "title": "Criteria",
+            "type": "array"
+          },
+          "criteria_adoption": {
+            "enum": [
+              "no",
+              "ask",
+              "auto"
+            ],
+            "title": "Criteria Adoption",
+            "type": "string"
+          },
+          "current_run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Run Id"
+          },
+          "cwd": {
+            "title": "Cwd",
+            "type": "string"
+          },
+          "discovery_rounds": {
+            "title": "Discovery Rounds",
+            "type": "integer"
+          },
+          "ended_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ended At"
+          },
+          "escalation_count": {
+            "title": "Escalation Count",
+            "type": "integer"
+          },
+          "failure_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failure Reason"
+          },
+          "goal_prompt": {
+            "title": "Goal Prompt",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "implementer": {
+            "$ref": "#/components/schemas/ReviewLoopLeg"
+          },
+          "iteration": {
+            "title": "Iteration",
+            "type": "integer"
+          },
+          "killed_by_actor_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Killed By Actor Id"
+          },
+          "killed_caused_by_actor_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Killed Caused By Actor Id"
+          },
+          "max_iterations": {
+            "title": "Max Iterations",
+            "type": "integer"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "spent_usd": {
+            "title": "Spent Usd",
+            "type": "number"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "implementing",
+              "verifying",
+              "awaiting_user",
+              "passed",
+              "failed",
+              "killed"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "string"
+          },
+          "verifier": {
+            "$ref": "#/components/schemas/ReviewLoopLeg"
+          },
+          "verifier_prompt": {
+            "title": "Verifier Prompt",
+            "type": "string"
+          },
+          "warned_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Warned At"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "session_id",
+          "status",
+          "failure_reason",
+          "goal_prompt",
+          "verifier_prompt",
+          "criteria_adoption",
+          "criteria",
+          "implementer",
+          "verifier",
+          "cwd",
+          "max_iterations",
+          "budget_usd",
+          "spent_usd",
+          "iteration",
+          "current_run_id",
+          "escalation_count",
+          "discovery_rounds",
+          "warned_at",
+          "created_by",
+          "created_at",
+          "updated_at",
+          "ended_at",
+          "created_by_actor_id",
+          "caused_by_actor_id",
+          "killed_by_actor_id",
+          "killed_caused_by_actor_id"
+        ],
+        "title": "ReviewLoop",
+        "type": "object"
+      },
+      "ReviewLoopCriterion": {
+        "properties": {
+          "added_iteration": {
+            "title": "Added Iteration",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "last_status": {
+            "enum": [
+              "pending",
+              "met",
+              "unmet",
+              "unverifiable"
+            ],
+            "title": "Last Status",
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "user",
+              "verifier"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "statement": {
+            "title": "Statement",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "statement",
+          "source",
+          "added_iteration",
+          "last_status"
+        ],
+        "title": "ReviewLoopCriterion",
+        "type": "object"
+      },
+      "ReviewLoopLeg": {
+        "properties": {
+          "effort": {
+            "title": "Effort",
+            "type": "string"
+          },
+          "engine": {
+            "title": "Engine",
+            "type": "string"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          }
+        },
+        "required": [
+          "engine",
+          "model",
+          "effort"
+        ],
+        "title": "ReviewLoopLeg",
+        "type": "object"
+      },
+      "ReviewLoopMessage": {
+        "properties": {
+          "channel": {
+            "const": "review-loop",
+            "title": "Channel",
+            "type": "string"
+          },
+          "content": {
+            "title": "Content",
+            "type": "string"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "role": {
+            "const": "assistant",
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "role",
+          "content",
+          "channel",
+          "created_at"
+        ],
+        "title": "ReviewLoopMessage",
+        "type": "object"
+      },
+      "ReviewLoopUpdateEvent": {
+        "properties": {
+          "loop": {
+            "$ref": "#/components/schemas/ReviewLoop"
+          },
+          "message": {
+            "$ref": "#/components/schemas/ReviewLoopMessage"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "type": {
+            "const": "review_loop_update",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "session_id",
+          "loop"
+        ],
+        "title": "ReviewLoopUpdateEvent",
+        "type": "object"
+      },
+      "SessionAgentsEvent": {
+        "properties": {
+          "background_count": {
+            "title": "Background Count",
+            "type": "integer"
+          },
+          "has_background_tasks": {
+            "title": "Has Background Tasks",
+            "type": "boolean"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "type": {
+            "const": "session_agents",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "type",
+          "background_count",
+          "has_background_tasks"
+        ],
+        "title": "SessionAgentsEvent",
+        "type": "object"
+      },
+      "SessionAwaitingInputEvent": {
+        "properties": {
+          "awaiting": {
+            "title": "Awaiting",
+            "type": "boolean"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "type": {
+            "const": "session_awaiting_input",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "type",
+          "awaiting"
+        ],
+        "title": "SessionAwaitingInputEvent",
+        "type": "object"
+      },
+      "SessionCreatedEvent": {
+        "properties": {
+          "parent_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Session Id"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "type": {
+            "const": "session_created",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "type"
+        ],
+        "title": "SessionCreatedEvent",
+        "type": "object"
+      },
+      "SessionNotFoundEvent": {
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "type": {
+            "const": "session_not_found",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "type"
+        ],
+        "title": "SessionNotFoundEvent",
+        "type": "object"
+      },
+      "SessionRunningEvent": {
+        "properties": {
+          "background_count": {
+            "title": "Background Count",
+            "type": "integer"
+          },
+          "has_background_tasks": {
+            "title": "Has Background Tasks",
+            "type": "boolean"
+          },
+          "is_running": {
+            "title": "Is Running",
+            "type": "boolean"
+          },
+          "pending_wakeup_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pending Wakeup At"
+          },
+          "pending_wakeup_caused_by_actor_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pending Wakeup Caused By Actor Id"
+          },
+          "pending_wakeup_created_by_actor_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pending Wakeup Created By Actor Id"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "type": {
+            "const": "session_running",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "type",
+          "is_running",
+          "pending_wakeup_at",
+          "pending_wakeup_created_by_actor_id",
+          "pending_wakeup_caused_by_actor_id",
+          "has_background_tasks",
+          "background_count"
+        ],
+        "title": "SessionRunningEvent",
+        "type": "object"
+      },
+      "SessionStatusEvent": {
+        "properties": {
+          "agents": {
+            "$ref": "#/components/schemas/AgentSnapshot"
+          },
+          "buffered_events": {
+            "description": "Only while a turn runs: its events from the start, also those that have no model",
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Buffered Events",
+            "type": "array"
+          },
+          "history_expired": {
+            "title": "History Expired",
+            "type": "boolean"
+          },
+          "is_running": {
+            "title": "Is Running",
+            "type": "boolean"
+          },
+          "serving_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Serving Model"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "created",
+              "active",
+              "idle",
+              "stopped",
+              "archived",
+              "error",
+              "unknown"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "type": {
+            "const": "session_status",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "type",
+          "is_running",
+          "status",
+          "serving_model",
+          "history_expired",
+          "agents"
+        ],
+        "title": "SessionStatusEvent",
+        "type": "object"
+      },
+      "SessionUpdatedEvent": {
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "type": {
+            "const": "session_updated",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "type",
+          "title"
+        ],
+        "title": "SessionUpdatedEvent",
         "type": "object"
       },
       "SimilarTask": {
@@ -3271,6 +5652,127 @@
           "reason"
         ],
         "title": "SkillSuspension",
+        "type": "object"
+      },
+      "SteerDeliveredEvent": {
+        "properties": {
+          "actor_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actor Id"
+          },
+          "blocks": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/AttachedFile"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Blocks"
+          },
+          "client_msg_id": {
+            "title": "Client Msg Id",
+            "type": "string"
+          },
+          "content": {
+            "title": "Content",
+            "type": "string"
+          },
+          "retracted_text": {
+            "title": "Retracted Text",
+            "type": "string"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "type": {
+            "const": "steer_delivered",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "type",
+          "client_msg_id",
+          "content",
+          "blocks",
+          "actor_id",
+          "retracted_text"
+        ],
+        "title": "SteerDeliveredEvent",
+        "type": "object"
+      },
+      "SteeringEntryView": {
+        "description": "A message that went into the running turn and that the model did not read yet.",
+        "properties": {
+          "actor_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actor Id"
+          },
+          "client_msg_id": {
+            "title": "Client Msg Id",
+            "type": "string"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "preview": {
+            "title": "Preview",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "client_msg_id",
+          "preview",
+          "source",
+          "actor_id",
+          "created_at"
+        ],
+        "title": "SteeringEntryView",
+        "type": "object"
+      },
+      "StoppedEvent": {
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "type": {
+            "const": "stopped",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "type"
+        ],
+        "title": "StoppedEvent",
         "type": "object"
       },
       "Task": {
@@ -4216,6 +6718,66 @@
         "title": "TaskUpdated",
         "type": "object"
       },
+      "TaskUpdatedEvent": {
+        "properties": {
+          "event": {
+            "enum": [
+              "created",
+              "updated",
+              "moved",
+              "done",
+              "commented",
+              "comment_deleted"
+            ],
+            "title": "Event",
+            "type": "string"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "null"
+          },
+          "task": {
+            "$ref": "#/components/schemas/Task"
+          },
+          "type": {
+            "const": "task_updated",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "session_id",
+          "event",
+          "task"
+        ],
+        "title": "TaskUpdatedEvent",
+        "type": "object"
+      },
+      "ThinkingEvent": {
+        "properties": {
+          "content": {
+            "title": "Content",
+            "type": "string"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "type": {
+            "const": "thinking",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "type",
+          "content"
+        ],
+        "title": "ThinkingEvent",
+        "type": "object"
+      },
       "ToggleResponse": {
         "properties": {
           "enabled": {
@@ -4232,6 +6794,219 @@
           "enabled"
         ],
         "title": "ToggleResponse",
+        "type": "object"
+      },
+      "TokenEvent": {
+        "properties": {
+          "content": {
+            "title": "Content",
+            "type": "string"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "type": {
+            "const": "token",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "type",
+          "content"
+        ],
+        "title": "TokenEvent",
+        "type": "object"
+      },
+      "ToolOutputEvent": {
+        "properties": {
+          "content": {
+            "title": "Content",
+            "type": "string"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "tool_use_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tool Use Id"
+          },
+          "type": {
+            "const": "tool_output",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "type",
+          "tool_use_id",
+          "content"
+        ],
+        "title": "ToolOutputEvent",
+        "type": "object"
+      },
+      "ToolResultEvent": {
+        "properties": {
+          "is_error": {
+            "title": "Is Error",
+            "type": "boolean"
+          },
+          "mcp_app_result": {
+            "additionalProperties": true,
+            "description": "An MCP CallToolResult, only for a call with an mcp_app",
+            "title": "Mcp App Result",
+            "type": "object"
+          },
+          "message_id": {
+            "description": "The stored message of the call, only in a synced Codex thread",
+            "title": "Message Id",
+            "type": "integer"
+          },
+          "result": {
+            "title": "Result",
+            "type": "string"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "tool_use_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tool Use Id"
+          },
+          "type": {
+            "const": "tool_result",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "type",
+          "tool_use_id",
+          "result",
+          "is_error"
+        ],
+        "title": "ToolResultEvent",
+        "type": "object"
+      },
+      "ToolUseEvent": {
+        "properties": {
+          "input": {
+            "additionalProperties": true,
+            "title": "Input",
+            "type": "object"
+          },
+          "mcp_app": {
+            "$ref": "#/components/schemas/McpApp"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "tool": {
+            "title": "Tool",
+            "type": "string"
+          },
+          "tool_use_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tool Use Id"
+          },
+          "type": {
+            "const": "tool_use",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "type",
+          "tool",
+          "input",
+          "tool_use_id"
+        ],
+        "title": "ToolUseEvent",
+        "type": "object"
+      },
+      "UserMessageEvent": {
+        "properties": {
+          "actor_id": {
+            "title": "Actor Id",
+            "type": "string"
+          },
+          "blocks": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/AttachedFile"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Blocks"
+          },
+          "client_msg_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Msg Id"
+          },
+          "content": {
+            "title": "Content",
+            "type": "string"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "type": {
+            "const": "user_message",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "type",
+          "content",
+          "blocks",
+          "actor_id",
+          "client_msg_id"
+        ],
+        "title": "UserMessageEvent",
         "type": "object"
       },
       "ViewerActor": {
@@ -4368,6 +7143,80 @@
           "account"
         ],
         "title": "ViewerResponse",
+        "type": "object"
+      },
+      "WakeupChangedEvent": {
+        "properties": {
+          "pending_wakeup_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pending Wakeup At"
+          },
+          "pending_wakeup_caused_by_actor_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pending Wakeup Caused By Actor Id"
+          },
+          "pending_wakeup_created_by_actor_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pending Wakeup Created By Actor Id"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "type": {
+            "const": "wakeup_changed",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "type",
+          "pending_wakeup_at",
+          "pending_wakeup_created_by_actor_id",
+          "pending_wakeup_caused_by_actor_id"
+        ],
+        "title": "WakeupChangedEvent",
+        "type": "object"
+      },
+      "WakeupEvent": {
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "type": {
+            "const": "wakeup",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "type"
+        ],
+        "title": "WakeupEvent",
         "type": "object"
       }
     }
