@@ -429,15 +429,8 @@
             "type": "number"
           },
           "status": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Status"
+            "title": "Status",
+            "type": "string"
           },
           "title": {
             "title": "Title",
@@ -466,15 +459,8 @@
             "type": "integer"
           },
           "created_at": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Created At"
+            "title": "Created At",
+            "type": "string"
           },
           "created_session_id": {
             "anyOf": [
@@ -510,15 +496,8 @@
             "title": "Deadline"
           },
           "escalation_level": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Escalation Level"
+            "title": "Escalation Level",
+            "type": "integer"
           },
           "file_path": {
             "title": "File Path",
@@ -570,41 +549,20 @@
             "title": "Source Url"
           },
           "status": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Status"
+            "title": "Status",
+            "type": "string"
           },
           "tags": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Tags"
+            "title": "Tags",
+            "type": "string"
           },
           "title": {
             "title": "Title",
             "type": "string"
           },
           "updated_at": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Updated At"
+            "title": "Updated At",
+            "type": "string"
           }
         },
         "required": [
@@ -894,15 +852,8 @@
             "type": "string"
           },
           "created_at": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Created At"
+            "title": "Created At",
+            "type": "string"
           },
           "created_by_actor_id": {
             "anyOf": [
@@ -949,15 +900,8 @@
             "title": "Deadline"
           },
           "escalation_level": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Escalation Level"
+            "title": "Escalation Level",
+            "type": "integer"
           },
           "file_path": {
             "title": "File Path",
@@ -1016,41 +960,20 @@
             "title": "Source Url"
           },
           "status": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Status"
+            "title": "Status",
+            "type": "string"
           },
           "tags": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Tags"
+            "title": "Tags",
+            "type": "string"
           },
           "title": {
             "title": "Title",
             "type": "string"
           },
           "updated_at": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Updated At"
+            "title": "Updated At",
+            "type": "string"
           }
         },
         "required": [

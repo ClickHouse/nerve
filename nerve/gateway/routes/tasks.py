@@ -115,15 +115,15 @@ class Task(BaseModel):
     id: str
     file_path: str
     title: str
-    status: str | None
+    status: str
     source: str | None
     source_url: str | None
     deadline: str | None
-    created_at: str | None
-    updated_at: str | None
-    escalation_level: int | None
+    created_at: str
+    updated_at: str
+    escalation_level: int
     last_reminded_at: str | None
-    tags: str | None
+    tags: str
     position: float
     revision: int
     comment_count: int
@@ -168,7 +168,7 @@ class TaskBoard(BaseModel):
 class SimilarTask(BaseModel):
     id: str
     title: str
-    status: str | None
+    status: str
     deadline: str
     similarity: float
     shared: list[str]
