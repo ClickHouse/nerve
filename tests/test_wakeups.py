@@ -23,9 +23,8 @@ from fastapi import FastAPI
 from nerve import notes
 from nerve.agent.agents import AgentRegistry
 from nerve.agent.engine import AgentEngine, _current_turn_options
-from nerve.agent.sessions import SessionManager
 from nerve.cron.service import CronService, _wakeup_text
-from nerve.gateway.routes._deps import get_deps, init_deps
+from nerve.gateway.routes._deps import init_deps
 from nerve.gateway.routes.agents import router as agents_router
 from nerve.identity import Actor, attribution_for
 
@@ -179,7 +178,6 @@ class TestWakeupRoutes:
         engine = AgentEngine.__new__(AgentEngine)
         engine.db = db
         engine.agents = AgentRegistry.for_tests()
-        engine.sessions = SessionManager(db)
         init_deps(engine=engine, db=db)
         self.cron = MagicMock()
         monkeypatch.setattr("nerve.gateway.server._cron_service", self.cron)
@@ -216,17 +214,12 @@ class TestWakeupRoutes:
         assert await db.list_pending_wakeups("s1") == []
         channel, event = self.broadcast.await_args.args
         assert channel == "__global__"
-        assert (event["type"], event["session_id"]) == ("session_running", "s1")
-        assert (event["is_running"], event["pending_wakeup_at"]) == (False, None)
+        assert event == {
+            "type": "wakeup_changed", "session_id": "s1", "pending_wakeup_at": None,
+            "pending_wakeup_created_by_actor_id": None,
+            "pending_wakeup_caused_by_actor_id": None,
+        }
         self.cron.notify_schedule_changed.assert_called_once_with()
-
-    @pytest.mark.asyncio
-    async def test_cancel_says_that_the_turn_runs(self, client, db):
-        """The wakeup of a session can be cancelled while a turn runs."""
-        get_deps().engine.sessions._running_sessions.add("s1")
-        wid = await db.add_wakeup("s1", prompt="tick", fire_at=_future())
-        await client.delete(f"/api/sessions/s1/wakeup/{wid}")
-        assert self.broadcast.await_args.args[1]["is_running"] is True
 
     @pytest.mark.asyncio
     async def test_cancel_of_a_replaced_wakeup_keeps_the_new_one(self, client, db):

@@ -465,6 +465,27 @@ export function handleSessionRunning(
   }
 }
 
+export function handleWakeupChanged(
+  msg: Extract<WSMessage, { type: 'wakeup_changed' }>,
+  get: Get,
+  set: Set,
+): void {
+  // Says nothing about the turn: a reply that streams goes on.
+  const apply = (sess: Session): Session => (sess.id === msg.session_id ? {
+    ...sess,
+    pending_wakeup_at: msg.pending_wakeup_at,
+    pending_wakeup_created_by_actor_id: msg.pending_wakeup_created_by_actor_id,
+    pending_wakeup_caused_by_actor_id: msg.pending_wakeup_caused_by_actor_id,
+  } : sess);
+  set(s => ({
+    sessions: s.sessions.map(apply),
+    searchResults: s.searchResults?.map(apply) ?? null,
+  }));
+  if (msg.session_id === get().activeSession) {
+    void get().loadWakeup(msg.session_id, !!msg.pending_wakeup_at);
+  }
+}
+
 export function handleSessionAwaitingInput(
   msg: Extract<WSMessage, { type: 'session_awaiting_input' }>,
   _get: Get,

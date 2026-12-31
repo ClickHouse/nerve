@@ -1267,7 +1267,8 @@ pending wakeup or deferred message (`null` when there is none), with
 `pending_wakeup_created_by_actor_id` (who scheduled it: a person, or the
 system actor when the agent did) and `pending_wakeup_caused_by_actor_id` (on
 whose behalf it was scheduled; the turn that it fires runs for the session's
-cause). The `session_running` WebSocket event carries the same three fields.
+cause). The `session_running` and `wakeup_changed` WebSocket events carry the
+same three fields.
 
 Session payloads also carry where the session comes from:
 
@@ -1981,8 +1982,8 @@ Response: { "wakeup": { "id": 42, "kind": "wakeup", "fire_at": "2026-08-05T02:10
 Errors: `404 session_not_found`.
 
 #### `DELETE /api/sessions/{id}/wakeup/{wakeup_id}`
-Cancel that wakeup before it fires. Every client gets a `session_running`
-event without a `pending_wakeup_at`.
+Cancel that wakeup before it fires. Every client gets a `wakeup_changed`
+event.
 
 ```json
 Response: { "cancelled": true }
@@ -2377,7 +2378,7 @@ reconnect:
 |---|---|
 | `task_updated` with the plan's `task_id` in `task.id` | A proposal, a new version, a decision, a failed first turn, or a task that was closed or opened again. Other changes of the task send it too |
 | `notification` with `plan_id` and `task_id` in `metadata` | A plan or a new version waits for review |
-| `session_running`, `session_awaiting_input` or `session_agents` with the plan's `impl_session_id` in `session_id` | `impl_session` changed |
+| `session_running`, `session_awaiting_input`, `wakeup_changed` or `session_agents` with the plan's `impl_session_id` in `session_id` | `impl_session` changed |
 
 The plan is written before its event goes out.
 
@@ -3895,6 +3896,10 @@ those for another session. Events marked *global* go to every socket.
 { type: "interaction_resolved", session_id: "main", interaction_id: "uuid" }
 // A session waits for input, or no longer does (global)
 { type: "session_awaiting_input", session_id: "main", awaiting: true }
+
+// A person cancelled the pending wakeup of a session. The fields are the ones
+// of session_running, and the event says nothing about the session's turn.
+{ type: "wakeup_changed", session_id: "main", pending_wakeup_at: null, pending_wakeup_created_by_actor_id: null, pending_wakeup_caused_by_actor_id: null }
 
 // Notifications (global). silent: true (else absent) during quiet hours for an item that is not urgent: show it without sound
 { type: "notification", notification_id: "…", notification_type: "notify" | "question" | …, session_id: "…", title: "…", body: "…", priority: "normal", options: [...] | null, silent: true }

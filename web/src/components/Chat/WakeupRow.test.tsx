@@ -20,7 +20,7 @@ vi.mock('../../api/websocket', () => ({
 
 const { ApiError } = await import('../../api/hosted');
 const { useChatStore } = await import('../../stores/chatStore');
-const { handleSessionRunning } = await import('../../stores/handlers/sessionHandlers');
+const { handleSessionRunning, handleWakeupChanged } = await import('../../stores/handlers/sessionHandlers');
 const { WakeupRow } = await import('./WakeupRow');
 
 const SESSION = 'a1b2c3d4';
@@ -135,6 +135,25 @@ describe('the scheduled turn of the open session', () => {
 
     await turnEnded({ is_running: true, pending_wakeup_at: null });
     expect(row()).toBeNull();
+  });
+
+  it('goes when it is cancelled in another tab, and the reply that streams goes on', async () => {
+    const w = wakeup();
+    useChatStore.setState({
+      sessionWakeup: w, isStreaming: true, streamingBlocks: [{ type: 'text', content: 'On it' }],
+      sessions: [{ id: SESSION, title: 'Build', source: 'web', updated_at: w.fire_at, is_running: true, pending_wakeup_at: w.fire_at }],
+    });
+    render(<WakeupRow />);
+    act(() => handleWakeupChanged({
+      type: 'wakeup_changed', session_id: SESSION, pending_wakeup_at: null,
+      pending_wakeup_created_by_actor_id: null, pending_wakeup_caused_by_actor_id: null,
+    }, useChatStore.getState, useChatStore.setState as never));
+    expect(row()).toBeNull();
+    const state = useChatStore.getState();
+    expect(state.sessions[0]).toMatchObject({ is_running: true, pending_wakeup_at: null });
+    expect(state.isStreaming).toBe(true);
+    expect(state.streamingBlocks).toEqual([{ type: 'text', content: 'On it' }]);
+    useChatStore.setState({ isStreaming: false, streamingBlocks: [] });
   });
 
   it('ignores the events of other sessions', async () => {
