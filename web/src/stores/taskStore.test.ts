@@ -505,6 +505,25 @@ describe('saveTaskContent', () => {
     expect(selected()).toMatchObject({ content: 'mine', revision: 9 });
   });
 
+  it('leaves a task that was opened again alone when a save of before ends', async () => {
+    let answer!: (latest: Task) => void;
+    updateTask.mockRejectedValueOnce(conflict());
+    getTask
+      .mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }))
+      .mockResolvedValueOnce({ ...task('a'), content: 'loaded', revision: 3 });
+
+    const saving = save('mine');
+    await vi.waitFor(() => expect(getTask).toHaveBeenCalledTimes(1));
+    useTaskStore.getState().clearSelectedTask();
+    await useTaskStore.getState().loadTask('a');
+    answer({ ...task('a'), content: 'theirs', revision: 8 });
+
+    expect(await saving).toBe('conflict');
+    // The next save is an edit of this text, so it must not pass for one of
+    // revision 8.
+    expect(selected()).toMatchObject({ content: 'loaded', revision: 3 });
+  });
+
   it('reports any other error as a failed save', async () => {
     updateTask.mockRejectedValueOnce(new ApiError(409, '{"detail":"Plan closed"}'));
 

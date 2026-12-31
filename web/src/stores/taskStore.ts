@@ -147,6 +147,13 @@ function withTaskAt(lanes: Lane[], task: Task, intent: MoveIntent): Lane[] {
   });
 }
 
+/**
+ * Counts the visits to the detail view. A save can end after its visit, when
+ * the same task is open again: its result then belongs to a text that is no
+ * longer on screen.
+ */
+let visit = 0;
+
 export const useTaskStore = create<TaskState>((set, get) => ({
   tasks: [],
   filter: '',
@@ -427,6 +434,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     set({ showCreateDialog: show, createInStatus: show ? status : null }),
 
   loadTask: async (id: string) => {
+    visit += 1;
     set({ detailLoading: true, selectedTask: null });
     try {
       const task = await api.getTask(id);
@@ -441,9 +449,12 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     set({ saving: true });
     const selected = get().selectedTask;
     const loaded = selected?.id === id ? selected : null;
+    const savedIn = visit;
     const show = (text: string | undefined, revision: number | undefined) => {
       const sel = get().selectedTask;
-      if (sel?.id === id) set({ selectedTask: { ...sel, content: text, revision } });
+      if (sel?.id === id && visit === savedIn) {
+        set({ selectedTask: { ...sel, content: text, revision } });
+      }
     };
     const write = async (revision: number | undefined): Promise<SaveResult> => {
       const { task } = await api.updateTask(id, { content, expect_revision: revision });
@@ -475,5 +486,8 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     }
   },
 
-  clearSelectedTask: () => set({ selectedTask: null }),
+  clearSelectedTask: () => {
+    visit += 1;
+    set({ selectedTask: null });
+  },
 }));

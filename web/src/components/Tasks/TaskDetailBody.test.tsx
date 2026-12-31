@@ -1,4 +1,4 @@
-import { render as rtlRender, screen, waitFor } from '@testing-library/react';
+import { act, render as rtlRender, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactElement } from 'react';
 import { MemoryRouter } from 'react-router-dom';
@@ -173,21 +173,94 @@ describe('TaskDetailBody failed saves', () => {
   });
 });
 
+/** The page: the body shows the task of the store. */
+function Page() {
+  const selected = useTaskStore((s) => s.selectedTask);
+  return selected && <TaskDetailBody task={selected} />;
+}
+
+const conflictError = () => new ApiError(409, JSON.stringify({
+  detail: { message: 'The task changed', reason: 'revision_conflict', task: task('') },
+}));
+
+describe('TaskDetailBody during a save', () => {
+  const updateTask = vi.mocked(api.updateTask);
+  const ctrlS = () => userEvent.keyboard('{Control>}s{/Control}');
+  const response = (revision: number) => ({
+    task: { ...task(''), revision }, task_id: 't1', updated: true,
+  });
+
+  /** The next save runs until the returned function is called. */
+  function holdSave(revision: number) {
+    let end!: () => void;
+    updateTask.mockReturnValueOnce(new Promise((resolve) => {
+      end = () => resolve(response(revision));
+    }));
+    return () => act(async () => end());
+  }
+
+  beforeEach(async () => {
+    updateTask.mockReset();
+    useTaskStore.setState({ selectedTask: { ...task('# original'), revision: 3 } });
+    render(<Page />);
+    await startEditing();
+    await userEvent.type(editor(), '!');
+  });
+
+  afterEach(() => {
+    useTaskStore.setState({ selectedTask: null });
+  });
+
+  it('starts no second save', async () => {
+    const end = holdSave(5);
+    await ctrlS();
+    await userEvent.type(editor(), '?');
+    await ctrlS();
+
+    expect(screen.getByRole('button', { name: 'Saving...' })).toBeDisabled();
+    expect(updateTask).toHaveBeenCalledTimes(1);
+    await end();
+  });
+
+  it.each([
+    ['during the save', false],
+    // The first try gets a conflict, because of a comment.
+    ['during the second try', true],
+  ])('keeps what was typed %s as not saved', async (_when, retry) => {
+    if (retry) {
+      updateTask.mockRejectedValueOnce(conflictError());
+      vi.mocked(api.getTask).mockResolvedValueOnce({ ...task('# original'), revision: 4 });
+    }
+    const end = holdSave(5);
+    await ctrlS();
+    await waitFor(() => expect(updateTask).toHaveBeenCalledTimes(retry ? 2 : 1));
+    await userEvent.type(editor(), '?');
+    await end();
+
+    expect(editor()).toHaveValue('# original!?');
+    expect(saveButton()).toBeEnabled();
+
+    updateTask.mockResolvedValueOnce(response(6));
+    await ctrlS();
+    expect(updateTask).toHaveBeenLastCalledWith('t1', {
+      content: '# original!?', expect_revision: 5,
+    });
+    await waitFor(() => expect(saveButton()).not.toBeInTheDocument());
+
+    // All is saved now, so there is nothing to send.
+    updateTask.mockClear();
+    await ctrlS();
+    expect(updateTask).not.toHaveBeenCalled();
+  });
+});
+
 describe('TaskDetailBody conflicts', () => {
   const updateTask = vi.mocked(api.updateTask);
-
-  /** The page: the body shows the task of the store. */
-  function Page() {
-    const selected = useTaskStore((s) => s.selectedTask);
-    return selected && <TaskDetailBody task={selected} />;
-  }
 
   /** The person adds " mine" while somebody else changed the text. */
   async function saveIntoConflict() {
     updateTask.mockReset();
-    updateTask.mockRejectedValueOnce(new ApiError(409, JSON.stringify({
-      detail: { message: 'The task changed', reason: 'revision_conflict', task: task('') },
-    })));
+    updateTask.mockRejectedValueOnce(conflictError());
     vi.mocked(api.getTask).mockResolvedValueOnce({ ...task('# theirs'), revision: 8 });
     useTaskStore.setState({ selectedTask: { ...task('# original'), revision: 3 } });
     render(<Page />);
