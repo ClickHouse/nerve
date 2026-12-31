@@ -4466,6 +4466,10 @@ programs name the session's cause when a command of the session starts them:
 
   Codex sends no header for a variable that is empty or not set.
 
+  Without `codex.base_url`, Nerve names no provider, so its own Codex sessions
+  also use the provider of this file. That includes an instance that signs in
+  with ChatGPT.
+
 These requests have no header: memory embedding requests to the OpenAI API,
 and Codex requests to Codex's own provider (no `codex.base_url`).
 
