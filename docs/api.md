@@ -2035,10 +2035,15 @@ Searches in the titles, the texts, the tags and the IDs. `q` is necessary
 Response: { "tasks": [{ "id": "2026-03-01-fix-bug", "title": "Fix bug", "status": "pending", ... }], "total": 1, "limit": 1, "offset": 0 }
 ```
 
-At most 100 tasks, the best match first, without paging. `total` and `limit`
-are the number of tasks in the answer. All words must match, and the start of a
-word is enough. Short common words (`the`, `of`) and single characters do not
-count.
+At most 100 tasks, without paging. `total` and `limit` are the number of tasks
+in the answer. The tasks come in this order, each one time:
+
+1. The task whose ID is `q`.
+2. The tasks with all words of `q` in the ID, the title, the text or the tags,
+   the best match first. The start of a word is enough. Short common words
+   (`the`, `of`) and single characters do not count here.
+3. The tasks with `q` as a part of the ID, then those with `q` as a part of the
+   title, the last updated first. So `x` finds a task with the title `Box`.
 
 #### `GET /api/tasks/board?limit=100&tag=&q=`
 
@@ -2085,8 +2090,9 @@ Response: { "task": { "id": "2026-03-01-fix-bug", ... }, "message": "Task create
 ```
 
 `content` is the text below the title. The server writes the heading, the
-source, the deadline, the tags and a section `## Updates` around it. `status` is
-`pending` when it is empty, and `source` is `manual`.
+`source_url` (as `**Source:**`), the deadline, the tags and a section
+`## Updates` around it. `source` is only in the row, not in the file. `status`
+is `pending` when it is empty, and `source` is `manual`.
 
 The server compares the new task with all tasks, also those that are `done`. It
 refuses a task with the same `source_url` or nearly the same title as another
@@ -2134,8 +2140,9 @@ Response: {
 
 - `content`: the full Markdown file, with the heading and the notes. `""` when
   the file does not exist. `revision` belongs to this text.
-- `sessions`: the sessions that created, implemented or updated the task, only
-  those that exist. Each session is there one time, with the first relation that
+- `sessions`: the sessions that created the task, implemented it or changed its
+  status (`updated`), only those that exist. A session that only changed the text
+  or wrote a note is not there. Each session is there one time, with the first relation that
   applies in the order `created`, `implemented`, `updated`. See
   [Sessions](tasks.md#sessions-created_session_id).
 - `created_by_actor_id`: who created the task, or `null` when it is not
@@ -2160,11 +2167,12 @@ Response: { "task": { "id": "2026-03-01-fix-bug", "revision": 5, ... }, "task_id
 | `title` | Changes the title and the heading |
 | `deadline` | Sets the deadline. `""` removes it |
 | `tags` | Replaces the tags. `""` removes all. `+a,-b` adds `a` and removes `b` |
-| `expect_revision` | Writes only when the task still has this `revision` |
+| `expect_revision` | An integer. Writes only when the task still has this `revision` |
 
-An empty `status`, `content`, `note` or `title` changes nothing. When the file
-of the task is missing, only `status` and `tags` have an effect. `task` is the
-row after the change.
+An empty `status`, `content`, `note` or `title` changes nothing: `""` does not
+delete the text. When the file of the task is missing, a `content` is refused,
+and `note`, `title` and `deadline` have no effect. `task` is the row after the
+change.
 
 **`expect_revision`** protects a change that you did not see. Send the
 `revision` of the row or the text that the person edited. When the task has
@@ -2185,13 +2193,12 @@ Without `expect_revision`, the last write wins.
 
 | Status | `detail` | When |
 |---|---|---|
-| `400` | Names the status | `status` does not exist |
-| `400` | Text | The file of a task that is `done` is missing, so the task cannot open again |
+| `400` | `Unknown status: '...'` | `status` does not exist |
+| `400` | Text | The file of the task is missing, and the request has `content` or opens a task that is `done` |
 | `404` | `Task not found` | There is no such task |
 | `409` | `{message, reason, task}` | `expect_revision` is not the revision of the task |
 
-A `400` for the status changes nothing, with one exception: a request without
-`expect_revision` that also has `content` saves the text first.
+A request that gets one of these errors changes nothing.
 
 #### `POST /api/tasks/{id}/move`
 
@@ -2275,9 +2282,10 @@ Response: { "id": 1, "deleted": true }
 
 #### `GET /api/sessions/{id}/tasks`
 
-The tasks that a session created, implemented or updated, the last updated
-first. Each row also has `relation`: the first that applies of `created`,
-`implemented` and `updated`. `404` when the session does not exist.
+The tasks that a session created, implemented or gave another status, the last
+updated first. Each row also has `relation`: the first that applies of `created`,
+`implemented` and `updated` (the session changed the status). `404` when the
+session does not exist.
 
 ```json
 Response: { "tasks": [{ "id": "2026-03-01-fix-bug", "title": "Fix bug", "status": "pending", "relation": "created", ... }] }
