@@ -124,7 +124,13 @@ class TestThePrompt:
         first = LIBRARY_GUIDANCE.split("\n- ")[1]
         assert first.startswith("Before you start work that no skill on this agent covers, search the library once")
         assert "do the work without it" in first
-        assert "Do not search for a quick question or a small edit." in first
+        assert "Do not search for a quick question or a small edit, or before the work of a scheduled run." in first
+
+    def test_a_scheduled_run_proposes_the_install_as_a_plan(self):
+        (rule,) = [r for r in LIBRARY_GUIDANCE.split("\n- ") if r.startswith("A scheduled run that looks for")]
+        # Not "skill-create", which briefs the session to write a new skill.
+        assert '`plan_type="generic"`' in rule
+        assert "offers the skill with `library_offer_install`" in rule
 
 
 class TestTheRead:

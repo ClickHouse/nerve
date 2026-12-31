@@ -3934,11 +3934,14 @@ of a cron job (`skill-extractor` and `skill-reviser` too), and the session
 that implements a skill plan. It tells the agent to search the library once
 before it starts work that no skill on the agent covers, to offer a skill that
 fits, and to do the work with it after the install. When the person does not
-install it, or no card can show (Slack, a scheduled run), the agent does the
-work without it. A quick question or a small edit needs no search. The
+install it, or no card can show (Slack), the agent does the work without it. A
+quick question, a small edit and the work of a scheduled run need no search. The
 guidance also tells the agent to search the library
 before it creates or suggests a skill, and to tell the person of a skill
-that does the same work, not to make a copy. It also tells the agent to
+that does the same work, not to make a copy. A scheduled run that looks for
+repeated work, such as `skill-extractor`, proposes a plan to install a library
+skill that covers it; the session that implements the approved plan shows the
+card. The guidance also tells the agent to
 think about whether the organization should have a skill of this agent that
 works well: other people would use it, the library has no skill that does
 the same, and it holds no secret, customer detail, personal data or detail
