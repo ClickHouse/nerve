@@ -480,6 +480,7 @@ def _run_in_background(
                     # instance's own work even though a decision of somebody
                     # started it. The session carries who decided.
                     actor=db.system_actor,
+                    chat_only=True,
                 )
         except NotAcceptingTurnsError:
             logger.info("Chat %s: first turn refused, Nerve is draining", session_id)

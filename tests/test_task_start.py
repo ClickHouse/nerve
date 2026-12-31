@@ -32,10 +32,12 @@ class _Runs:
         self.end = asyncio.Event()
         self.error: Exception | None = None
 
-    async def __call__(self, session_id, user_message, source="web", *, actor):
+    async def __call__(
+        self, session_id, user_message, source="web", *, actor, chat_only=False,
+    ):
         self.calls.append({
             "session_id": session_id, "prompt": user_message, "actor": actor,
-            "composed": _current_turn_options().composed,
+            "composed": _current_turn_options().composed, "chat_only": chat_only,
         })
         await self.end.wait()
         if self.error:
@@ -152,6 +154,8 @@ async def test_the_turn_is_the_work_of_nerve_and_can_be_stopped(task):
     assert run["actor"] == task.db.system_actor
     # Else the engine would defuse the note of Nerve too.
     assert run["composed"] is True
+    # So a message of the person goes into the running turn.
+    assert run["chat_only"] is True
 
 
 async def test_the_chat_implements_the_task_in_both_lists(task):

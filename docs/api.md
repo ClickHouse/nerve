@@ -3893,7 +3893,8 @@ fresh.
 // in. A turn that the instance starts itself in a chat of the web UI takes
 // the message in the same way: a scheduled wakeup, a "Run later" message,
 // the continuation after a restart, the wake-up when a session that the
-// chat started ends a turn. Where the turn cannot take it (a turn from a
+// chat started ends a turn, the first turn of a chat for a plan or a task.
+// Where the turn cannot take it (a turn from a
 // channel, POST /api/chat or a cron job, whose reply goes to its own
 // sender; a turn that the instance starts in a session that is not a chat
 // of the web UI; a compact; a stop that started; a refusal), it is queued,

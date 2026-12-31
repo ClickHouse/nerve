@@ -85,11 +85,12 @@ class FakeEngine:
 
     async def run(
         self, session_id, user_message, source="web", *, actor: Actor | None,
+        chat_only: bool = False,
     ) -> None:
         self.runs.append({
             "composed": _current_turn_options().composed,
             "session_id": session_id, "user_message": user_message,
-            "source": source, "actor": actor,
+            "source": source, "actor": actor, "chat_only": chat_only,
         })
         if session_id in self._watches:
             self._watches[session_id].outcome = self.turn_outcome
@@ -152,6 +153,7 @@ class TestApprovePlan:
         assert engine.sessions.calls[0]["model"] is None
         assert engine.registered == [impl]
         assert len(engine.runs) == 1
+        assert engine.runs[0]["chat_only"] is True
         prompt = engine.runs[0]["user_message"]
         assert "step one; step two" in prompt   # plan content
         assert "Demo task" in prompt            # task title
