@@ -1352,7 +1352,7 @@ class TestWhereTheToolsExist:
             await engine.shutdown()
 
     def test_the_guidance_and_the_descriptions_do_not_repeat_a_rule(self):
-        """The guidance names the tools, where a person installs a skill,
+        """The guidance names the tools, that a person installs a skill,
         which skills take a proposal of a change, and that people review a
         proposal; the steps of a proposal stay in the descriptions of the
         tools."""
@@ -1361,7 +1361,7 @@ class TestWhereTheToolsExist:
             assert registry.get(name) is not None and f"`{name}`" in LIBRARY_GUIDANCE
         assert PROPOSALS_FOLDER not in LIBRARY_GUIDANCE
         assert "before a person agrees" in LIBRARY_GUIDANCE
-        assert "Skills page" in LIBRARY_GUIDANCE
+        assert "Only the person installs" in LIBRARY_GUIDANCE
         assert "propose a change only to a skill with an `@org/` ID" in LIBRARY_GUIDANCE
         assert "publishes nothing until people of the organization review it in the console" in LIBRARY_GUIDANCE
         assert "search for a skill" not in registry.get(SEARCH_TOOL).description

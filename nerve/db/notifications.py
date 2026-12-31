@@ -116,13 +116,15 @@ class NotificationStore:
         actor: str | None = None,
         *,
         attribution: Attribution = UNATTRIBUTED,
+        dispatch_error: str = "",
     ) -> bool:
         """Record an answer and retain the transport actor in metadata.
 
         ``actor`` is the user ID within the transport (a Telegram or Slack
         user ID). ``attribution.actor_id`` is the person who answered, written
         to ``answered_by_actor_id``. An answer names its own person, so the
-        cause is not stored.
+        cause is not stored. ``dispatch_error``: why the action of an
+        approval failed, kept in metadata.
         """
         now = datetime.now(timezone.utc).isoformat()
         async with self._atomic():
@@ -137,6 +139,8 @@ class NotificationStore:
                 metadata = _loads_object(row[0])
             if actor:
                 metadata["answered_by_actor"] = actor
+            if dispatch_error:
+                metadata["dispatch_error"] = dispatch_error
             await self.db.execute(
                 """UPDATE notifications
                    SET answer = ?, answered_by = ?, answered_at = ?,
@@ -171,7 +175,9 @@ class NotificationStore:
         :meth:`snooze_notification` clears it and the card that resurfaces
         can be pressed again. A claim left behind by a process that died
         mid-dispatch refuses later presses until the expiry sweep takes the
-        row, which is what an approval nobody answers does in any case.
+        row, which is what an approval nobody answers does in any case. On a
+        row that does not expire, :meth:`release_unexpiring_claims` takes
+        the claim away at the next start.
 
         The same write stores ``attribution.actor_id`` (the person who
         decides) in ``answered_by_actor_id``. The expiry sweep can take the
@@ -185,6 +191,33 @@ class NotificationStore:
             (now, attribution.actor_id, notification_id),
         )
         return result.rowcount == 1
+
+    async def release_unexpiring_claims(self) -> int:
+        """Take the claims away from pending approvals that do not expire.
+
+        For the start of the process: no dispatcher runs then, so each claim
+        is of a process that ended during its dispatch. Returns the count.
+        """
+        result = await self._write(
+            """UPDATE notifications SET answered_at = NULL, answered_by_actor_id = NULL
+               WHERE type = 'approval' AND status = 'pending'
+                 AND expires_at IS NULL AND answered_at IS NOT NULL""",
+            (),
+        )
+        return result.rowcount
+
+    async def get_latest_approval_for_target(
+        self, target_kind: str, target_id: str,
+    ) -> dict | None:
+        """The newest approval for a target, whatever its status."""
+        async with self.db.execute(
+            """SELECT * FROM notifications
+               WHERE type = 'approval' AND target_kind = ? AND target_id = ?
+               ORDER BY created_at DESC, rowid DESC LIMIT 1""",
+            (target_kind, target_id),
+        ) as cursor:
+            row = await cursor.fetchone()
+            return dict(row) if row else None
 
     async def record_notification_delivery(
         self,

@@ -80,6 +80,7 @@ def harness(tmp_path, monkeypatch):
                 return_value=MagicMock(passwordless=False),
             ),
             _delete_instance_secret=AsyncMock(return_value=False),
+            release_unexpiring_claims=AsyncMock(return_value=0),
         )
 
     async def _close_db():
@@ -251,16 +252,17 @@ async def test_a_successful_startup_still_stops_everything_at_shutdown(harness):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("library", [True, False])
-async def test_the_start_writes_the_library_step_only_behind_an_mcp_gateway(
+async def test_the_start_writes_the_library_steps_only_behind_an_mcp_gateway(
     harness, monkeypatch, library,
 ):
-    from nerve.workspace_upgrade import LIBRARY_STEP
+    from nerve.workspace_upgrade import SHIPPED_LIBRARY_STEPS
 
     monkeypatch.setattr("nerve.skills.library_proposals.proposals_active", lambda config: library)
     (harness["config"].workspace / "config" / "cron").mkdir(parents=True)
 
     async with harness["server"].lifespan(MagicMock()):
-        assert (harness["config"].workspace / LIBRARY_STEP).exists() is library
+        for step in SHIPPED_LIBRARY_STEPS:
+            assert (harness["config"].workspace / step).exists() is library
 
 
 @pytest.mark.asyncio

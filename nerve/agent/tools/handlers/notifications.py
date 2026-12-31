@@ -58,6 +58,8 @@ from nerve.agent.tools.schemas import (
     SEND_FILE_SCHEMA,
     SEND_STICKER_SCHEMA,
 )
+from nerve.skills.install_offers import TARGET_KIND as INSTALL_OFFER_KIND
+from nerve.skills.library_proposals import OFFER_INSTALL_TOOL
 
 logger = logging.getLogger(__name__)
 
@@ -270,6 +272,11 @@ async def propose_action_handler(ctx: ToolContext, args: dict) -> ToolResult:
     if not target_kind or not target_id or not title:
         return ToolResult.text(
             "propose_action: target_kind, target_id, and title are required."
+        )
+    if target_kind == INSTALL_OFFER_KIND:
+        # The person sees the library's own text of a skill, not the agent's.
+        return ToolResult.text(
+            f"propose_action does not offer library skills. Use {OFFER_INSTALL_TOOL}.", is_error=True,
         )
 
     title = unescape_newlines(title)

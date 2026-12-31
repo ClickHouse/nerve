@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Bell, CheckCheck, BellOff, Trash2, Plus, RotateCw, Clock } from '../components/ui/icons';
 import { Badge, Button, IconButton, TextField, type BadgeTone } from '../components/ui';
-import { useNotificationStore, type Notification, type Silence } from '../stores/notificationStore';
+import { LIBRARY_INSTALL_KIND, useNotificationStore, type Notification, type Silence } from '../stores/notificationStore';
 import { PageHeader } from '../components/ui/PageHeader';
 import { ActorAttribution } from '../components/Chat/ActorLabel';
 import { NotificationBody, NotificationLinks } from '../components/Notifications/NotificationParts';
@@ -108,7 +108,8 @@ function NotificationCard({ notif }: { notif: Notification }) {
           {notif.body && (
             <NotificationBody body={notif.body} className="text-sm text-text-muted mt-1" />
           )}
-          {isApproval && notif.target_kind && notif.target_id && (
+          {/* The text of an offered skill names the skill. */}
+          {isApproval && notif.target_kind && notif.target_kind !== LIBRARY_INSTALL_KIND && notif.target_id && (
             <p className="text-xs text-text-faint mt-1 font-mono">
               {notif.target_kind}: {notif.target_id}
             </p>

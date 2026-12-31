@@ -3891,29 +3891,46 @@ sentence that says what to do next: `invalid_request`, `no_library`,
 `rate_limited` or `library_unavailable`.
 
 **The tool `library_offer_install`** offers skills of the library to the
-person on a card in the web chat, and waits for the answer (up to one hour),
-as `ask_form` does. The agent installs nothing. Its arguments: `items`, 1 to
-5 item IDs, and `reason`, one short sentence for the person (at most 300
-characters). Nerve looks up each item with the browse route, so the card
-shows the name, the description, the version and the tags of the library,
-not text of the agent. Items that are installed on the agent already, and
-items that the organization does not offer as Available, are left out; when
-nothing is left, no card shows. The card has a tick box for each skill and
-the buttons **Install** and **Not now**. On **Install**, Nerve installs the
-ticked skills in the name of the person who clicked (the person of the web
-chat's connection), with the same write as the Skills page; the control
-plane checks that person's rights. It never uses the session's cause. The
-result says, for each skill, installed, installed but not on (Nerve could
-not turn it on), not ticked, failed (with a sentence) or left out, and ends
-with one line of JSON that the card reads. The agent can load a skill that is
-installed and on with `skill_get` in the same turn. When its files are not in
-the cache yet, the result says that it reaches the session at a later turn.
-The tool
-refuses (`no_card`) in a session without the web chat (Telegram, a cron job,
-the autonomous onboarding), and on a locked instance (`locked`), where the
-Skills page refuses an install too. In those cases the agent gives the
-person the ID of the skill. The guidance in the system prompt tells the agent
-to offer with the card and not to ask in a message first, to say that a skill
+person. The agent installs nothing. Its arguments: `items`, 1 to
+5 item IDs, `reason`, one short sentence for the person (at most 300
+characters), and optionally `wait`. Nerve looks up each item with the browse
+route, so the person sees the name, the description and the version of the
+library, not text of the agent. Items that are installed on the agent already, and
+items that the organization does not offer as Available, are left out. The
+offer has two forms:
+
+| | A card in the chat | A notification for each skill |
+|---|---|---|
+| Used | In the web chat | In a turn that a schedule or a hook started (a cron job, a wakeup), and in a channel without cards (Slack, Telegram) |
+| The call | Waits for the answer, up to one hour | Does not wait |
+| Answer | A tick box for each skill, **Install** and **Not now** | **Install** and **Don't install**, on the Notifications page, in the chat, and on the Slack or Telegram card |
+| The agent gets | The outcome of each skill | That the offer was sent. The answer starts no turn |
+
+`wait` changes the choice in the web chat: `false` sends notifications, and
+`true` shows the card also in a scheduled turn of a session that is open in
+the web chat. Without the web chat, the offer is always a notification.
+
+On **Install**, Nerve installs the skill in the name of the person who
+answered, with the same write as the Skills page; the control plane checks
+that person's rights. It never uses the session's cause. An answer from a
+chat channel that names no person installs nothing.
+
+- **The card.** The result says, for each skill, installed, installed but not
+  on (Nerve could not turn it on), not ticked, failed (with a sentence) or
+  left out, and ends with one line of JSON that the card reads. The agent can
+  load a skill that is installed and on with `skill_get` in the same turn.
+  When its files are not in the cache yet, the result says that it reaches the
+  session at a later turn.
+- **The notification** is an [approval](api.md#notifications) with the
+  `target_kind` `library-install`. It does not expire. A skill whose offer waits, or whose
+  offer a person answered or dismissed, is left out of later notifications. When
+  the install failed, the answered notification says why, and the
+  skill can be offered again. A person who installs the skill on another card
+  or in the library browser answers the waiting offer with it.
+
+The tool refuses on a locked instance (`locked`), where the Skills page
+refuses an install too. The guidance in the system prompt tells the agent
+to offer with the tool and not to ask in a message first, to say that a skill
 is installed only when the result says so, and not to offer a skill again in
 the same session after the person did not install it.
 
@@ -3939,8 +3956,8 @@ works well: other people would use it, the library has no skill that does
 the same, and it holds no secret, customer detail, personal data or detail
 only for this agent. The agent then suggests it, and proposes it only after
 a person agrees: in a chat the person says so; in a scheduled run the
-proposal is a step of a plan that the person reviews. It also says that a
-person installs a skill on the Skills page, that only a skill with an
+proposal is a step of a plan that the person reviews. It also says that
+only a person installs a skill, that only a skill with an
 `@org/` ID takes a proposal of a change, and that a proposal publishes
 nothing until people of the organization review it in the console. With the library off,
 the system prompt has no part of this section. The stored prompts of the

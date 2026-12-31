@@ -35,7 +35,13 @@ export interface Notification {
   // Sent on the WS notification payload and stored on the row metadata.
   option_labels?: Record<string, string> | null;
   metadata?: string | Record<string, unknown> | null;
+  // Why the action of an answered approval failed, from the answer event.
+  // The row has it in the metadata. See `dispatchError`.
+  dispatch_error?: string | null;
 }
+
+/** `target_kind` of an offer to install a skill of the organization's library. */
+export const LIBRARY_INSTALL_KIND = 'library-install';
 
 function metadataObject(metadata: Notification['metadata']): Record<string, unknown> {
   if (!metadata) return {};
@@ -57,6 +63,12 @@ export function notificationRefs(notif: Notification): { planId: string | null; 
   const meta = metadataObject(notif.metadata);
   const text = (value: unknown) => (typeof value === 'string' && value ? value : null);
   return { planId: text(meta.plan_id), taskId: text(meta.task_id) };
+}
+
+/** Why the action of an answered approval failed, as a sentence; '' when it did not. */
+export function dispatchError(notif: Notification): string {
+  const error = notif.dispatch_error ?? metadataObject(notif.metadata).dispatch_error;
+  return typeof error === 'string' ? error : '';
 }
 
 // A deterministic suppression rule. Matched notify's are persisted as
@@ -206,7 +218,13 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
     // come while the socket is down. When the server refuses the answer, the
     // row can have an answer from a different place, so wait for the row.
     const reread = api.getNotification(id)
-      .then(row => set(s => patchCopies(s, id, row)))
+      .then(row => set(s => {
+        const copies = patchCopies(s, id, row);
+        // An answered row leaves the list of pending rows. When its action
+        // failed and no chat shows the row, a toast says so.
+        const unseen = !!dispatchError(row) && !s.byId[id] && !s.toastQueue.some(n => n.id === id);
+        return unseen ? { ...copies, toastQueue: [...copies.toastQueue, row] } : copies;
+      }))
       .catch(e => console.error('Failed to reload notification:', e));
     if (!ok) await reread;
     return ok;
@@ -325,6 +343,7 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
         answered_by: data.answered_by,
         answered_by_actor_id: data.actor_id ?? null,
         answered_at: data.answered_at ?? null,
+        dispatch_error: data.dispatch_error || null,
       }),
       // Only a question or an approval takes an answer.
       pendingCount: Math.max(0, s.pendingCount - 1),

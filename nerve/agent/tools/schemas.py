@@ -1196,7 +1196,7 @@ LIBRARY_OFFER_INSTALL_SCHEMA = {
             "maxItems": LIBRARY_OFFER_MAX_ITEMS,
             "description": (
                 "The IDs of the skills to offer, as library_search gives them (@org/<slug> or "
-                f"@nerve/<slug>), 1 to {LIBRARY_OFFER_MAX_ITEMS}. They go on one card"
+                f"@nerve/<slug>), 1 to {LIBRARY_OFFER_MAX_ITEMS}"
             ),
         },
         "reason": {
@@ -1204,6 +1204,15 @@ LIBRARY_OFFER_INSTALL_SCHEMA = {
             "description": (
                 "One short sentence for the person: why these skills fit their work. At most "
                 f"{LIBRARY_OFFER_REASON_MAX} characters"
+            ),
+        },
+        "wait": {
+            "type": "boolean",
+            "description": (
+                "Optional. Leave it out: the call waits in the web chat, and does not wait in a "
+                "scheduled turn. false: send the offer as a notification and go on, when your work "
+                "does not need the skill now. true: show the card and wait, also in a scheduled turn "
+                "of a web chat"
             ),
         },
     },

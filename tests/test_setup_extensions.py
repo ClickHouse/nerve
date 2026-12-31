@@ -290,6 +290,7 @@ def harness(tmp_path, monkeypatch):
             cleanup_expired_messages=AsyncMock(return_value=0),
             login_state=AsyncMock(return_value=MagicMock(passwordless=False)),
             _delete_instance_secret=AsyncMock(return_value=False),
+            release_unexpiring_claims=AsyncMock(return_value=0),
         )
 
     async def _close_db():

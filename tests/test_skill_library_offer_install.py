@@ -29,8 +29,6 @@ from nerve.agent.prompts import onboarding_prompt
 from nerve.agent.tools.claude_sdk_adapter import build_session_mcp_server
 from nerve.agent.tools.handlers import build_default_registry
 from nerve.agent.tools.handlers.library import (
-    INSTALL_FAILED_SENTENCE,
-    INSTALL_SENTENCES,
     LOCKED,
     NO_CARD,
     NO_LIBRARY,
@@ -43,6 +41,7 @@ from nerve.channels.router import ChannelRouter
 from nerve.config import NerveConfig
 from nerve.identity import ACTOR_KIND_HUMAN, ACTOR_KIND_SYSTEM, Actor
 from nerve.memory import loom_prompts
+from nerve.skills.install_offers import INSTALL_FAILED_SENTENCE, INSTALL_SENTENCES
 from nerve.skills.library import (
     REASON_ITEM_NOT_AVAILABLE,
     REASON_LIMIT_EXCEEDED,
@@ -133,6 +132,7 @@ async def rig(tmp_path, external):
     engine = SimpleNamespace(
         library=library, library_browser=LibraryBrowser(library), config=_config(),
         install_library_item=AsyncMock(), add_session_skills=lambda session_id, skill_ids: None,
+        runs_unattended=lambda session_id: False,
     )
     yield SimpleNamespace(engine=engine, browse=browse, library=library)
     await library.close()
@@ -142,9 +142,9 @@ def _ctx(rig) -> ToolContext:
     return ToolContext(session_id=SID, engine=rig.engine, db=MagicMock(), cause=CAUSE)
 
 
-async def _offer(hub, rig, args: dict) -> tuple[asyncio.Task, dict]:
+async def _offer(hub, rig, args: dict, ctx: ToolContext | None = None) -> tuple[asyncio.Task, dict]:
     """Start the call and wait until the card is out."""
-    task = asyncio.create_task(library_offer_install_handler(_ctx(rig), args))
+    task = asyncio.create_task(library_offer_install_handler(ctx or _ctx(rig), args))
     for _ in range(400):
         if hub.has_pending:
             break
@@ -192,6 +192,7 @@ class TestTheCard:
         assert payload == {
             "outcome": "installed", "items": event["tool_input"]["items"],
             "installed": [DECK], "not_on": [], "failed": [], "not_chosen": [MEETING],
+            "sent": [],
             "left_out": [
                 {"id": HANDOVER, "why": "installed"},
                 {"id": RELEASE, "why": "installed"},
@@ -279,7 +280,7 @@ class TestTheCard:
         assert not result.is_error and not hub.messages
         assert _payload(result) == {
             "outcome": "nothing_to_offer", "items": [], "installed": [], "not_on": [], "failed": [],
-            "not_chosen": [],
+            "not_chosen": [], "sent": [],
             "left_out": [{"id": HANDOVER, "why": "installed"}, {"id": UNKNOWN, "why": "not_offered"}],
         }
         assert rig.browse.queries == [{"id": [UNKNOWN]}]
@@ -311,8 +312,9 @@ class TestWhereNoCardShows:
         assert result.is_error and result.structured["error"]["code"] == NO_LIBRARY
         assert not hub.messages and rig.browse.queries == []
 
-    async def test_without_the_web_chat(self, rig):
-        """No hub (a cron run), or a hub of a channel without cards."""
+    async def test_without_the_web_chat_and_without_notifications(self, rig):
+        """No hub (an outside client), or a hub of a channel without cards.
+        With notifications the offer goes there (test_skill_install_offers)."""
         result = await library_offer_install_handler(_ctx(rig), {"items": [MEETING], "reason": "x"})
         assert result.is_error and result.structured["error"]["code"] == NO_CARD
         handler = InteractiveToolHandler(SID, AsyncMock(), interactive_capable=False)

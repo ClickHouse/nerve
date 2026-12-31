@@ -962,10 +962,10 @@ Each row has all of these fields. Times are ISO 8601 in UTC. `options`,
 | `channels_delivered` | JSON text of a list with `web`, `telegram`, `slack` and `webpush`: the channels that got it. `[]` before the delivery |
 | `telegram_message_id`, `telegram_chat_id` | The Telegram card, as text, or `null`. The chat id is set only for a card with option buttons |
 | `created_at` | The time of creation |
-| `expires_at` | When a pending question or approval expires. `null` for a `notify` |
+| `expires_at` | When a pending question or approval expires. `null` for a `notify` and for an offer to install a library skill, which does not expire |
 | `redeliver_at` | When a snoozed approval comes back, or `null`. Use it only while the row is `pending`: an answer or a dismissal does not clear it |
 | `redelivery_count` | Number: how often the approval came back after a snooze |
-| `target_kind`, `target_id` | What an approval acts on: `mechanical-action` or `review-loop`, and the id of that action or loop. `null` for other types |
+| `target_kind`, `target_id` | What an approval acts on: `mechanical-action`, `review-loop` or `library-install`, and the id of that action, loop or library skill. `null` for other types |
 | `metadata` | JSON text of an object, `{}` when empty |
 
 Keys of `metadata` (a key that does not apply is absent, and other keys can
@@ -974,14 +974,16 @@ occur):
 - `plan_id`, `task_id`: the plan that waits for review and its task, on the
   notification that `plan_propose` and `plan_update` send.
 - `option_labels`: an object from option value to button label, on an approval.
+- `dispatch_error`: why the action of an answered approval failed, as a
+  sentence for the person.
 - `silenced_by`, `silence_reason`, `silence_pattern`: the rule that matched, on
   a `silenced` row.
 
 The [`notification` event](#server--client) has other types: `options` is a
 list or `null`, and `metadata` is an object with the keys that the sender gave,
 such as `plan_id` and `task_id`, or absent. The labels of an approval are in
-`option_labels`, beside `options`. The event has no `target_kind`, `target_id`
-or `expires_at`: read the row for them. A silenced row has `silenced: true`,
+`option_labels`, beside `options`, with `target_kind` and `target_id`. The event
+has no `expires_at`: read the row for it. A silenced row has `silenced: true`,
 and an approval that comes back after a snooze has `redelivered: true` and
 `redelivery_count`.
 
@@ -1017,7 +1019,8 @@ message. The usual values are `approve`, `decline` and `snooze_24h`. An action
 can have its own: a review loop uses, for example, `accept`, `iterate:2`,
 `abandon` and `remind_4h`. The row becomes `answered` also when the action
 fails or does not know the value. The response is then the same, and the
-`notification_answered` event has `dispatch_ok: false`.
+`notification_answered` event has `dispatch_ok: false`. When the action gives a
+reason, it is in `dispatch_error` of the event and of the row's `metadata`.
 
 A review loop closes its card while the action runs. After the answer `accept`,
 the row has `answer: "decided:accept"` and `answered_by: "review-loop"`, and two
@@ -4189,6 +4192,7 @@ those for another session. Events marked *global* go to every socket.
 { type: "notification", notification_id: "…", notification_type: "notify" | "question" | …, session_id: "…", title: "…", body: "…", priority: "normal", options: [...] | null, silent: true }
 { type: "notification_answered", notification_id: "…", session_id: "…", answer: "…", answered_by: "…", answered_at: "…" | null, actor_id: "…" | null }
 // answered_at: the stored answer time (ISO 8601). A snoozed approval has approval_status: "snoozed" and snooze_until instead.
+// An approval also has dispatch_ok, and dispatch_error: why its action failed, or ""
 { type: "notification_expired", notification_id: "…", session_id: "…", notification_type: "question", title: "…" }
 // One row was dismissed. actor_id: the person who dismissed it
 { type: "notification_dismissed", notification_id: "…", session_id: "…", notification_type: "question", title: "…", actor_id: "…" }
