@@ -1969,167 +1969,380 @@ strings).
 
 ### Tasks
 
-#### `GET /api/tasks?status=pending&tag=backend&sort=position`
-List tasks. All filters optional. Statuses are configurable — see
-`GET /api/task-statuses`; empty means all non-done. `sort` accepts `deadline`
-(default), `updated_at`, `created_at`, or `position` (board order).
+A task is a Markdown file with a row in the database. See [tasks.md](tasks.md)
+for the file, the statuses and the agent's tools. The plans of a task are in
+[Plans](#plans).
 
-#### `GET /api/tasks/search?q=keyword&status=`
-Full-text search on task titles and content (FTS5). Optional status filter.
+#### The task row
 
-```json
-Response: { "tasks": [{ "id": "2026-03-01-fix-bug", "title": "Fix bug", "status": "pending", ... }] }
-```
-
-#### `GET /api/tasks/board?limit=100&tag=`
-Every lane in one round trip — the board's only read. Returns the configured
-statuses plus one page of each, ordered by `position`. `total` is the lane's
-true count so a column can offer "+N more"; the `done` lane is capped tighter
-than the rest since it grows without bound.
+Each route that returns a task, and the `task_updated` event, gives this row
+with all of its fields. The text of the task is not in it: only
+[`GET /api/tasks/{id}`](#get-apitasksid) has `content`.
 
 ```json
-Response: {
-  "statuses": [{ "name": "pending", "label": "Pending", "color": "#...", ... }],
-  "lanes": [{ "status": "pending", "total": 12, "tasks": [ ... ] }],
-  "status_since": { "2026-03-01-fix-bug": "2026-03-02T10:00:00Z" }
+{
+  "id": "2026-03-01-fix-bug", "title": "Fix bug", "status": "pending", "tags": "backend,urgent",
+  "deadline": "2026-03-05", "source": "manual", "source_url": null,
+  "position": 1024.0, "revision": 3, "comment_count": 1,
+  "created_at": "2026-03-01T10:00:00.000000+00:00", "updated_at": "2026-03-01T11:30:00.000000+00:00",
+  "created_session_id": "a1b2c3d4", "created_session_title": "Triage the inbox",
+  "file_path": "memory/tasks/active/2026-03-01-fix-bug.md", "escalation_level": 0, "last_reminded_at": null
 }
 ```
 
+| Field | Type | Value |
+|---|---|---|
+| `id` | string | The date and the start of the title. It does not change with the title |
+| `title` | string | The first heading of the file |
+| `status` | string | The `name` of a status (see [`GET /api/task-statuses`](#get-apitask-statuses)) |
+| `tags` | string | The tags in lower case, with commas between them. `""` without tags |
+| `deadline` | string or `null` | The text that the caller gave, usually `YYYY-MM-DD`. The server does not check it. `null` without a deadline |
+| `source` | string or `null` | Where the task comes from, for example `manual` or `github`. Free text |
+| `source_url` | string or `null` | The link of that source |
+| `position` | number | The place in the lane of the board: a lower number is higher up. It can be negative. A new task goes to the top of its lane, and so does a task that gets a new status without `move` |
+| `revision` | integer | Rises with each change of the task. Send it as `expect_revision` in [`PATCH`](#patch-apitasksid). It can rise when only the place of another task in the lane changed |
+| `comment_count` | integer | The number of comments |
+| `created_at`, `updated_at` | string | ISO 8601 in UTC |
+| `created_session_id` | string or `null` | The session that created the task. `null` when no session did, for example for `POST /api/tasks` |
+| `created_session_title` | string or `null` | The title of that session, or its ID when it has no title. `null` when the session does not exist (any more) |
+| `file_path` | string | The Markdown file, relative to the workspace. It is in `active/`, or in `done/` when the task is done |
+| `escalation_level`, `last_reminded_at` | integer, string or `null` | Not in use: `0` and `null` |
+
+#### `GET /api/tasks?status=&tag=&sort=deadline&limit=50&offset=0`
+
+One page of tasks. All parameters are optional.
+
+```json
+Response: { "tasks": [{ "id": "2026-03-01-fix-bug", "title": "Fix bug", "status": "pending", ... }], "total": 12, "limit": 50, "offset": 0 }
+```
+
+| Parameter | Value |
+|---|---|
+| `status` | One status, or `all`. Empty: all tasks that are not `done`. A status that does not exist gives an empty list |
+| `tag` | One tag |
+| `sort` | `deadline` (the default): the earliest first, tasks without a deadline last. `updated_at` and `created_at`: the newest first. `position`: the order of the board. Another value is the same as `deadline` |
+| `limit` | 1 to 200. A value outside goes to the nearest limit |
+| `offset` | The number of tasks to skip |
+
+`total` is the number of all tasks that match.
+
+#### `GET /api/tasks/search?q=&status=`
+
+Searches in the titles, the texts, the tags and the IDs. `q` is necessary
+(`422` without it), and `status` works as in the list.
+
+```json
+Response: { "tasks": [{ "id": "2026-03-01-fix-bug", "title": "Fix bug", "status": "pending", ... }], "total": 1, "limit": 1, "offset": 0 }
+```
+
+At most 100 tasks, without paging. `total` and `limit` are the number of tasks
+in the answer. The tasks come in this order, each one time:
+
+1. The task whose ID is `q`.
+2. The tasks with all words of `q` in the ID, the title, the text or the tags,
+   the best match first. The start of a word is enough. Short common words
+   (`the`, `of`) and single characters do not count here.
+3. The tasks with `q` as a part of the ID, then those with `q` as a part of the
+   title, the last updated first. So `x` finds a task with the title `Box`.
+
+#### `GET /api/tasks/board?limit=100&tag=&q=`
+
+The statuses and the first tasks of each status (a lane) in one answer.
+
+```json
+Response: {
+  "statuses": [{ "name": "pending", "label": "Pending", "color": "#eab308", ... }],
+  "lanes": [{ "status": "pending", "total": 12, "tasks": [ ... ] }],
+  "status_since": { "2026-03-01-fix-bug": "2026-03-02T10:00:00.000000+00:00" }
+}
+```
+
+- `statuses`: as in [`GET /api/task-statuses`](#get-apitask-statuses). There is
+  one lane for each of them, in the same order.
+- `lanes[].tasks`: in the order of `position`. `limit` is the size of each lane,
+  1 to 200. The lane `done` has at most 25 tasks.
+- `lanes[].total`: all tasks of the lane, also those that are not in `tasks`.
+- `status_since`: when a task got its current status, only for tasks in the
+  answer. A task without a recorded time is absent.
+
+`tag` gives only the tasks with this tag, and `total` counts only them. `q`
+searches each lane as the route above, with the size of the lane as the limit
+in place of 100. The tasks stay in the order of the lane. `total` is then the
+number of tasks in `tasks`: when a lane is full, there can be more.
+
 #### `GET /api/tasks/tags?include_done=false`
-Distinct tags with their task counts, most-used first (filter-bar facets).
+
+The tags with the number of their tasks, the most used first. Without
+`include_done`, tasks that are `done` do not count.
 
 ```json
 Response: { "tags": [{ "name": "backend", "count": 7 }] }
 ```
 
 #### `POST /api/tasks`
-Create a task. Returns the created row plus `related` — look-alike tasks that
-did not block, each with `similarity` and the `shared` words; **409** if the
-duplicate guard refuses (the detail carries `duplicates` and `related`; retry
-with `confirm_duplicate: true` to override), **422** if `status` names a
-status that does not exist — a retry cannot fix that one, so it is kept
-distinct from the collision.
+
+Creates a task. Only `title` is necessary.
 
 ```json
-Request:  { "title": "Fix bug", "content": "Details...", "deadline": "2026-03-01", "tags": "backend,urgent" }
-Response: { "task": { "id": "2026-03-01-fix-bug", ... }, "message": "Task created: ..." }
-409:      { "detail": { "reason": "duplicate", "duplicates": [ ... ], "message": "..." } }
-422:      { "detail": { "reason": "invalid_status", "duplicates": [], "message": "..." } }
+Request:  { "title": "Fix bug", "content": "Details...", "status": "pending", "deadline": "2026-03-05", "tags": "backend,urgent",
+            "source": "github", "source_url": "https://github.com/example/repo/issues/1", "confirm_duplicate": false }
+Response: { "task": { "id": "2026-03-01-fix-bug", ... }, "message": "Task created: ...", "related": [] }
 ```
 
+`content` is the text below the title. The server writes the heading, the
+`source_url` (as `**Source:**`), the deadline, the tags and a section
+`## Updates` around it. `source` is only in the row, not in the file. `status`
+is `pending` when it is empty, and `source` is `manual`.
+
+The server compares the new task with all tasks, also those that are `done`. It
+refuses a task with the same `source_url` or nearly the same title as another
+one (see [Duplicate Detection](tasks.md#duplicate-detection)). To create it all
+the same, send the request again with `confirm_duplicate: true`. `related` has
+at most 5 tasks that look like the new one and do not block it. With
+`confirm_duplicate`, the duplicates are in it too.
+
+```json
+409: { "detail": { "message": "...", "reason": "duplicate", "duplicates": [ ... ], "related": [ ... ] } }
+```
+
+`duplicates` has at most 10 tasks. An entry of `duplicates` and `related`:
+
+```json
+{ "id": "2026-02-27-fix-the-bug", "title": "Fix the bug", "status": "pending", "deadline": "", "similarity": 0.91,
+  "shared": ["bug", "fix"], "shared_identifiers": [], "same_source": false, "distinct_by": "" }
+```
+
+| Status | `detail.reason` | When |
+|---|---|---|
+| `409` | `duplicate` | The task is a duplicate |
+| `409` | `refused` | All IDs for this title and day are taken. `confirm_duplicate` does not help: send another title |
+| `422` | `invalid_status` | `status` does not exist |
+
+Each of them has all four keys in `detail`. A body without `title` is a `422`
+with the usual list of errors in `detail`.
+
 #### `GET /api/tasks/{id}`
-Get task details including full markdown file content, and `sessions`: the
-sessions that created, implemented or updated the task. Each session shows
-once, with the first relation that applies in the order `created`,
-`implemented`, `updated`. See [Sessions](tasks.md#sessions-created_session_id).
+
+The row with the text and the sessions of the task. `404` (`Task not found`)
+when there is no such task.
 
 ```json
 Response: {
-  "id": "2026-03-01-fix-bug", "title": "Fix bug", "status": "pending", "content": "# Fix bug\n\n...",
-  "created_session_id": "a1b2c3d4", "created_session_title": "Triage the inbox",
+  "id": "2026-03-01-fix-bug", "title": "Fix bug", "status": "pending", "revision": 3, ...,
+  "content": "# Fix bug\n\n...",
   "sessions": [
     { "id": "a1b2c3d4", "title": "Triage the inbox", "relation": "created" },
     { "id": "impl-5c2e9a1f", "title": "Implement: Fix bug", "relation": "implemented" }
   ],
-  ...
+  "created_by_actor_id": "…"
 }
 ```
 
-The detail also has `created_by_actor_id`: the actor of the event that created
-the task, or `null` when no event names one. Its kind and name come from
-[`GET /api/actors`](#actors).
-
-Every task row (list, search, board, detail, the `task_updated` broadcast) has
-`created_session_id` (`null` when no session created the task) and
-`created_session_title` (`null` when that session does not exist).
+- `content`: the full Markdown file, with the heading and the notes. `""` when
+  the file does not exist. `revision` belongs to this text.
+- `sessions`: the sessions that created the task, implemented it or changed its
+  status (`updated`), only those that exist. A session that only changed the text
+  or wrote a note is not there. Each session is there one time, with the first relation that
+  applies in the order `created`, `implemented`, `updated`. See
+  [Sessions](tasks.md#sessions-created_session_id).
+- `created_by_actor_id`: who created the task, or `null` when it is not
+  recorded. Its kind and name come from [`GET /api/actors`](#actors).
 
 #### `PATCH /api/tasks/{id}`
-Update a task. All fields are optional. `content` replaces the full markdown
-file; title and deadline are re-synced to SQLite. Returns the full updated row.
 
-`deadline` and `tags` read by **presence**: omit the key to leave the field
-alone, or send `""` to clear it. An invalid status is a 400 (previously
-reported as a success that changed nothing).
+Changes a task. All fields are optional, and one request can have several.
 
 ```json
 Request:  { "status": "done", "note": "Fixed in PR #123" }
-Request:  { "content": "# Updated Title\n\n**Deadline:** 2026-03-15\n\nNew details..." }
+Request:  { "content": "# New title\n\n**Deadline:** 2026-03-15\n\nNew details...", "expect_revision": 3 }
 Request:  { "deadline": "" }
-Response: { "task": { ... }, "task_id": "2026-03-01-fix-bug", "updated": true }
+Response: { "task": { "id": "2026-03-01-fix-bug", "revision": 5, ... }, "task_id": "2026-03-01-fix-bug", "updated": true }
 ```
 
-#### `GET /api/sessions/{id}/tasks`
-The tasks that the session created, implemented or updated, the most recently
-updated first. Each task row has `relation`: `created`, `implemented` or
-`updated`, the first that applies. **404** if the session does not exist.
+| Field | Effect |
+|---|---|
+| `status` | The new status. `done` closes the task, see [`move`](#post-apitasksidmove) |
+| `content` | The new text of the full file. The title comes from the heading in the first line (`Untitled` without one). A `**Deadline:**` or `**Tags:**` line with a value sets the field; without such a line, the field keeps its value |
+| `note` | Adds a line with the date at the end of the file |
+| `title` | Changes the title, and the heading when the file starts with one |
+| `deadline` | Sets the deadline. `""` removes it |
+| `tags` | Replaces the tags. `""` removes all. `+a,-b` adds `a` and removes `b` |
+| `expect_revision` | An integer. Writes only when the task still has this `revision`. Absent or `null`: no check |
+
+An empty `status`, `content`, `note` or `title` changes nothing: `""` does not
+delete the text. When the file of the task is missing, a `content` is refused,
+and `note`, `title` and `deadline` have no effect. `task` is the row after the
+change.
+
+**`expect_revision`** protects a change that you did not see. Send the
+`revision` of the row or the text that the person edited. When the task has
+another revision, the request writes nothing, sends no event and answers `409`:
 
 ```json
-Response: { "tasks": [{ "id": "2026-03-01-fix-bug", "title": "Fix bug", "status": "pending", "relation": "created", ... }] }
+409: { "detail": { "message": "The task changed after revision 3; nothing was written.", "reason": "revision_conflict", "task": { "revision": 4, ... } } }
 ```
 
-#### `GET /api/tasks/{id}/events`
-A task's status history, oldest first.
+`task` is the current row. It has no `content`: read it with
+`GET /api/tasks/{id}`. A comment and a new place on the board change the
+revision too, so compare the texts before you ask the person. To write all the
+same, send the request again with the new revision. The check is for the full
+request, also when it has `content` and other fields. For the next change, use
+the `revision` of the answer: one request can raise it by more than 1.
+
+A direct edit of the file, on the Files page or in an editor, does not change
+the revision, so the check does not find it.
+
+Without `expect_revision`, the last write wins.
+
+| Status | `detail` | When |
+|---|---|---|
+| `400` | `Unknown status: '...'` | `status` does not exist |
+| `400` | Text | The file of the task is missing, and the request has `content` or opens a task that is `done` |
+| `404` | `Task not found` | There is no such task |
+| `409` | `{message, reason, task}` | `expect_revision` is not the revision of the task |
+
+A request that gets one of these errors changes nothing.
+
+#### `POST /api/tasks/{id}/move`
+
+Puts a task at a place in a lane, for drag and drop. To change only the status,
+use `PATCH`.
+
+```json
+Request:  { "status": "in_progress", "before_id": "2026-03-01-a", "after_id": "2026-03-01-b" }
+Response: { "task": { "id": "2026-03-01-fix-bug", "status": "in_progress", "position": 3072.0, ... } }
+```
+
+`before_id` is the task directly above the new place, and `after_id` the task
+directly below it. The server finds the `position` from them, so an old board
+cannot break the order. Send both, except at the top (only `after_id`) and at the
+end (only `before_id`) of a lane. Without both, or when they are not in the lane,
+the task goes to the end. Without `status`, the task stays in its lane.
+
+A task that goes to `done` moves its file to `done/`, and one that leaves `done`
+moves it back. A plan that waits for review is closed with the task. It waits
+again when a signed-in person opens the task again and it is still the newest
+plan of the task. A request with a system or API token leaves the plan closed
+(see [Closing the task](plans.md#closing-the-task)). `PATCH` with a `status` does
+the same.
+
+| Status | `detail` | When |
+|---|---|---|
+| `404` | `Task not found` | There is no such task |
+| `409` | Text | The task cannot leave `done`, because its file is missing |
+| `422` | `Unknown status: '...'` | `status` does not exist |
+
+#### `GET /api/tasks/{id}/events?limit=200`
+
+The status history of a task, the oldest first. A change that keeps the status
+has no entry.
 
 ```json
 Response: { "events": [
-  { "id": 1, "task_id": "...", "from_status": null, "to_status": "pending", "actor": "web", "actor_id": "…", "caused_by_actor_id": "…", "created_at": "..." },
-  { "id": 2, "task_id": "...", "from_status": "pending", "to_status": "in_progress", "actor": "impl-abc123", "actor_id": "…", "caused_by_actor_id": "…", "created_at": "..." }
+  { "id": 1, "task_id": "2026-03-01-fix-bug", "from_status": null, "to_status": "pending", "actor": "web", "actor_id": "…", "caused_by_actor_id": "…", "created_at": "..." },
+  { "id": 2, "task_id": "2026-03-01-fix-bug", "from_status": "pending", "to_status": "in_progress", "actor": "impl-5c2e9a1f", "actor_id": "…", "caused_by_actor_id": "…", "created_at": "..." }
 ] }
 ```
 
-`actor` is the origin of the change (`web`, a session id, `system`,
-`backfill`). `actor_id` is who made the change and `caused_by_actor_id` on
-whose behalf, both actor ids for [`GET /api/actors`](#actors) and `null` on
-rows from before they were recorded. See
-[Status History](tasks.md#status-history).
+`limit` is 1 to 500 and counts from the oldest entry. `from_status` is `null`
+when the task was created. `actor` is the origin of the change: a session ID,
+`web` (this API), `system` or `backfill`. `actor_id` is who made the change and
+`caused_by_actor_id` on whose behalf, both for [`GET /api/actors`](#actors), and
+`null` for old entries. A task that does not exist gives an empty list, not
+`404`. See [Status History](tasks.md#status-history).
 
 #### `GET /api/tasks/{id}/comments`
-A task's comments, oldest first. `404` when the task does not exist.
+
+All comments of a task, the oldest first. `404` when the task does not exist.
 
 ```json
 Response: { "comments": [
-  { "id": 1, "task_id": "...", "body": "Can you check Safari?", "actor_id": "…", "caused_by_actor_id": "…", "created_at": "..." }
+  { "id": 1, "task_id": "2026-03-01-fix-bug", "body": "Can you check Safari?", "actor_id": "…", "caused_by_actor_id": "…", "created_at": "..." }
 ] }
 ```
 
 #### `POST /api/tasks/{id}/comments`
-Add a comment as the person who sends the request. The body is markdown,
-at most 10,000 characters, and leading and trailing whitespace is removed.
-`404` when the task does not exist, `422` for an empty or too long body.
+
+Adds a comment as the person who sends the request. The body is Markdown. The
+answer has the status `201`.
 
 ```json
 Request:  { "body": "Can you check Safari?" }
-Response: { "comment": { "id": 1, "task_id": "...", "body": "Can you check Safari?", "actor_id": "…", "caused_by_actor_id": "…", "created_at": "..." } }
+Response: { "comment": { "id": 1, "task_id": "2026-03-01-fix-bug", "body": "Can you check Safari?", ... } }
 ```
 
-Status `201`. See [Comments](tasks.md#comments).
+`404` when the task does not exist, `422` when the body is empty or has more
+than 10,000 characters. See [Comments](tasks.md#comments).
 
 #### `DELETE /api/tasks/{id}/comments/{comment_id}`
-Delete a comment. Only its author can: `403` for anybody else, `404` when the
+
+Deletes a comment. Only its author can: `403` for all others. `404` when the
 task has no such comment.
 
 ```json
 Response: { "id": 1, "deleted": true }
 ```
 
-#### `POST /api/tasks/{id}/move`
-Place a task in a lane — the board's drag-and-drop write. Send *intent*
-("between these two cards"), not a computed rank: the server resolves the
-neighbours itself, so a stale client board can't corrupt the ordering.
-`before_id` is the card that ends up directly above, `after_id` the one
-directly below; omit both to append. Omit `status` to reorder in place.
+#### `GET /api/sessions/{id}/tasks`
 
-Moving into or out of `done` moves the markdown file between `active/` and
-`done/` as a side effect. Moving into `done` also closes a plan of the task
-that waits for review, and moving out puts it back in review when a
-signed-in person makes the request; a request with a system or API token
-leaves the plan closed (see [plans.md](plans.md#closing-the-task)).
-`PATCH /api/tasks/{id}` with a status does the same.
+The tasks that a session created, implemented or gave another status, the last
+updated first. Each row also has `relation`: the first that applies of `created`,
+`implemented` and `updated` (the session changed the status). `404` when the
+session does not exist.
 
 ```json
-Request:  { "status": "in_progress", "before_id": "2026-03-01-a", "after_id": "2026-03-01-b" }
-Response: { "task": { "id": "...", "status": "in_progress", "position": 3072.0, ... } }
+Response: { "tasks": [{ "id": "2026-03-01-fix-bug", "title": "Fix bug", "status": "pending", "relation": "created", ... }] }
 ```
+
+#### `GET /api/task-statuses`
+
+The statuses in the order of the board. A person can add, change and remove
+statuses, so do not depend on a fixed list.
+
+```json
+Response: { "statuses": [{
+  "name": "pending", "label": "Pending", "color": "#eab308", "description": "Not started yet",
+  "is_system": 1, "sort_order": 1, "created_at": "2026-03-01 10:00:00"
+}] }
+```
+
+`name` is the value of `status` in a task and does not change. `color` is
+`#rrggbb`. A status with `is_system: 1` (`pending`, `plan_review` and `done`)
+cannot be deleted.
+
+| Route | Request | Response | Errors |
+|---|---|---|---|
+| `POST /api/task-statuses` | `name`, and optional `label`, `color` and `description` | The new status, last in the order | `422`: the name has other characters than `a-z`, `0-9` and `_`, or starts with `_`. `409`: the name exists |
+| `PATCH /api/task-statuses/{name}` | Any of `label`, `color`, `description` and `sort_order` | The status | `404` |
+| `POST /api/task-statuses/reorder` | `{ "names": [...] }`, the new order. A status that is not in it goes to the end | `{ "statuses": [...] }` | |
+| `DELETE /api/task-statuses/{name}` | | `{ "name": "...", "deleted": true }` | `400`: `is_system`. `404`. `409`: a task has this status |
+
+Without a `label`, the server makes one from the name. Without a correct
+`color`, it takes a random one.
+
+#### Events for tasks
+
+`task_updated` goes to every socket (see
+[Server → Client](#server--client)) after each change of a task, from this API
+and from an agent.
+
+```json
+{ "type": "task_updated", "session_id": null, "event": "updated", "task": { "id": "2026-03-01-fix-bug", ... } }
+```
+
+`task` is the full row, without `content` and `sessions`.
+
+| `event` | After |
+|---|---|
+| `created` | A new task |
+| `updated` | A change of the text, a field or the status, a note, or a decision about a plan of the task |
+| `done` | The task was closed |
+| `moved` | `POST /api/tasks/{id}/move` |
+| `commented`, `comment_deleted` | A comment was added or deleted |
+
+One request can send several events, for example `done` and then `updated` for a
+`PATCH` that closes a task. Use the last row that you got. There is no event for
+a change of the statuses. After a reconnect, read the tasks again.
 
 ### Plans
 
@@ -3830,7 +4043,7 @@ those for another session. Events marked *global* go to every socket.
 { type: "cron_run", session_id: "cron:daily-digest:20260301-080000-0a1b2c3d", job_id: "daily-digest", running: true }
 
 // Task board row changed (global; session_id is null)
-{ type: "task_updated", session_id: null, event: "created" | "updated" | "moved" | "done", task: { … } }
+{ type: "task_updated", session_id: null, event: "created" | "updated" | "moved" | "done" | "commented" | "comment_deleted", task: { … } }
 
 // File modified by the agent or a sub-agent (Edit/Write/NotebookEdit succeeded)
 { type: "file_changed", session_id: "main", path: "/home/user/project/foo.py", operation: "edit", tool_use_id: "toolu_..." }

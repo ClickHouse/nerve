@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useState } from 'react';
 import type { Task } from '../../api/client';
-import { useTaskStore } from '../../stores/taskStore';
+import { useTaskStore, type SaveResult } from '../../stores/taskStore';
 import { Button, IconButton } from '../ui';
-import { Calendar, Edit3, ExternalLink, Eye, History, Save } from '../ui/icons';
+import { AlertTriangle, Calendar, Edit3, ExternalLink, Eye, History, Save } from '../ui/icons';
 import { StatusSelect } from './StatusControls';
 import { useAttribution } from '../../hooks/useActorAttribution';
 import { AgentCreatorMark } from '../Chat/ActorLabel';
@@ -27,33 +27,33 @@ export function TaskDetailBody({ task }: { task: Task }) {
 
   const [mode, setMode] = useState<'edit' | 'preview'>('preview');
   const [showHistory, setShowHistory] = useState(false);
-  const [localContent, setLocalContent] = useState('');
-  const [dirty, setDirty] = useState(false);
-  const [saveError, setSaveError] = useState(false);
+  // The text that the user typed and that is not saved. `null`: the editor
+  // shows the text of the task. So a new text of the task never replaces what
+  // the user typed.
+  const [draft, setDraft] = useState<string | null>(null);
+  const [lastSave, setLastSave] = useState<SaveResult>('saved');
+  const text = draft ?? task.content ?? '';
 
-  // Adopt the loaded markdown, but never clobber unsaved edits.
-  //
-  // Defensive rather than a fix for something reachable today: the only
-  // writers of `content` are the initial fetch and the user's own save,
-  // because a task_updated broadcast carries the `tasks` row and that table
-  // has no content column. The guard is here so that stops being a thing
-  // anyone has to know before adding one.
-  useEffect(() => {
-    if (task.content != null && !dirty) {
-      setLocalContent(task.content);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [task.content]);
+  const save = useCallback(async () => {
+    if (draft === null || saving) return;
+    const result = await saveTaskContent(task.id, draft);
+    setLastSave(result);
+    // The draft stays when the save fails, and when the user typed more
+    // during the save. It is what keeps the Save button on screen, so the
+    // editor cannot look settled while a text is only in the browser.
+    if (result === 'saved') setDraft((now) => (now === draft ? null : now));
+  }, [task.id, draft, saving, saveTaskContent]);
 
+  // After a conflict, only the button that says so saves over the new text.
+  const conflict = lastSave === 'conflict';
   const handleSave = useCallback(async () => {
-    if (!dirty) return;
-    // Keep `dirty` set when the save fails. It is what keeps the Save button
-    // on screen, so the retry stays available and the editor cannot look
-    // settled while the content is still only in the browser.
-    const saved = await saveTaskContent(task.id, localContent);
-    setSaveError(!saved);
-    if (saved) setDirty(false);
-  }, [task.id, dirty, localContent, saveTaskContent]);
+    if (!conflict) await save();
+  }, [conflict, save]);
+
+  const loadNewText = () => {
+    setDraft(null);
+    setLastSave('saved');
+  };
 
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
     if ((e.metaKey || e.ctrlKey) && e.key === 's') {
@@ -120,9 +120,9 @@ export function TaskDetailBody({ task }: { task: Task }) {
           >
             <History size={13} />
           </IconButton>
-          {dirty && (
+          {draft !== null && !conflict && (
             <>
-              {saveError && (
+              {lastSave === 'failed' && (
                 <span role="alert" className="text-xs text-error">
                   Save failed — not saved yet.
                 </span>
@@ -157,6 +157,27 @@ export function TaskDetailBody({ task }: { task: Task }) {
         </div>
       </div>
 
+      {conflict && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center gap-2 px-5 py-2 border-b border-warning-border bg-warning-bg text-warning text-xs shrink-0"
+        >
+          <AlertTriangle size={14} className="shrink-0" aria-hidden="true" />
+          <span className="flex-1 min-w-[12rem]">
+            This task changed in the meantime, so your text is not saved. Load the new text and
+            lose yours, or save yours over it.
+          </span>
+          <div className="ml-auto flex items-center gap-2">
+            <Button variant="secondary" size="xs" onClick={loadNewText} disabled={saving}>
+              Load the new text
+            </Button>
+            <Button variant="warning" size="xs" onClick={() => void save()} disabled={saving}>
+              {saving ? 'Saving...' : 'Save over it'}
+            </Button>
+          </div>
+        </div>
+      )}
+
       <TaskPlan taskId={task.id} refreshKey={task.updated_at} />
 
       {showHistory && (
@@ -172,8 +193,12 @@ export function TaskDetailBody({ task }: { task: Task }) {
         // sunken surface. The type scale below is the design system's; the
         // box is this pane's own.
         <textarea
-          value={localContent}
-          onChange={(e) => { setLocalContent(e.target.value); setDirty(true); setSaveError(false); }}
+          value={text}
+          onChange={(e) => {
+            setDraft(e.target.value);
+            // Typing ends the message of a failed save, not a conflict.
+            if (!conflict) setLastSave('saved');
+          }}
           onKeyDown={handleKeyDown}
           className="flex-1 min-h-0 p-5 bg-bg-sunken text-sm text-text font-mono leading-relaxed outline-none resize-none"
           spellCheck={false}
@@ -183,8 +208,8 @@ export function TaskDetailBody({ task }: { task: Task }) {
         // The comments scroll with the content, so they read as the task's
         // discussion, after the task itself.
         <div className="flex-1 min-h-0 overflow-y-auto px-6 py-5">
-          {localContent
-            ? <MarkdownContent content={localContent} />
+          {text
+            ? <MarkdownContent content={text} />
             : <span className="text-text-faint italic">No content</span>}
           <TaskSessions sessions={task.sessions} />
           <TaskComments taskId={task.id} refreshKey={task.updated_at} />

@@ -14,8 +14,10 @@ exercise the genuine handler path rather than a mock of it.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -557,6 +559,179 @@ class TestTaskBoardRoutes:
         # reason.
         assert reached, "the write never reached os.fsync"
         assert path.read_bytes() == before
+
+    @pytest.mark.parametrize("frontmatter", [False, True])
+    async def test_patch_takes_a_backslash_as_text(self, setup, frontmatter):
+        r"""``\U`` and ``\1`` in a title, a deadline or a tag are the words of a
+        person, also when the file has the line already."""
+        old = {"deadline": "2030-01-01", "tags": "old"} if frontmatter else {
+            "source_url": "https://example.com/1",
+        }
+        task_id = await self._create(setup, "Clean a folder", **old)
+        edit = {"title": r"Clean C:\Users\1", "deadline": r"\1 May", "tags": r"c:\users\1"}
+
+        resp = setup.client.patch(f"/api/tasks/{task_id}", json=edit)
+
+        assert resp.status_code == 200, resp.text
+        task = setup.client.get(f"/api/tasks/{task_id}").json()
+        assert {key: task[key] for key in edit} == edit
+        lines = task["content"].splitlines()
+        assert lines[0] == rf"# {edit['title']}"
+        assert rf"**Deadline:** {edit['deadline']}" in lines
+        assert rf"**Tags:** {edit['tags']}" in lines
+
+    # ── Patch with expect_revision ───────────────────────────────────────
+
+    @pytest.fixture
+    def events(self, monkeypatch) -> list[tuple[str, str]]:
+        """The ``task_updated`` broadcasts, as ``(event, task id)``."""
+        from nerve.agent.streaming import broadcaster
+
+        seen: list[tuple[str, str]] = []
+
+        async def record(task, event):
+            seen.append((event, task["id"]))
+
+        monkeypatch.setattr(broadcaster, "broadcast_task_event", record)
+        return seen
+
+    @pytest.mark.parametrize("edit", [
+        {"content": "# Renamed\n\nnew text\n"},
+        {"status": "in_progress", "note": "late", "tags": "x"},
+        {"status": "done"},
+        {"content": "# Renamed\n\nnew text\n", "status": "done", "deadline": "2030-01-01"},
+    ], ids=["content", "fields", "close", "both"])
+    async def test_patch_from_an_old_revision_writes_nothing(self, setup, events, edit):
+        task_id = await self._create(setup, "Edited twice")
+        path = setup.workspace / "memory" / "tasks" / "active" / f"{task_id}.md"
+        loaded = setup.client.get(f"/api/tasks/{task_id}").json()["revision"]
+        setup.client.patch(f"/api/tasks/{task_id}", json={"note": "by somebody else"})
+        row, text = await setup.db.get_task(task_id), path.read_bytes()
+        history = await setup.db.list_task_events(task_id)
+        events.clear()
+
+        resp = setup.client.patch(
+            f"/api/tasks/{task_id}", json={**edit, "expect_revision": loaded},
+        )
+
+        assert resp.status_code == 409
+        detail = resp.json()["detail"]
+        assert detail["reason"] == "revision_conflict"
+        assert detail["task"] == row
+        assert str(loaded) in detail["message"]
+        assert await setup.db.get_task(task_id) == row
+        assert path.read_bytes() == text
+        assert await setup.db.list_task_events(task_id) == history
+        assert events == []
+
+    async def test_patch_from_the_current_revision_writes_everything(self, setup, events):
+        task_id = await self._create(setup, "Edited once")
+        loaded = setup.client.get(f"/api/tasks/{task_id}").json()["revision"]
+        events.clear()
+
+        first = setup.client.patch(f"/api/tasks/{task_id}", json={
+            "content": "# Renamed\n\nnew text\n", "tags": "x", "expect_revision": loaded,
+        })
+        assert first.status_code == 200, first.text
+        row = first.json()["task"]
+        assert row == await setup.db.get_task(task_id)
+        assert (row["title"], row["tags"]) == ("Renamed", "x")
+        assert row["revision"] > loaded
+        assert ("updated", task_id) in events
+
+        # The answer has the revision for the next edit. A close that also
+        # changes a field is two writes of one request.
+        second = setup.client.patch(f"/api/tasks/{task_id}", json={
+            "status": "done", "tags": "", "expect_revision": row["revision"],
+        })
+        assert second.status_code == 200, second.text
+        row = second.json()["task"]
+        assert (row["status"], row["tags"]) == ("done", "")
+        done = setup.workspace / "memory" / "tasks" / "done" / f"{task_id}.md"
+        assert "new text" in done.read_text()
+
+    @pytest.mark.parametrize("fenced", [False, True])
+    async def test_patch_with_an_unknown_status_writes_nothing(self, setup, fenced):
+        task_id = await self._create(setup, "Typo in the status")
+        loaded = setup.client.get(f"/api/tasks/{task_id}").json()
+
+        resp = setup.client.patch(f"/api/tasks/{task_id}", json={
+            "content": "# New\n", "status": "nope",
+            **({"expect_revision": loaded["revision"]} if fenced else {}),
+        })
+
+        assert (resp.status_code, resp.json()) == (400, {"detail": "Unknown status: 'nope'"})
+        assert setup.client.get(f"/api/tasks/{task_id}").json() == loaded
+
+    @pytest.mark.parametrize("edit", [
+        {"status": "pending"},
+        {"content": "# New\n", "tags": "x"},
+        {"content": "# New\n", "status": "pending"},
+    ], ids=["reopen", "content", "both"])
+    async def test_patch_of_a_missing_file_writes_nothing(self, setup, edit):
+        task_id = await self._create(setup, "Lost its file")
+        setup.client.patch(f"/api/tasks/{task_id}", json={"status": "done"})
+        (setup.workspace / "memory" / "tasks" / "done" / f"{task_id}.md").unlink()
+        row = await setup.db.get_task(task_id)
+
+        resp = setup.client.patch(
+            f"/api/tasks/{task_id}", json={**edit, "expect_revision": row["revision"]},
+        )
+
+        assert resp.status_code == 400
+        assert ("no task file to write" in resp.json()["detail"]) == ("content" in edit)
+        assert await setup.db.get_task(task_id) == row
+
+    @pytest.mark.parametrize("value", [True, "1", 1.5])
+    async def test_a_revision_is_an_integer(self, setup, value):
+        task_id = await self._create(setup, "Odd revision")
+        resp = setup.client.patch(
+            f"/api/tasks/{task_id}", json={"note": "x", "expect_revision": value},
+        )
+        assert resp.status_code == 422
+
+    @pytest.mark.parametrize("edit", [
+        {"note": "new line"}, {"status": "pending", "note": "new line"},
+    ], ids=["update", "reopen"])
+    async def test_the_detail_has_no_new_revision_with_an_old_text(
+        self, setup, monkeypatch, edit,
+    ):
+        """An agent's update with ``expect_revision``, and each reopen, write
+        the row before the file. With a revision that is newer than the text,
+        the next save would replace a change that the person did not see."""
+        from nerve.agent.tools.handlers import tasks as handlers
+        from nerve.gateway.routes._deps import build_route_tool_context
+        from nerve.gateway.routes.tasks import get_task
+
+        task_id = await self._create(setup, "Read during a change")
+        if "status" in edit:
+            setup.client.patch(f"/api/tasks/{task_id}", json={"status": "done"})
+        before = await get_task(task_id)
+        row_written, write_file = threading.Event(), threading.Event()
+
+        def paused(write):
+            def wait_and_write(*args):
+                row_written.set()
+                assert write_file.wait(5)
+                write(*args)
+            return wait_and_write
+
+        for name in ("write_task_file", "move_task_file"):
+            monkeypatch.setattr(handlers, name, paused(getattr(handlers, name)))
+        changing = asyncio.create_task(handlers.task_update_handler(
+            build_route_tool_context("web", actor=TEST_ACTOR),
+            {"task_id": task_id, "expect_revision": before["revision"], **edit},
+        ))
+        assert await asyncio.to_thread(row_written.wait, 5)
+        assert (await setup.db.get_task(task_id))["revision"] > before["revision"]
+
+        reading = asyncio.create_task(get_task(task_id))
+        await asyncio.wait({reading}, timeout=0.2)
+        write_file.set()
+        during = await reading
+        assert not (await changing).is_error
+
+        assert during["revision"] == before["revision"] or "new line" in during["content"]
 
     # ── Column order ─────────────────────────────────────────────────────
 

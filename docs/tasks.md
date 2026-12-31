@@ -192,7 +192,8 @@ reopen path hold a lock per task from their first read of the row to their
 last write (`nerve/tasks/locks.py`). So an edit always lands in the file that
 the row names, also when another change moves the file into or out of
 `done/` at the same time. Changes of different tasks do not wait for each
-other.
+other. `GET /api/tasks/{id}` takes the same lock, because some changes write the
+row before the file: its `revision` is never newer than its `content`.
 
 Pass the value you read as `expect_revision` to `task_update` or `task_done`
 to make the write conditional: if the row has changed since, nothing is
@@ -204,6 +205,11 @@ the step before it left: when the task changes between them, the edit is
 kept, the task stays open, and the tool says so. In code, `upsert_task`, `update_task_tags` and
 `transition_task` take the same argument and return `False` instead of
 writing.
+
+`PATCH /api/tasks/{id}` takes `expect_revision` too, and answers `409` with the
+current row when the task changed (see
+[the API reference](api.md#patch-apitasksid)). The route compares it under the
+lock, before the first write of the request.
 
 The fence protects the row. Two writers that both pass it can still lose one
 another's edits to the markdown body, since each builds the new body from its
@@ -315,6 +321,7 @@ Full-page markdown editor for task content:
 
 - **Edit / Preview toggle** — raw markdown editing or rendered preview
 - **Ctrl+S / Cmd+S** to save; Save button appears when content is modified
+- **No lost changes**: when an agent or another person changed the text after you opened it, a save writes nothing. A row says that the task changed. **Load the new text** drops your text, and **Save over it** replaces the new one. Until you choose, the editor keeps your text. A comment, or a status change that does not write in the text, does not stop a save; a close and a reopen write a line, so they do
 - **Status dropdown** — change status inline in the header. It is the only display of the status, with the status colour on its background and border
 - **Metadata** — deadline, source, external link displayed in header. On a phone, they go in a second row under the status and the buttons
 - **Created in**: when the session that created the task exists, "from <session title>" links to its chat in place of the source. Task cards on the board and in the list show the same link

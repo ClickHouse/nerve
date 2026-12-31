@@ -1,9 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Task } from '../api/client';
 
-vi.mock('../api/client', () => ({
+vi.mock('../api/client', async () => ({
+  ...await vi.importActual<typeof import('../api/client')>('../api/client'),
   api: {
     moveTask: vi.fn(),
+    updateTask: vi.fn(),
     getTaskBoard: vi.fn(),
     listTaskTags: vi.fn(),
     listTasks: vi.fn(),
@@ -13,6 +15,7 @@ vi.mock('../api/client', () => ({
 }));
 
 const { api } = await import('../api/client');
+const { ApiError } = await import('../api/hosted');
 const { useTaskStore } = await import('./taskStore');
 
 function task(id: string, status = 'pending', position = 0): Task {
@@ -429,5 +432,216 @@ describe('loadTasks', () => {
     expect(api.listTasks).toHaveBeenCalledWith(
       expect.not.objectContaining({ tag: expect.anything() }),
     );
+  });
+});
+
+describe('loadTask', () => {
+  const getTask = vi.mocked(api.getTask);
+  const load = (id: string) => useTaskStore.getState().loadTask(id);
+  const detail = () => {
+    const { selectedTask, detailLoading } = useTaskStore.getState();
+    return { id: selectedTask?.id, revision: selectedTask?.revision, detailLoading };
+  };
+
+  /** The next load of `id` runs until one of the returned functions is called. */
+  function holdLoad(id: string, revision: number) {
+    let end!: () => void;
+    let fail!: () => void;
+    getTask.mockReturnValueOnce(new Promise((resolve, reject) => {
+      end = () => resolve({ ...task(id), revision });
+      fail = () => reject(new Error('network down'));
+    }));
+    return { done: load(id), end, fail };
+  }
+
+  beforeEach(() => {
+    getTask.mockReset();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    return () => { vi.restoreAllMocks(); };
+  });
+
+  it.each([
+    ['of the same task', 'a', 'end'],
+    ['of another task', 'b', 'end'],
+    ['that fails', 'a', 'fail'],
+  ] as const)('ignores an earlier load %s that ends first', async (_what, id, how) => {
+    const earlier = holdLoad(id, 3);
+    const current = holdLoad('a', 4);
+
+    earlier[how]();
+    await earlier.done;
+    expect(detail()).toEqual({ id: undefined, revision: undefined, detailLoading: true });
+
+    current.end();
+    await current.done;
+    expect(detail()).toEqual({ id: 'a', revision: 4, detailLoading: false });
+  });
+
+  it.each(['end', 'fail'] as const)('ignores an earlier load that ends last: %s', async (how) => {
+    const earlier = holdLoad('b', 3);
+    const current = holdLoad('a', 4);
+    current.end();
+    await current.done;
+
+    earlier[how]();
+    await earlier.done;
+
+    expect(detail()).toEqual({ id: 'a', revision: 4, detailLoading: false });
+  });
+
+  it('shows nothing when the task was closed before the answer', async () => {
+    const held = holdLoad('a', 3);
+    useTaskStore.getState().clearSelectedTask();
+    expect(detail().detailLoading).toBe(false);
+
+    held.end();
+    await held.done;
+
+    expect(detail()).toEqual({ id: undefined, revision: undefined, detailLoading: false });
+  });
+
+  it('shows no task when the load fails', async () => {
+    const held = holdLoad('a', 3);
+    held.fail();
+    await held.done;
+    expect(detail()).toEqual({ id: undefined, revision: undefined, detailLoading: false });
+  });
+});
+
+describe('saveTaskContent', () => {
+  const updateTask = vi.mocked(api.updateTask);
+  const getTask = vi.mocked(api.getTask);
+  const save = (content: string) => useTaskStore.getState().saveTaskContent('a', content);
+  const selected = () => useTaskStore.getState().selectedTask;
+
+  const saved = (revision: number) => ({
+    task: { ...task('a'), revision }, task_id: 'a', updated: true,
+  });
+  const conflict = () => new ApiError(409, JSON.stringify({
+    detail: { message: 'The task changed', reason: 'revision_conflict', task: task('a') },
+  }));
+
+  beforeEach(() => {
+    updateTask.mockReset();
+    getTask.mockReset();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    useTaskStore.setState({ selectedTask: { ...task('a'), content: 'loaded', revision: 3 } });
+    return () => { vi.restoreAllMocks(); };
+  });
+
+  it('sends the revision of the loaded text, then the one of the saved text', async () => {
+    updateTask.mockResolvedValueOnce(saved(5)).mockResolvedValueOnce(saved(7));
+
+    expect(await save('one')).toBe('saved');
+    expect(await save('two')).toBe('saved');
+
+    expect(updateTask.mock.calls).toEqual([
+      ['a', { content: 'one', expect_revision: 3 }],
+      ['a', { content: 'two', expect_revision: 5 }],
+    ]);
+    expect(selected()).toMatchObject({ content: 'two', revision: 7 });
+  });
+
+  it('keeps the revision of the loaded text when the row changes', async () => {
+    getTask.mockResolvedValue({ sessions: [] });
+    useTaskStore.getState().handleTaskEvent({ ...task('a', 'in_progress'), revision: 9 });
+    updateTask.mockResolvedValueOnce(saved(10));
+
+    await save('mine');
+
+    expect(updateTask).toHaveBeenCalledWith('a', { content: 'mine', expect_revision: 3 });
+  });
+
+  it('reports a conflict and takes the new text when somebody else changed it', async () => {
+    updateTask.mockRejectedValueOnce(conflict()).mockResolvedValueOnce(saved(9));
+    getTask.mockResolvedValueOnce({ ...task('a'), content: 'theirs', revision: 8 });
+
+    expect(await save('mine')).toBe('conflict');
+    expect(updateTask).toHaveBeenCalledTimes(1);
+    expect(selected()).toMatchObject({ content: 'theirs', revision: 8 });
+
+    // The person has been told about revision 8, so a second save replaces it.
+    expect(await save('mine')).toBe('saved');
+    expect(updateTask).toHaveBeenLastCalledWith('a', { content: 'mine', expect_revision: 8 });
+  });
+
+  it('reports a conflict when the text changes before the next try', async () => {
+    updateTask.mockRejectedValueOnce(conflict()).mockRejectedValueOnce(conflict());
+    getTask
+      .mockResolvedValueOnce({ ...task('a'), content: 'loaded', revision: 4 })
+      .mockResolvedValueOnce({ ...task('a'), content: 'theirs', revision: 5 });
+
+    expect(await save('mine')).toBe('conflict');
+    expect(updateTask).toHaveBeenLastCalledWith('a', { content: 'mine', expect_revision: 4 });
+    expect(selected()).toMatchObject({ content: 'theirs', revision: 5 });
+  });
+
+  it.each([
+    ['only the row changed, for example by a comment', 'loaded'],
+    ['the text of this save is there already', 'mine'],
+  ])('saves without a question when %s', async (_why, content) => {
+    updateTask.mockRejectedValueOnce(conflict()).mockResolvedValueOnce(saved(9));
+    getTask.mockResolvedValueOnce({ ...task('a'), content, revision: 8 });
+
+    expect(await save('mine')).toBe('saved');
+
+    expect(updateTask).toHaveBeenLastCalledWith('a', { content: 'mine', expect_revision: 8 });
+    expect(selected()).toMatchObject({ content: 'mine', revision: 9 });
+  });
+
+  it('leaves a task that was opened again alone when a save of before ends', async () => {
+    let answer!: (latest: Task) => void;
+    updateTask.mockRejectedValueOnce(conflict());
+    getTask
+      .mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }))
+      .mockResolvedValueOnce({ ...task('a'), content: 'loaded', revision: 3 });
+
+    const saving = save('mine');
+    await vi.waitFor(() => expect(getTask).toHaveBeenCalledTimes(1));
+    useTaskStore.getState().clearSelectedTask();
+    await useTaskStore.getState().loadTask('a');
+    answer({ ...task('a'), content: 'theirs', revision: 8 });
+
+    expect(await saving).toBe('conflict');
+    // The next save is an edit of this text, so it must not pass for one of
+    // revision 8.
+    expect(selected()).toMatchObject({ content: 'loaded', revision: 3 });
+  });
+
+  it.each([
+    ['the next task opens', () => useTaskStore.getState().loadTask('b')],
+    ['the task closes', async () => useTaskStore.getState().clearSelectedTask()],
+  ])('does not count as a save of the next visit when %s', async (_when, leave) => {
+    const ends: Array<() => void> = [];
+    updateTask.mockImplementation(() => new Promise((resolve) => {
+      ends.push(() => resolve(saved(9)));
+    }));
+    getTask.mockResolvedValue({ ...task('b'), content: 'other', revision: 1 });
+    const saving = () => useTaskStore.getState().saving;
+
+    const earlier = save('mine');
+    expect(saving()).toBe(true);
+    await leave();
+    expect(saving()).toBe(false);
+
+    await useTaskStore.getState().loadTask('b');
+    const next = useTaskStore.getState().saveTaskContent('b', 'more');
+    ends[0]();
+    expect(await earlier).toBe('saved');
+    expect(saving()).toBe(true);
+
+    ends[1]();
+    expect(await next).toBe('saved');
+    expect(saving()).toBe(false);
+  });
+
+  it('reports any other error as a failed save', async () => {
+    updateTask.mockRejectedValueOnce(new ApiError(409, '{"detail":"Plan closed"}'));
+
+    expect(await save('mine')).toBe('failed');
+
+    expect(getTask).not.toHaveBeenCalled();
+    expect(selected()).toMatchObject({ content: 'loaded', revision: 3 });
+    expect(useTaskStore.getState().saving).toBe(false);
   });
 });

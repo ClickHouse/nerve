@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, StrictInt
 
 from nerve.agent.streaming import emit_task_event
 from nerve.config import ensure_path_not_tracked_config, get_config
@@ -47,6 +47,9 @@ class TaskUpdateRequest(BaseModel):
     the key leaves the field alone while sending an empty string clears
     it. The remaining fields keep truthiness semantics — there is no
     meaningful "clear" for a title, a status, or an appended note.
+
+    With ``expect_revision``, the edit is written only while the row still
+    has that ``revision``.
     """
 
     status: str = ""
@@ -55,6 +58,7 @@ class TaskUpdateRequest(BaseModel):
     title: str = ""
     deadline: str | None = None
     tags: str | None = None
+    expect_revision: StrictInt | None = None
 
 
 class TaskMoveRequest(BaseModel):
@@ -381,15 +385,19 @@ async def delete_task_comment(
 @router.get("/api/tasks/{task_id}")
 async def get_task(task_id: str):
     deps = get_deps()
-    task = await deps.db.get_task(task_id)
-    if not task:
-        raise HTTPException(status_code=404, detail="Task not found")
-    # Include markdown file content
-    config = get_config()
-    file_path = config.workspace / task["file_path"]
-    content = ""
-    if file_path.exists():
-        content = await asyncio.to_thread(file_path.read_text, encoding="utf-8")
+    # Under the task's lock: some changes write the row before the file. A
+    # client sends the ``revision`` back as ``expect_revision`` with its edit
+    # of the ``content``, so it must not be newer than that text.
+    async with task_mutation(task_id):
+        task = await deps.db.get_task(task_id)
+        if not task:
+            raise HTTPException(status_code=404, detail="Task not found")
+        # Include markdown file content
+        config = get_config()
+        file_path = config.workspace / task["file_path"]
+        content = ""
+        if file_path.exists():
+            content = await asyncio.to_thread(file_path.read_text, encoding="utf-8")
     sessions = await deps.db.list_task_sessions(task_id)
     # The actor that created the task. Its kind and name come from
     # GET /api/actors, as for the creator of a session.
@@ -416,6 +424,21 @@ async def _update_task(task_id: str, req: TaskUpdateRequest, actor: Actor) -> di
     task = await deps.db.get_task(task_id)
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
+    # A plain comparison is enough: the tools and the task routes change the text
+    # under the lock that this request holds. A comment is not in the text.
+    if req.expect_revision is not None and req.expect_revision != task["revision"]:
+        raise HTTPException(status_code=409, detail={
+            "message": (
+                f"The task changed after revision {req.expect_revision}; "
+                "nothing was written."
+            ),
+            "reason": "revision_conflict",
+            "task": task,
+        })
+    # task_update refuses it too, but only after the content is written.
+    status = req.status.strip().lower()
+    if status and status not in await deps.db.task_status_names():
+        raise HTTPException(status_code=400, detail=f"Unknown status: '{status}'")
 
     # Write content FIRST — before status changes that may move/delete the file
     # (task_done moves the file to done/ and deletes the source)
@@ -427,38 +450,42 @@ async def _update_task(task_id: str, req: TaskUpdateRequest, actor: Actor) -> di
         # the workspace and written to, so it gets the same guard as every other
         # caller-influenced write.
         ensure_path_not_tracked_config(file_path, "write")
-        if file_path.exists():
-            await asyncio.to_thread(write_task_file, file_path, req.content)
-            # Re-sync title from markdown to SQLite
-            from nerve.tasks.models import (
-                parse_task_frontmatter,
-                parse_task_title,
-                parse_tags_string,
-                tags_to_string,
-            )
-            new_title = parse_task_title(req.content)
-            fields = parse_task_frontmatter(req.content)
-            # Only the columns the saved markdown carries. The rest keep their
-            # stored values, so nothing is read back off ``task`` here.
-            edits: dict = {}
-            if fields.get("deadline"):
-                edits["deadline"] = fields["deadline"]
-            if fields.get("tags"):
-                edits["tags"] = tags_to_string(parse_tags_string(fields["tags"]))
-            # KEEP, not ``req.status`` or the status read above: a status
-            # change goes through task_update below, which moves the file
-            # into or out of done/ and records the transition once, for this
-            # person. A move by somebody else after the read is kept.
-            await deps.db.upsert_task(
-                task_id=task_id,
-                file_path=KEEP,
-                title=new_title,
-                status=KEEP,
-                content=req.content,
-                actor=_ROUTE_ORIGIN,
-                attribution=attribution_for(actor),
-                **edits,
-            )
+        if not file_path.exists():
+            raise HTTPException(status_code=400, detail=(
+                f"Task {task_id} has no task file to write, so its content "
+                "cannot be applied; nothing was written."
+            ))
+        await asyncio.to_thread(write_task_file, file_path, req.content)
+        # Re-sync title from markdown to SQLite
+        from nerve.tasks.models import (
+            parse_task_frontmatter,
+            parse_task_title,
+            parse_tags_string,
+            tags_to_string,
+        )
+        new_title = parse_task_title(req.content)
+        fields = parse_task_frontmatter(req.content)
+        # Only the columns the saved markdown carries. The rest keep their
+        # stored values, so nothing is read back off ``task`` here.
+        edits: dict = {}
+        if fields.get("deadline"):
+            edits["deadline"] = fields["deadline"]
+        if fields.get("tags"):
+            edits["tags"] = tags_to_string(parse_tags_string(fields["tags"]))
+        # KEEP, not ``req.status`` or the status read above: a status
+        # change goes through task_update below, which moves the file
+        # into or out of done/ and records the transition once, for this
+        # person. A move by somebody else after the read is kept.
+        await deps.db.upsert_task(
+            task_id=task_id,
+            file_path=KEEP,
+            title=new_title,
+            status=KEEP,
+            content=req.content,
+            actor=_ROUTE_ORIGIN,
+            attribution=attribution_for(actor),
+            **edits,
+        )
 
     # Update status/note/deadline/tags/title via the unified handler (may
     # move the file for "done" — the handler routes to task_done in that
