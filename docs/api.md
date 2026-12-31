@@ -2164,10 +2164,10 @@ Response: { "task": { "id": "2026-03-01-fix-bug", "revision": 5, ... }, "task_id
 | `status` | The new status. `done` closes the task, see [`move`](#post-apitasksidmove) |
 | `content` | The new text of the full file. The title comes from the heading in the first line (`Untitled` without one). A `**Deadline:**` or `**Tags:**` line with a value sets the field; without such a line, the field keeps its value |
 | `note` | Adds a line with the date at the end of the file |
-| `title` | Changes the title and the heading |
+| `title` | Changes the title, and the heading when the file starts with one |
 | `deadline` | Sets the deadline. `""` removes it |
 | `tags` | Replaces the tags. `""` removes all. `+a,-b` adds `a` and removes `b` |
-| `expect_revision` | An integer. Writes only when the task still has this `revision` |
+| `expect_revision` | An integer. Writes only when the task still has this `revision`. Absent or `null`: no check |
 
 An empty `status`, `content`, `note` or `title` changes nothing: `""` does not
 delete the text. When the file of the task is missing, a `content` is refused,
@@ -2188,6 +2188,9 @@ revision too, so compare the texts before you ask the person. To write all the
 same, send the request again with the new revision. The check is for the full
 request, also when it has `content` and other fields. For the next change, use
 the `revision` of the answer: one request can raise it by more than 1.
+
+A direct edit of the file, on the Files page or in an editor, does not change
+the revision, so the check does not find it.
 
 Without `expect_revision`, the last write wins.
 
@@ -2218,10 +2221,10 @@ the task goes to the end. Without `status`, the task stays in its lane.
 
 A task that goes to `done` moves its file to `done/`, and one that leaves `done`
 moves it back. A plan that waits for review is closed with the task. It waits
-again when a signed-in person opens the task again. A request with a system or
-API token leaves the plan closed (see
-[Closing the task](plans.md#closing-the-task)). `PATCH` with a `status` does the
-same.
+again when a signed-in person opens the task again and it is still the newest
+plan of the task. A request with a system or API token leaves the plan closed
+(see [Closing the task](plans.md#closing-the-task)). `PATCH` with a `status` does
+the same.
 
 | Status | `detail` | When |
 |---|---|---|
