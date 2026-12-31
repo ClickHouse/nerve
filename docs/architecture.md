@@ -177,7 +177,7 @@ Filesystem-based skill system (Claude SDK compatible):
   one. A skill that has a longer one keeps it until the description changes
 - Agent can create/update skills dynamically via `skill_create`/`skill_update` MCP tools
 - Automated extraction: `skill-extractor` cron identifies repeated workflows and proposes at most one new skill per run via task+plan system; the plan states the evidence and the direction, and the session that implements the approved plan writes the skill. The job does not run while three or more of its proposals wait for review
-- Automated revision: `skill-reviser` cron reviews existing skills for accuracy, completeness, and quality. With a hosted skills library, it also proposes to replace a copy of a library skill, to share a skill that is used often, and to correct a library skill. It only proposes plans; the session that implements an approved plan does the steps (see [cron.md](cron.md#built-in-system-crons))
+- Automated revision: `skill-reviser` cron reviews existing skills for accuracy, completeness, and quality. With a hosted skills library, it also proposes to replace a copy of a library skill, to share a skill that is used often, and to update a library skill. It only proposes plans; the session that implements an approved plan does the steps (see [cron.md](cron.md#built-in-system-crons))
 - An approved skill plan (`skill-create` / `skill-update`) is implemented by an `impl-<id>` session, like any plan, which creates or updates the skill with `skill_create`/`skill_update`
 - `skill_create` and `POST /api/skills` refuse an id that already has a folder in
   `workspace/skills/`, also a folder with no `SKILL.md`. They never write into
@@ -378,7 +378,11 @@ folder `<NERVE_HOME>/library/cache/<digest>/`.
   `library_offer_install` pauses through the session's interaction hub
   (interaction type `library_install`) and, on Install, calls
   `AgentEngine.install_library_item` with the actor of the WebSocket
-  connection that answered (`InteractionOutcome.answered_by`).
+  connection that answered (`InteractionOutcome.answered_by`). Then
+  `AgentEngine.add_session_skills` adds each skill that is on, from the last
+  scan, to the skills of the session, so that `skill_get` gives it in the same
+  turn. A skill that the session has keeps its release, and the next turn
+  builds the client again as after each change of the library.
 - **Make own copy** (`SkillManager.make_own_copy`) is local: it writes the
   files of the served release into a hidden folder beside `skills/`, with a
   frontmatter that Nerve builds from the document, renames it to
