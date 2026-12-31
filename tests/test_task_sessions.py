@@ -351,6 +351,17 @@ async def test_a_chat_started_for_a_task_implements_it(install):
                 session_id, title=session_id, actor=None, origin=origin,
             )
 
+        # A row whose details are missing or damaged is no link, and no error.
+        for session_id, detail_json in (("chat-null", None), ("chat-damaged", "{not json")):
+            chats[session_id] = None
+            await install.engine.sessions.get_or_create(
+                session_id, title=session_id, actor=None, origin=task_origin(task_id),
+            )
+            await install.db.db.execute(
+                "UPDATE sessions SET origin_detail = ? WHERE id = ?", (detail_json, session_id),
+            )
+            await install.db.db.commit()
+
         detail = await client.get(f"/api/tasks/{task_id}", headers=install.headers())
         tasks = {
             session_id: (await client.get(
@@ -363,4 +374,4 @@ async def test_a_chat_started_for_a_task_implements_it(install):
         {"id": "chat-start", "title": "chat-start", "relation": "implemented"},
     ]
     assert [(t["id"], t["relation"]) for t in tasks["chat-start"]] == [(task_id, "implemented")]
-    assert tasks["chat-planner"] == [] and tasks["chat-other"] == []
+    assert [chat for chat in chats if tasks[chat]] == ["chat-start"]

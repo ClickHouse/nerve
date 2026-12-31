@@ -302,7 +302,8 @@ class TaskStore:
                     SELECT impl_session_id, 1, reviewed_at FROM plans WHERE task_id = :task
                     UNION ALL
                     SELECT id, 1, created_at FROM sessions WHERE trigger = 'chat'
-                        AND json_extract(origin_detail, '$.task_id') = :task
+                        AND CASE WHEN json_valid(origin_detail)
+                            THEN json_extract(origin_detail, '$.task_id') END = :task
                     UNION ALL
                     SELECT actor, 2, created_at FROM task_events WHERE task_id = :task
                 ) link
@@ -332,7 +333,8 @@ class TaskStore:
                         UNION ALL
                         SELECT task_id, 1 FROM plans WHERE impl_session_id = :session
                         UNION ALL
-                        SELECT json_extract(origin_detail, '$.task_id'), 1
+                        SELECT CASE WHEN json_valid(origin_detail)
+                                THEN json_extract(origin_detail, '$.task_id') END, 1
                             FROM sessions WHERE id = :session AND trigger = 'chat'
                         UNION ALL
                         SELECT task_id, 2 FROM task_events WHERE actor = :session
