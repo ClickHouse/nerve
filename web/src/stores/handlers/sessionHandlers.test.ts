@@ -25,6 +25,7 @@ function fakeStore(sessions: Session[], activeSession = '') {
     streamingBlocks: [],
     messages: [],
     loadSessions: vi.fn(),
+    loadWakeup: vi.fn(),
   } as unknown as ChatState;
 
   const get = (() => state) as Get;

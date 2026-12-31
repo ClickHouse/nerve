@@ -28,6 +28,7 @@ export function emptyChatView(): Partial<ChatState> {
     panels: [], activePanelId: null, panelVisible: false,
     modifiedFiles: [], modifiedFilesCount: 0,
     sessionTasks: null, sessionTasksFailed: false,
+    sessionWakeup: null,
   };
 }
 
@@ -446,6 +447,10 @@ export function handleSessionRunning(
     void get().switchSession(msg.session_id);
     reloadSessionsSoon();
     return;
+  }
+
+  if (msg.session_id === get().activeSession) {
+    void get().loadWakeup(msg.session_id, !!msg.pending_wakeup_at);
   }
 
   // A backgrounded feed session that just STOPPED may have produced new content;

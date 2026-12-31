@@ -4393,6 +4393,20 @@ class AgentEngine:
         wakeup = await self.pending_wakeup(session_id)
         return wakeup.get("fire_at") if wakeup else None
 
+    async def cancel_wakeup(self, session_id: str, wakeup_id: int) -> bool:
+        """Cancel one pending wakeup of the session and tell every client.
+
+        ``False`` when that wakeup is not pending any more (see
+        :meth:`WakeupStore.cancel_wakeup`); then nothing is broadcast.
+        """
+        if not await self.db.cancel_wakeup(session_id, wakeup_id):
+            return False
+        logger.info("Cancelled wakeup %s of session %s", wakeup_id, session_id[:8])
+        await self._broadcast_session_running(
+            session_id, self.sessions.is_running(session_id),
+        )
+        return True
+
     async def _broadcast_session_running(
         self, session_id: str, is_running: bool,
     ) -> None:

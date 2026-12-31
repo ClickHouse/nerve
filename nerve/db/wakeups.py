@@ -85,6 +85,19 @@ class WakeupStore:
         )
         return (result.rowcount or 0) == 1
 
+    async def cancel_wakeup(self, session_id: str, wakeup_id: int) -> bool:
+        """Delete one pending wakeup of a session.
+
+        Returns ``False`` when the session has no pending wakeup with this
+        id: it fired, or a newer one took its place.
+        """
+        result = await self._write(
+            "DELETE FROM session_wakeups "
+            "WHERE id = ? AND session_id = ? AND status = 'pending'",
+            (wakeup_id, session_id),
+        )
+        return (result.rowcount or 0) == 1
+
     async def cancel_wakeups_for_session(self, session_id: str) -> int:
         """Delete all pending wakeups for a session. Returns rows removed."""
         result = await self._write(

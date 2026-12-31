@@ -1967,6 +1967,30 @@ Response: { "items": [QueueEntryView] }
 Errors: `404 session_not_found`; `422 bad_order` (not a list of at most 500
 strings).
 
+#### `GET /api/sessions/{id}/wakeup`
+The turn that the session has scheduled, or `null`. A session has at most one.
+`kind` is `wakeup` (the agent scheduled it with `schedule_wakeup`) or
+`run_later` (a message that a person deferred; `reason` and `prompt` are empty,
+because the text is a message of the chat). `fire_at` can be a little in the
+past: a wakeup that came due waits while the session is in a turn.
+
+```json
+Response: { "wakeup": { "id": 42, "kind": "wakeup", "fire_at": "2026-08-05T02:10:00+00:00", "reason": "The build takes 10 minutes", "prompt": "Check the build and report." } }
+```
+
+Errors: `404 session_not_found`.
+
+#### `DELETE /api/sessions/{id}/wakeup/{wakeup_id}`
+Cancel that wakeup before it fires. Every client gets a `session_running`
+event without a `pending_wakeup_at`.
+
+```json
+Response: { "cancelled": true }
+```
+
+Errors: `404 session_not_found`; `409 wakeup_not_pending` (it fired already, or
+it was cancelled or replaced by a newer one).
+
 ### Tasks
 
 #### `GET /api/tasks?status=pending&tag=backend&sort=position`

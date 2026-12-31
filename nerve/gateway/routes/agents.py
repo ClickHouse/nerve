@@ -1,5 +1,5 @@
-"""Agent routes: a session's sub-agents and background tasks, its stops, and
-its turn queue (see ``docs/agents.md``).
+"""Agent routes: a session's sub-agents and background tasks, its stops, its
+turn queue (see ``docs/agents.md``) and its pending wakeup.
 
 Errors are ``{"detail": {"code": ..., "message": ...}}`` (plus extra keys
 where noted), so clients branch on ``code``. Stops record who asked
@@ -352,3 +352,51 @@ async def reorder_queue(
             f"queue_ids must be a list of at most {QUEUE_ORDER_MAX} queue ids",
         )
     return {"items": await deps.engine.reorder_queue(session_id, ids)}
+
+
+# --------------------------------------------------------------------------- #
+#  The pending wakeup                                                          #
+# --------------------------------------------------------------------------- #
+
+
+def _wakeup_view(row: dict) -> dict:
+    """The wakeup as the chat shows it. The prompt of a "Run later" message
+    is a message of the chat already, so it is not repeated here."""
+    run_later = row["reason"] == "run-later"
+    return {
+        "id": row["id"],
+        "kind": "run_later" if run_later else "wakeup",
+        "fire_at": row["fire_at"],
+        "reason": "" if run_later else row["reason"],
+        "prompt": "" if run_later else row["prompt"],
+    }
+
+
+@router.get("/api/sessions/{session_id}/wakeup")
+async def get_wakeup(session_id: str, actor: Actor = Depends(require_auth)):
+    """The turn that the session has scheduled: a wakeup of the agent or a
+    "Run later" message, or ``null``."""
+    deps = get_deps()
+    await _require_session(deps, session_id)
+    row = await deps.engine.pending_wakeup(session_id)
+    return {"wakeup": _wakeup_view(row) if row else None}
+
+
+@router.delete("/api/sessions/{session_id}/wakeup/{wakeup_id}")
+async def cancel_wakeup(
+    session_id: str, wakeup_id: int, actor: Actor = Depends(require_auth),
+):
+    """Cancel that wakeup before it fires. The id is part of the address, so
+    a cancel never hits a newer wakeup that took its place."""
+    from nerve.gateway.server import _cron_service
+
+    deps = get_deps()
+    await _require_session(deps, session_id)
+    if not await deps.engine.cancel_wakeup(session_id, wakeup_id):
+        raise _error(
+            409, "wakeup_not_pending",
+            "This wakeup fired already, or it was cancelled or replaced",
+        )
+    if _cron_service:
+        _cron_service.notify_schedule_changed()
+    return {"cancelled": True}

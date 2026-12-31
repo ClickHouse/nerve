@@ -28,6 +28,7 @@ import { useSlashMenu } from './commands/useSlashMenu';
 import { ReviewLoopPanel } from './ReviewLoopPanel';
 import { SideQuestionCard } from './SideQuestionCard';
 import { QueuedMessages } from './agents/QueuedMessages';
+import { WakeupRow } from './WakeupRow';
 import { StopSplitButton } from './agents/StopSplitButton';
 import { QUEUE_COMBO, SendSplitButton } from './agents/SendSplitButton';
 
@@ -1041,6 +1042,7 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
           leaves the control row less room for the model picker and the send
           controls, so the composer fills the pane. */}
       <div className="px-4 pt-2 pb-3">
+        <WakeupRow />
         {/* Messages waiting for the running turn, and this tab's unconfirmed sends. */}
         <QueuedMessages />
         {sideCard && (
