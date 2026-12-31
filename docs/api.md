@@ -15,6 +15,10 @@ the [skills](#skills), and some others. A route gets into the file with a
 or model, write the file again: `uv run python scripts/write_openapi.py`. A test
 fails until you do. The tests also check that each answer fits its model.
 
+The file also has the models of the [WebSocket events](#websocket-protocol) that
+clients read, and `LiveEvent`, their union. These models are in
+`nerve/gateway/live_events.py`. The tests check each event that has one.
+
 ### Auth
 
 #### `POST /api/auth/login`
