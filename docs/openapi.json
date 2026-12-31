@@ -2226,6 +2226,61 @@
         "title": "CronJobEnabledRequest",
         "type": "object"
       },
+      "CronJobForecast": {
+        "properties": {
+          "forecast": {
+            "anyOf": [
+              {
+                "enum": [
+                  "run",
+                  "skip"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "null without a next run",
+            "title": "Forecast"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "next_run": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Run"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only for skip",
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "id",
+          "next_run",
+          "forecast",
+          "reason"
+        ],
+        "title": "CronJobForecast",
+        "type": "object"
+      },
       "CronJobList": {
         "properties": {
           "jobs": {
@@ -2735,6 +2790,62 @@
           "session_id"
         ],
         "title": "CronRunning",
+        "type": "object"
+      },
+      "CronSchedule": {
+        "properties": {
+          "jobs": {
+            "items": {
+              "$ref": "#/components/schemas/CronJobForecast"
+            },
+            "title": "Jobs",
+            "type": "array"
+          },
+          "next": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CronScheduledTick"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "next",
+          "jobs"
+        ],
+        "title": "CronSchedule",
+        "type": "object"
+      },
+      "CronScheduledTick": {
+        "properties": {
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "cron",
+              "source",
+              "wakeup"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "description": "A job id, source:<name>, or wakeup:<start of the session id>",
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "name",
+          "kind"
+        ],
+        "title": "CronScheduledTick",
         "type": "object"
       },
       "CronSource": {
@@ -11468,6 +11579,25 @@
           }
         },
         "summary": "Get Cron Logs"
+      }
+    },
+    "/api/cron/schedule": {
+      "get": {
+        "description": "The next work the instance will start on its own, and what each job's\ngates forecast for its next run (see ``CronService.schedule_report``).",
+        "operationId": "cron_schedule_api_cron_schedule_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CronSchedule"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Cron Schedule"
       }
     },
     "/api/external-agents/{name}/disable": {
