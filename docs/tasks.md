@@ -44,13 +44,19 @@ Statuses are configurable (`task_status_list`, `task_status_create`, and the boa
 - `backlog`: not ready for work yet. No built-in cron job or gate selects it, so the agent does not pick it up. The New Task dialog uses it as its default.
 - `pending`: ready for work. The default of `task_create`. The `task-planner` job and the example work jobs gate on it.
 - `plan_review`: a plan for the task waits for a human decision. `plan_propose` and `plan_update` move a `pending`, `backlog` or `in_progress` task to it ([plans.md](plans.md)).
-- `in_progress`: being worked on. Approving a plan moves the task to it.
+- `in_progress`: being worked on. The approval of a plan and the [start of the work](#start-the-work) move the task to it.
 - `done`: completed. The file moves to `done/`.
 - `deferred`: postponed.
 
 `pending`, `plan_review` and `done` are protected and cannot be deleted. Migration v059 adds `backlog` and `plan_review` to an existing install, before and after `pending`; a status that already has one of these names stays as it is.
 
 An install that existed before has the earlier `task-planner` prompt in its `config/cron/system.yaml`, which lists all open tasks. When the scheduler starts, Nerve replaces that prompt with the current one, which lists the `pending` tasks only ([cron.md](cron.md#after-a-nerve-update)). A prompt that was edited stays, and so does a `task-planner` entry in `config/cron/jobs.yaml`: with a prompt that lists all open tasks, the planner can propose a plan for a `backlog` task.
+
+## Start the Work
+
+A client can start the work on a task without a plan: `POST /api/tasks/{id}/start` ([api.md](api.md#post-apitasksidstart)). It makes a new chat with the title of the task, moves the task to `in_progress` and writes a note with a link to the chat. The agent gets the text of the task, a note of the person when there is one, and full tool access. It can propose a plan first, and then waits for the decision ([plans.md](plans.md)).
+
+A task that is `done` is refused, and so is a task with a plan that waits for a decision, or with a chat that works on it now. When Nerve stops before the first turn, the task goes back to its old status with a note, and the chat stays empty.
 
 ## Agent Tools
 
@@ -270,7 +276,7 @@ A session relates to a task in one of three ways, in this order:
 | Relation | Source |
 |---|---|
 | `created` | `tasks.created_session_id` |
-| `implemented` | `plans.impl_session_id` of a plan of the task |
+| `implemented` | `plans.impl_session_id` of a plan of the task, or a chat that [started for the task](#start-the-work): `task_id` in `sessions.origin_detail` with the trigger `chat` |
 | `updated` | `task_events.actor`: the session changed the status |
 
 A session that relates in more than one way gets the first relation. The task

@@ -287,9 +287,11 @@ class TaskStore:
         """The existing sessions that created, implemented or updated a task.
 
         One ``{"id", "title", "relation"}`` per session, ``relation`` from
-        :data:`SESSION_RELATIONS`. Sorted by relation, then by the time of
-        the first link. An actor that is not a session ID (``web``,
-        ``system``) matches no session, so it gives no entry.
+        :data:`SESSION_RELATIONS`. A chat that was started for the task
+        (:func:`~nerve.session_origin.task_origin`) implemented it. Sorted by
+        relation, then by the time of the first link. An actor that is not a
+        session ID (``web``, ``system``) matches no session, so it gives no
+        entry.
         """
         async with self.db.execute(
             f"""SELECT s.id, {_SESSION_NAME} AS title, MIN(link.rank) AS rank
@@ -298,6 +300,10 @@ class TaskStore:
                         FROM tasks WHERE id = :task
                     UNION ALL
                     SELECT impl_session_id, 1, reviewed_at FROM plans WHERE task_id = :task
+                    UNION ALL
+                    SELECT id, 1, created_at FROM sessions WHERE trigger = 'chat'
+                        AND CASE WHEN json_valid(origin_detail)
+                            THEN json_extract(origin_detail, '$.task_id') END = :task
                     UNION ALL
                     SELECT actor, 2, created_at FROM task_events WHERE task_id = :task
                 ) link
@@ -326,6 +332,10 @@ class TaskStore:
                             WHERE created_session_id = :session
                         UNION ALL
                         SELECT task_id, 1 FROM plans WHERE impl_session_id = :session
+                        UNION ALL
+                        SELECT CASE WHEN json_valid(origin_detail)
+                                THEN json_extract(origin_detail, '$.task_id') END, 1
+                            FROM sessions WHERE id = :session AND trigger = 'chat'
                         UNION ALL
                         SELECT task_id, 2 FROM task_events WHERE actor = :session
                     ) GROUP BY task_id

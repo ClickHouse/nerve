@@ -186,6 +186,11 @@ def plan_origin(plan_id: str, task_id: str) -> Origin:
     return Origin(TRIGGER_PLAN, {DETAIL_PLAN_ID: plan_id, DETAIL_TASK_ID: task_id})
 
 
+def task_origin(task_id: str) -> Origin:
+    """The origin of a chat that a person started for the work on a task."""
+    return Origin(TRIGGER_CHAT, {DETAIL_TASK_ID: task_id})
+
+
 def external_origin(client: str) -> Origin:
     """The origin of a session of an agent that runs outside Nerve."""
     return Origin(TRIGGER_EXTERNAL, {DETAIL_CLIENT: client})
@@ -288,8 +293,11 @@ def origin_label(origin: Origin) -> str:
             return f"Started by cron job {job}"
     if trigger == TRIGGER_EXTERNAL and (client := detail.get(DETAIL_CLIENT)):
         return f"Started in {client}"
-    if trigger == TRIGGER_CHAT and detail.get(DETAIL_FORK_OF):
-        return "Forked from another chat"
+    if trigger == TRIGGER_CHAT:
+        if detail.get(DETAIL_FORK_OF):
+            return "Forked from another chat"
+        if detail.get(DETAIL_TASK_ID):
+            return "Started from a task"
     return _LABELS.get(trigger, _LABELS[TRIGGER_UNKNOWN])
 
 

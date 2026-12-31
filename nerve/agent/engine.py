@@ -6044,7 +6044,8 @@ class AgentEngine:
             chat_only: The instance starts this turn itself and nobody reads
                       its result: a fired wakeup, a "Run later" message, the
                       continuation after a restart, the wake-up when a
-                      session that this one started ends a turn. Its reply
+                      session that this one started ends a turn, the first
+                      turn of a chat for a plan or a task. Its reply
                       goes to the session's chat only, so in a chat of the
                       web UI it takes steered messages, as a turn that a
                       message of the web chat starts does. A caller that
