@@ -522,7 +522,11 @@ PLAN_UPDATE_SCHEMA = {
         "content": {"type": "string", "description": "The full revised plan content in markdown"},
         "feedback": {
             "type": "string",
-            "description": "Optional reason for the revision — stored on the superseded plan",
+            "description": (
+                "Optional. What you changed compared with the version that this one "
+                "replaces. Stored on the new version, where the reviewer sees it as "
+                "'What changed'."
+            ),
             "default": "",
         },
         "summary": PLAN_SUMMARY_PROPERTY,

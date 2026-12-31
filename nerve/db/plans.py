@@ -29,21 +29,24 @@ class PlanStore:
         *,
         attribution: Attribution = UNATTRIBUTED,
         summary: str | None = None,
+        change_note: str | None = None,
     ) -> dict:
         """Insert a plan version.
 
         ``attribution`` is who wrote this version and on whose behalf:
         written to ``created_by_actor_id`` and ``caused_by_actor_id``.
         ``summary`` is the short text that the plan page shows under the
-        title; ``None`` when the writer gave none.
+        title; ``None`` when the writer gave none. ``change_note`` is what
+        the writer changed compared with ``parent_plan_id``; ``None`` for a
+        first proposal and when the writer gave none.
         """
         now = datetime.now(timezone.utc).isoformat()
         await self._write(
             """INSERT INTO plans (id, task_id, session_id, content, model, version, parent_plan_id, plan_type, created_at,
-                                  created_by_actor_id, caused_by_actor_id, summary)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                                  created_by_actor_id, caused_by_actor_id, summary, change_note)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (plan_id, task_id, session_id, content, model, version, parent_plan_id, plan_type, now,
-             attribution.actor_id, attribution.caused_by_actor_id, summary),
+             attribution.actor_id, attribution.caused_by_actor_id, summary, change_note),
         )
         return {"id": plan_id, "task_id": task_id, "version": version, "plan_type": plan_type}
 

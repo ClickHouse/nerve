@@ -150,7 +150,15 @@ def test_detail_escapes_html_in_content():
 def test_detail_shows_revision_feedback():
     plan = {**_PENDING, "feedback": "please add tests"}
     text, _m = build_plan_detail_view(plan, tzname="UTC")
-    assert "please add tests" in text
+    assert "<b>Revision feedback:</b> please add tests" in text
+    assert "What changed" not in text
+
+
+def test_detail_shows_what_changed_in_a_new_version():
+    plan = {**_PENDING, "version": 2, "change_note": "added <tests>"}
+    text, _m = build_plan_detail_view(plan, tzname="UTC")
+    assert "<b>What changed:</b> added &lt;tests&gt;" in text
+    assert "Revision feedback" not in text
 
 
 def test_detail_stays_within_telegram_limit():
@@ -281,7 +289,7 @@ async def test_plans_view_reaches_the_end_of_a_long_queue():
 def test_detail_markup_stays_valid_and_fits(content):
     plan = {
         **_PENDING, "content": content,
-        "task_title": "T&<>" * 300, "feedback": "&<" * 500,
+        "task_title": "T&<>" * 300, "change_note": "<&" * 500, "feedback": "&<" * 500,
     }
     text, _m = build_plan_detail_view(plan, tzname="UTC")
 

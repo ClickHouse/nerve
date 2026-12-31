@@ -23,7 +23,10 @@ export interface Plan {
   content: string;
   /** Up to 3 short lines from the agent that wrote the plan. Null when it gave none. */
   summary?: string | null;
+  /** The reviewer's words: the last request for changes, or the reason of a decline. */
   feedback: string | null;
+  /** What the agent changed compared with the parent plan. Null when it gave no note. */
+  change_note?: string | null;
   version: number;
   parent_plan_id: string | null;
   model: string | null;

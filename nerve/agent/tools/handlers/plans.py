@@ -208,13 +208,15 @@ async def plan_update_handler(ctx: ToolContext, args: dict) -> ToolResult:
     """Supersede a pending plan with a new version.
 
     Creates a new plan record (v+1) linked to the old one via
-    ``parent_plan_id``, marks the old plan ``superseded``, and optionally
-    stores feedback on the old plan explaining why it was replaced. Used
-    instead of the decline→propose dance when refining your own plan.
+    ``parent_plan_id`` and marks the old plan ``superseded``. The argument
+    ``feedback`` is what the agent changed: it goes to ``change_note`` of the
+    new version, and the old plan keeps the reviewer's words in its own
+    ``feedback``. Used instead of the decline→propose dance when refining
+    your own plan.
     """
     plan_id = args["plan_id"]
     content = args["content"]
-    feedback = (args.get("feedback", "") or "").strip()
+    change_note = (args.get("feedback", "") or "").strip() or None
     # The new version's own summary: the old one may no longer match.
     summary, clipped = _plan_summary(args)
 
@@ -231,13 +233,11 @@ async def plan_update_handler(ctx: ToolContext, args: dict) -> ToolResult:
         )
 
     # The planner replaces its own plan. That is not a review decision, so
-    # the reviewer columns keep who asked for the revision, if anyone did.
-    # The new version records who wrote it.
-    update_fields: dict = {"status": "superseded"}
-    if feedback:
-        update_fields["feedback"] = feedback
+    # the reviewer columns and the feedback keep who asked for the revision
+    # and what they asked, if anyone did. The new version records who wrote
+    # it and what changed.
     if not await ctx.db.compare_and_update_plan(
-        plan_id, expect_status="pending", **update_fields,
+        plan_id, expect_status="pending", status="superseded",
     ):
         return ToolResult.text(_NO_LONGER_PENDING.format(plan_id=plan_id))
 
@@ -254,12 +254,13 @@ async def plan_update_handler(ctx: ToolContext, args: dict) -> ToolResult:
         plan_type=old_plan.get("plan_type", "generic"),
         attribution=ctx.attribution,
         summary=summary,
+        change_note=change_note,
     )
 
     task_id = old_plan["task_id"]
     note = f"Plan updated: {plan_link(plan_id)} → {plan_link(new_plan_id)} (v{new_version})"
-    if feedback:
-        note += f": {feedback}"
+    if change_note:
+        note += f": {change_note}"
     moved = await _move_to_plan_review(ctx, task_id)
     await task_update_handler(ctx, {"task_id": task_id, "note": note})
     if await _closed_meanwhile(ctx, new_plan_id):
@@ -340,6 +341,8 @@ async def plan_read_handler(ctx: ToolContext, args: dict) -> ToolResult:
     )
     if plan.get("summary"):
         header += f"\nSummary: {plan['summary']}"
+    if plan.get("change_note"):
+        header += f"\nWhat changed: {plan['change_note']}"
     if plan.get("feedback"):
         header += f"\nFeedback: {plan['feedback']}"
     if plan.get("impl_session_id"):

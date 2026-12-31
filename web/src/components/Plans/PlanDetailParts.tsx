@@ -109,25 +109,33 @@ export function PlanSummaryAndFacts({
   );
 }
 
-/** The progress card, the plan text and the feedback of the last revision request. */
+/** A labeled note beside the plan text, in quote style. */
+function PlanQuote({ label, text, className }: { label: string; text: string; className: string }) {
+  return (
+    <div className={`flex gap-0 ${className}`}>
+      <div className="w-1 bg-accent/40 rounded-full shrink-0" />
+      <div className="pl-3 py-2 min-w-0">
+        <div className="text-xs text-accent/60 font-medium mb-1">{label}</div>
+        <div className="text-sm text-text-muted leading-relaxed whitespace-pre-wrap wrap-anywhere">{text}</div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The progress card, what the agent changed in this version, the plan text
+ * and the feedback of the last revision request.
+ */
 export function PlanContent({ plan }: { plan: Plan }) {
   return (
     <div className="max-w-3xl mx-auto">
       <PlanProgressCard plan={plan} />
+      {plan.change_note && <PlanQuote label="What changed" text={plan.change_note} className="mb-4" />}
       <div className="bg-surface border border-border-subtle rounded-lg p-4 md:p-6">
         <MarkdownContent content={plan.content} />
       </div>
 
-      {/* Feedback from previous revision — quote style */}
-      {plan.feedback && (
-        <div className="mt-4 flex gap-0">
-          <div className="w-1 bg-accent/40 rounded-full shrink-0" />
-          <div className="pl-3 py-2">
-            <div className="text-xs text-accent/60 font-medium mb-1">Revision feedback</div>
-            <div className="text-sm text-text-muted leading-relaxed whitespace-pre-wrap">{plan.feedback}</div>
-          </div>
-        </div>
-      )}
+      {plan.feedback && <PlanQuote label="Revision feedback" text={plan.feedback} className="mt-4" />}
     </div>
   );
 }

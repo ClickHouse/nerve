@@ -2150,7 +2150,7 @@ Response: { "plans": [{
   "session_id": "a1b2c3d4", "impl_session_id": null,
   "status": "pending", "plan_type": "generic", "version": 2, "parent_plan_id": "plan-7be204d1",
   "summary": "Adds a dark mode switch to the settings page.\nOne PR.", "content": "# Dark mode\n\n1. ...",
-  "feedback": null, "model": "",
+  "feedback": null, "change_note": "Split the switch and the colors in two steps.", "model": "",
   "created_at": "2026-03-01T10:00:00.000000+00:00", "created_by_actor_id": "…", "caused_by_actor_id": "…",
   "reviewed_at": null, "reviewed_by_actor_id": null, "reviewed_caused_by_actor_id": null
 }] }
@@ -2172,7 +2172,8 @@ Each row has all of these fields. Times are ISO 8601 in UTC. Actor ids are for
 | `parent_plan_id` | string or `null` | The plan that this version replaced. `null` for a new proposal, also when its `version` is more than 1 |
 | `summary` | string or `null` | Plain text from the agent, at most 400 characters. It can have line breaks. `null` when the agent gave none |
 | `content` | string | The plan as Markdown |
-| `feedback` | string or `null` | See below |
+| `feedback` | string or `null` | The words of the reviewer. See below |
+| `change_note` | string or `null` | What the agent changed compared with the plan in `parent_plan_id`. `null` for a new proposal, and when the agent gave none |
 | `model` | string | Always `""`: Nerve does not record which model wrote the plan |
 | `created_at` | string | When this version was written |
 | `created_by_actor_id`, `caused_by_actor_id` | string or `null` | Who wrote this version (usually the system principal) and on whose behalf |
@@ -2190,17 +2191,21 @@ Each row has all of these fields. Times are ISO 8601 in UTC. Actor ids are for
 | `closed` | The task was closed while the plan was `pending`. It becomes `pending` again when a person opens the task again (see [Closing the task](plans.md#closing-the-task)) |
 | `approved` | Nerve does not write this status. Only a `PATCH` can set it |
 
-`feedback` has three meanings:
+`feedback` has two meanings:
 
-- **`pending`**: the last request for changes. The agent did not send a new
-  version yet.
 - **`declined`**: the reason. When the person gave no reason, the last request
   for changes stays there.
-- **`superseded`**: what the agent changed. This text replaces the request of
-  the person. When the agent gave no text, the request stays there.
+- **Each other status**: the last request for changes to this version. While
+  the plan is `pending`, the agent did not send a new version yet.
 
-In each other status it is the last request for changes. It is `null` when
-nobody wrote one, and a new version starts with `null`.
+It is `null` when nobody wrote one, and a new version starts with `null`. A new
+version does not change `feedback` of the plan that it replaces. To show a
+request together with the answer of the agent, read `feedback` of the plan in
+`parent_plan_id` and `change_note` of the new version.
+
+When an earlier release of Nerve replaced the plan, `feedback` of the
+`superseded` plan can be the note of the agent about the next version. Then
+`change_note` of the next version is `null`.
 
 #### `GET /api/plans/{id}`
 
@@ -2300,9 +2305,10 @@ Response: { "plan_id": "plan-3f9a1c2b", "task_id": "2026-03-01-dark-mode", "sess
 
 The agent answers with a new version, which is a new row with its own `id`. The
 new row is `pending` and has the old `id` in `parent_plan_id`. The old row
-becomes `superseded`. The task moves to `plan_review` (from `pending`, `backlog`
-or `in_progress`), and a new notification replaces the old one. To find the new
-version, look for the old `id` in `parent_plan_id` of
+becomes `superseded` and keeps the request in `feedback`. `change_note` of the
+new row says what the agent changed. The task moves to `plan_review` (from
+`pending`, `backlog` or `in_progress`), and a new notification replaces the old
+one. To find the new version, look for the old `id` in `parent_plan_id` of
 `GET /api/tasks/{id}/plans`. An agent can also end its turn without a new
 version.
 

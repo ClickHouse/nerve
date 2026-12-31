@@ -55,7 +55,7 @@ User reviews (via /plans UI or chat tools)
 ### `plan_read(plan_id)`
 
 - Fetches full plan record from database (joins with task for title)
-- Returns formatted header (ID, version, status, task, type, dates, feedback, impl session) + full plan content
+- Returns formatted header (ID, version, status, task, type, dates, summary, what changed, feedback, impl session) + full plan content
 - Used by agents to inspect a plan before taking action (approve/decline/revise)
 
 ### `plan_approve(plan_id)`
@@ -82,7 +82,8 @@ For a plan that the user approved in the chat of the session that does the work.
 
 - Guards: only pending plans can be updated
 - Stores the optional `summary` on the new version, as `plan_propose` does. The summary of the old version is not copied, because it can describe the old content.
-- Marks the old plan as `superseded` (and stores optional `feedback` on it explaining the change)
+- Marks the old plan as `superseded`. Its `feedback` stays: the last request of the reviewer
+- Stores the optional argument `feedback`, which says what the agent changed, in `change_note` of the new version. The plan page and Telegram show it as "What changed"
 - Creates a new plan record: `version = old.version + 1`, `parent_plan_id = old.id`, same `task_id`/`plan_type`, fresh `session_id` from the updating agent
 - Writes a "Plan updated: …" note to task history, with links to both versions
 - Moves the task to `plan_review` and sends a notification for the new version, by the same rules as `plan_propose`
@@ -157,7 +158,7 @@ When the user requests a revision:
 1. User writes feedback in the plan detail page
 2. API sends feedback as a new message to the session that proposed the plan (the persistent `cron:task-planner` session for its plans)
 3. The agent sees its prior planning context + the feedback
-4. Agent calls `plan_update(plan_id, content, summary, feedback)`: the old version becomes `superseded`, and the new version (v+1) waits for review
+4. Agent calls `plan_update(plan_id, content, summary, feedback)`: the old version becomes `superseded` and keeps the user's words in `feedback`, and the new version (v+1) has the agent's words in `change_note` and waits for review
 5. The two plans stay linked via `parent_plan_id` so reviewers can see what changed
 
 This works because the planner uses a **persistent session** — the agent retains conversation history across triggers and revision requests. The same flow works for any agent refining its own plan in chat — call `plan_update` directly instead of `plan_decline + plan_propose`.
@@ -194,7 +195,7 @@ The plan is marked `implementing` on approval and `failed` if the first implemen
 
 ## Database
 
-Plans are stored in the `plans` SQLite table (schema v12):
+Plans are stored in the `plans` SQLite table (schema v12; v62 adds `summary`, v85 adds `change_note`):
 
 | Column | Type | Description |
 |--------|------|-------------|
@@ -205,7 +206,8 @@ Plans are stored in the `plans` SQLite table (schema v12):
 | `status` | TEXT | pending/approved/declined/superseded/implementing/done/failed/closed (see [Plan Statuses](#plan-statuses)) |
 | `content` | TEXT | Plan markdown |
 | `summary` | TEXT | Short summary from `plan_propose` or `plan_update`; NULL when the agent gave none |
-| `feedback` | TEXT | User revision feedback |
+| `feedback` | TEXT | The words of the reviewer: the last revision request, or the reason of a decline. In a plan that an earlier release of Nerve replaced, it can be the agent's note about the next version |
+| `change_note` | TEXT | What the agent changed compared with `parent_plan_id`, from the `feedback` argument of `plan_update`; NULL for a new proposal and when the agent gave none |
 | `version` | INTEGER | Version number (increments on revision) |
 | `parent_plan_id` | TEXT | Previous version's ID |
 | `model` | TEXT | Always an empty string |
@@ -282,7 +284,9 @@ of the same plan can both proceed.
     declines the plan and closes its task
   - Cmd/Ctrl+Enter sends a field, Escape closes it. The buttons are disabled
     while a decision is sent, and an error shows above them
-- Previous feedback shown as blockquote
+- **What changed** above the plan: the agent's note on a new version
+  (`change_note`)
+- **Revision feedback** below the plan: the words of the reviewer (`feedback`)
 
 ## Telegram
 
