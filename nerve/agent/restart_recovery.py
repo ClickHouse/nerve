@@ -137,22 +137,22 @@ async def recover(
 ) -> None:
     """Continue the sessions named by ``nerve restart --resume``, and those
     whose work the restart ended. ``stopped``: see :func:`last_alive`."""
+    enrolled = engine.take_resume_queue()
+    seen = 0
+    work: list[CutWork] = []
     try:
         seen = await engine.db.max_session_event_id()
-        enrolled = engine.take_resume_queue()
-        work: list[CutWork] = []
         if engine.config.sessions.continue_after_restart:
             now = time.time()
             work = await _decide(engine, enrolled, min(stopped or now, now), now)
         for sid in enrolled:
             await _record(engine.db, sid, RESUMED)
         await _notify(engine, notifications, work)
-    except Exception:  # noqa: BLE001 - a startup task has no caller
-        logger.exception("The recovery after the restart failed")
-        return
+    except Exception:  # noqa: BLE001 - the enrolled sessions continue anyway
+        logger.exception("The search for the work that the restart ended failed")
     limit = asyncio.Semaphore(MAX_PARALLEL)
     results = await asyncio.gather(
-        engine.resume_sessions(enrolled),
+        _resume_enrolled(engine, enrolled, limit),
         *(_continue(engine, w.session["id"], seen, limit) for w in work if not w.reason),
         return_exceptions=True,
     )
@@ -227,8 +227,9 @@ async def _find(db: Database, stopped: float) -> dict[str, CutWork]:
         if work is None or (decision and row["id"] < decision["id"]):
             continue
         latest = await latest_turn(db, sid)
-        if latest and latest["turn"] > row["id"]:
-            continue  # the session went on
+        # The session went on, or its turn ended well while Nerve stopped.
+        if latest and (latest["turn"] > row["id"] or latest["status"] == "completed"):
+            continue
         work.turn = True
         work.ended = max(work.ended, min(parse_iso(row["created_at"]) or stopped, stopped))
 
@@ -252,6 +253,13 @@ async def _record(db: Database, sid: str, decision: str, reason: str | None = No
         await db.log_session_event(sid, RECOVERY_EVENT, details)
     except Exception as e:  # noqa: BLE001 - an enrolled ID can name no session
         logger.info("No %s record for session %s: %s", RECOVERY_EVENT, sid, e)
+
+
+async def _resume_enrolled(
+    engine: AgentEngine, enrolled: list[str], limit: asyncio.Semaphore,
+) -> None:
+    async with limit:
+        await engine.resume_sessions(enrolled)
 
 
 async def _continue(

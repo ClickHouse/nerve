@@ -168,7 +168,18 @@ async def test_a_session_that_went_on_after_the_cut_is_left_alone(engine, db, no
     await _kill_during_turn(db, "s1")
     record = TurnRecord(db, "s1")
     await record.start(None)
+    await record.end("interrupted", "stopped by user")
+    assert await _continued(engine, notifications) == []
+
+
+async def test_a_turn_that_ends_well_during_the_shutdown_is_left_alone(engine, db, notifications):
+    await _session(engine, "s1")
+    record = TurnRecord(db, "s1")
+    await record.start(None)
+    engine.sessions.mark_running("s1")
+    await rr.record_cut_turns(engine)
     await record.end("completed")
+    engine.sessions.mark_not_running("s1")
     assert await _continued(engine, notifications) == []
 
 
@@ -313,6 +324,17 @@ async def test_switched_off_only_enrolled_sessions_continue(
     notifications.send_notification.assert_not_awaited()
 
 
+async def test_an_enrolled_session_continues_when_the_search_fails(
+    engine, db, notifications, tmp_path, monkeypatch,
+):
+    queue = tmp_path / "resume-after-restart"
+    queue.write_text("s1\n")
+    monkeypatch.setattr("nerve.agent.engine.RESUME_QUEUE_FILE", queue)
+    monkeypatch.setattr(rr, "_find", AsyncMock(side_effect=RuntimeError("database is locked")))
+    await _session(engine, "s1")
+    assert await _continued(engine, notifications) == ["s1"]
+
+
 async def _held(engine, notifications, count: int):
     """Start the recovery of ``count`` sessions whose turns wait for ``go``."""
     started: list[str] = []
@@ -347,6 +369,20 @@ async def test_three_turns_at_the_same_time_and_none_where_a_person_wrote(engine
     await task
     assert len(started) == 4 and waits in started
     assert await _decisions(db, wrote) == []
+
+
+async def test_an_enrolled_session_counts_for_the_limit(
+    engine, db, notifications, tmp_path, monkeypatch,
+):
+    queue = tmp_path / "resume-after-restart"
+    queue.write_text("enrolled\n")
+    monkeypatch.setattr("nerve.agent.engine.RESUME_QUEUE_FILE", queue)
+    await _session(engine, "enrolled")
+    task, started, go = await _held(engine, notifications, 3)
+    assert started[0] == "enrolled"
+    go.set()
+    await task
+    assert sorted(started) == ["enrolled", "s0", "s1", "s2"]
 
 
 async def test_a_shutdown_leaves_the_waiting_sessions_to_the_next_start(
