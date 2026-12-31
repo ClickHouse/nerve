@@ -14,6 +14,7 @@ exercise the genuine handler path rather than a mock of it.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from types import SimpleNamespace
@@ -557,6 +558,129 @@ class TestTaskBoardRoutes:
         # reason.
         assert reached, "the write never reached os.fsync"
         assert path.read_bytes() == before
+
+    # ── Patch with expect_revision ───────────────────────────────────────
+
+    @pytest.fixture
+    def events(self, monkeypatch) -> list[tuple[str, str]]:
+        """The ``task_updated`` broadcasts, as ``(event, task id)``."""
+        from nerve.agent.streaming import broadcaster
+
+        seen: list[tuple[str, str]] = []
+
+        async def record(task, event):
+            seen.append((event, task["id"]))
+
+        monkeypatch.setattr(broadcaster, "broadcast_task_event", record)
+        return seen
+
+    @pytest.mark.parametrize("edit", [
+        {"content": "# Renamed\n\nnew text\n"},
+        {"status": "in_progress", "note": "late", "tags": "x"},
+        {"status": "done"},
+        {"content": "# Renamed\n\nnew text\n", "status": "done", "deadline": "2030-01-01"},
+    ], ids=["content", "fields", "close", "both"])
+    async def test_patch_from_an_old_revision_writes_nothing(self, setup, events, edit):
+        task_id = await self._create(setup, "Edited twice")
+        path = setup.workspace / "memory" / "tasks" / "active" / f"{task_id}.md"
+        loaded = setup.client.get(f"/api/tasks/{task_id}").json()["revision"]
+        setup.client.patch(f"/api/tasks/{task_id}", json={"note": "by somebody else"})
+        row, text = await setup.db.get_task(task_id), path.read_bytes()
+        history = await setup.db.list_task_events(task_id)
+        events.clear()
+
+        resp = setup.client.patch(
+            f"/api/tasks/{task_id}", json={**edit, "expect_revision": loaded},
+        )
+
+        assert resp.status_code == 409
+        detail = resp.json()["detail"]
+        assert detail["reason"] == "revision_conflict"
+        assert detail["task"] == row
+        assert str(loaded) in detail["message"]
+        assert await setup.db.get_task(task_id) == row
+        assert path.read_bytes() == text
+        assert await setup.db.list_task_events(task_id) == history
+        assert events == []
+
+    async def test_patch_refuses_a_change_that_lands_after_its_first_read(
+        self, setup, monkeypatch,
+    ):
+        """A comment does not take the task's lock, so the check has to be in
+        the write and not in the read before it."""
+        task_id = await self._create(setup, "Commented in between")
+        loaded = setup.client.get(f"/api/tasks/{task_id}").json()
+        write = setup.db.transition_task
+
+        async def commented_first(*args, **kwargs):
+            await setup.db.add_task_comment(task_id, "in between")
+            return await write(*args, **kwargs)
+
+        monkeypatch.setattr(setup.db, "transition_task", commented_first)
+        resp = setup.client.patch(f"/api/tasks/{task_id}", json={
+            "content": "# New\n", "expect_revision": loaded["revision"],
+        })
+
+        assert resp.status_code == 409
+        after = setup.client.get(f"/api/tasks/{task_id}").json()
+        assert (after["title"], after["content"]) == (loaded["title"], loaded["content"])
+
+    async def test_patch_from_the_current_revision_writes_everything(self, setup, events):
+        task_id = await self._create(setup, "Edited once")
+        loaded = setup.client.get(f"/api/tasks/{task_id}").json()["revision"]
+        events.clear()
+
+        first = setup.client.patch(f"/api/tasks/{task_id}", json={
+            "content": "# Renamed\n\nnew text\n", "tags": "x", "expect_revision": loaded,
+        })
+        assert first.status_code == 200, first.text
+        row = first.json()["task"]
+        assert row == await setup.db.get_task(task_id)
+        assert (row["title"], row["tags"]) == ("Renamed", "x")
+        assert row["revision"] > loaded
+        assert ("updated", task_id) in events
+
+        # The answer has the revision for the next edit. A close that also
+        # changes a field is two writes of one request.
+        second = setup.client.patch(f"/api/tasks/{task_id}", json={
+            "status": "done", "tags": "", "expect_revision": row["revision"],
+        })
+        assert second.status_code == 200, second.text
+        row = second.json()["task"]
+        assert (row["status"], row["tags"]) == ("done", "")
+        done = setup.workspace / "memory" / "tasks" / "done" / f"{task_id}.md"
+        assert "new text" in done.read_text()
+
+    async def test_patch_with_an_unknown_status_keeps_the_revision(self, setup):
+        """Otherwise the next edit of this client gets a conflict with itself."""
+        task_id = await self._create(setup, "Typo in the status")
+        loaded = setup.client.get(f"/api/tasks/{task_id}").json()
+
+        resp = setup.client.patch(f"/api/tasks/{task_id}", json={
+            "content": "# New\n", "status": "nope", "expect_revision": loaded["revision"],
+        })
+
+        assert resp.status_code == 400
+        assert setup.client.get(f"/api/tasks/{task_id}").json() == loaded
+
+    async def test_the_detail_reads_the_row_and_the_file_of_one_change(self, setup):
+        """A revision that is newer than the text would let the next save
+        replace a change that the person did not see."""
+        from nerve.gateway.routes.tasks import get_task
+        from nerve.tasks.locks import task_mutation
+
+        task_id = await self._create(setup, "Read during a change")
+        path = setup.workspace / "memory" / "tasks" / "active" / f"{task_id}.md"
+        async with task_mutation(task_id):
+            await setup.db.update_task_tags(task_id, "x")
+            reading = asyncio.create_task(get_task(task_id))
+            await asyncio.sleep(0.05)
+            assert not reading.done()
+            path.write_text("# Read during a change\n\nnew text\n")
+        detail = await reading
+
+        assert detail["tags"] == "x"
+        assert "new text" in detail["content"]
 
     # ── Column order ─────────────────────────────────────────────────────
 

@@ -13,6 +13,7 @@ from nerve.db.task_statuses import STATUS_NAME_RE, TERMINAL_STATUS, normalize_co
 from nerve.db.tasks import KEEP
 from nerve.gateway.auth import require_auth
 from nerve.gateway.routes._deps import (
+    RouteDeps,
     build_route_tool_context,
     get_deps,
     get_tool_registry,
@@ -47,6 +48,9 @@ class TaskUpdateRequest(BaseModel):
     the key leaves the field alone while sending an empty string clears
     it. The remaining fields keep truthiness semantics — there is no
     meaningful "clear" for a title, a status, or an appended note.
+
+    With ``expect_revision``, the edit is written only while the row still
+    has that ``revision``; see :func:`_take_revision`.
     """
 
     status: str = ""
@@ -55,6 +59,7 @@ class TaskUpdateRequest(BaseModel):
     title: str = ""
     deadline: str | None = None
     tags: str | None = None
+    expect_revision: int | None = None
 
 
 class TaskMoveRequest(BaseModel):
@@ -381,15 +386,19 @@ async def delete_task_comment(
 @router.get("/api/tasks/{task_id}")
 async def get_task(task_id: str):
     deps = get_deps()
-    task = await deps.db.get_task(task_id)
-    if not task:
-        raise HTTPException(status_code=404, detail="Task not found")
-    # Include markdown file content
-    config = get_config()
-    file_path = config.workspace / task["file_path"]
-    content = ""
-    if file_path.exists():
-        content = await asyncio.to_thread(file_path.read_text, encoding="utf-8")
+    # Under the task's lock, so that no change lands between the row and the
+    # file: a client sends the ``revision`` back as ``expect_revision`` with
+    # its edit of the ``content``.
+    async with task_mutation(task_id):
+        task = await deps.db.get_task(task_id)
+        if not task:
+            raise HTTPException(status_code=404, detail="Task not found")
+        # Include markdown file content
+        config = get_config()
+        file_path = config.workspace / task["file_path"]
+        content = ""
+        if file_path.exists():
+            content = await asyncio.to_thread(file_path.read_text, encoding="utf-8")
     sessions = await deps.db.list_task_sessions(task_id)
     # The actor that created the task. Its kind and name come from
     # GET /api/actors, as for the creator of a session.
@@ -411,11 +420,41 @@ async def update_task(
         return await _update_task(task_id, req, actor)
 
 
+async def _take_revision(deps: RouteDeps, task: dict, req: TaskUpdateRequest) -> None:
+    """Refuse the request when the row does not have ``expect_revision``.
+
+    The check is a write of its own, one guarded UPDATE as in the task tools,
+    and it comes before each other write of the request. So a refused request
+    writes nothing. The caller holds the task's lock, which keeps other edits
+    out until the request ends, so an accepted request is written as a whole,
+    also when it is more than one write (content and fields, or fields and a
+    close).
+    """
+    status = req.status.strip().lower()
+    if status and status not in await deps.db.task_status_names():
+        # Refused by task_update too, but only after the revision is taken.
+        raise HTTPException(status_code=400, detail=f"Unknown status: '{status}'")
+    if not await deps.db.transition_task(
+        task["id"], task["status"], expect=(task["status"],),
+        expect_revision=req.expect_revision,
+    ):
+        raise HTTPException(status_code=409, detail={
+            "message": (
+                f"The task changed after revision {req.expect_revision}; "
+                "nothing was written."
+            ),
+            "reason": "revision_conflict",
+            "task": await deps.db.get_task(task["id"]),
+        })
+
+
 async def _update_task(task_id: str, req: TaskUpdateRequest, actor: Actor) -> dict:
     deps = get_deps()
     task = await deps.db.get_task(task_id)
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
+    if req.expect_revision is not None:
+        await _take_revision(deps, task, req)
 
     # Write content FIRST — before status changes that may move/delete the file
     # (task_done moves the file to done/ and deletes the source)
