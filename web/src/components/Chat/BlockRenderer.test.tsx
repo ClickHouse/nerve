@@ -125,3 +125,10 @@ describe('BlockRenderer workflow run cards', () => {
     expect(screen.getByText('wfr-0000000a [running] First run — spent $0.00')).toBeInTheDocument();
   });
 });
+
+it('shows a file block as the download card of a message file, with its size', () => {
+  renderBlocks([{ type: 'file', url: '/api/files/uploads/1', filename: 'schema.json', size: 5120 }]);
+  const card = screen.getByRole('link', { name: 'schema.json' });
+  expect(card).toHaveAttribute('download', 'schema.json');
+  expect(card).toHaveAccessibleDescription('Data, 5.0 KB');
+});
