@@ -6,6 +6,7 @@ import { extractResultText } from '../../../utils/extractResultText';
 import { InlinePreview } from '../../Preview/InlinePreview';
 import { PreviewButton } from '../../Preview/PreviewButton';
 import { imageLinkProps } from '../../../utils/imageLinks';
+import { MessageFileCard } from '../MessageFileCard';
 
 /** The file names that show as an image. An `<img>` element runs no script, also for an SVG file. */
 const IMAGE_FILE = /\.(png|jpe?g|gif|webp|avif|svg)$/i;
@@ -18,8 +19,8 @@ const ERROR_RESULT = /^Error:\s*/;
  */
 const COPY_RESULT = / The chat keeps copy ([0-9a-f]{16})\.$/;
 
-const CARD_CLASS = 'inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-border bg-surface '
-  + 'hover:bg-surface-hover transition-colors text-sm text-text-secondary';
+/** The size in a result text, for example `Sent file: report.csv (2,048 bytes)`. */
+const SIZE_RESULT = /^.* \(([\d,]+) bytes\)/;
 
 /** The reason that a call failed, or null when the file was sent. */
 function failure(block: ToolCallBlockData): string | null {
@@ -33,6 +34,12 @@ function failure(block: ToolCallBlockData): string | null {
 function copyOf(block: ToolCallBlockData): string | null {
   const result = block.result ? extractResultText(block.result) : '';
   return COPY_RESULT.exec(result.trimEnd())?.[1] ?? null;
+}
+
+/** The size of the file as it was sent, or null. */
+function sizeOf(block: ToolCallBlockData): number | null {
+  const size = SIZE_RESULT.exec(block.result ? extractResultText(block.result) : '')?.[1];
+  return size ? Number(size.replaceAll(',', '')) : null;
 }
 
 /**
@@ -49,7 +56,6 @@ export function SendFileBlock({ block }: { block: ToolCallBlockData }) {
   const filePath = typeof block.input?.file_path === 'string' ? block.input.file_path : '';
   const filename = filePath.split('/').pop() || 'file';
   const downloadPath = `/api/files/download?path=${encodeURIComponent(filePath)}`;
-  const fileUrl = authUrl(downloadPath);
 
   if (block.status === 'running') {
     return (
@@ -69,19 +75,11 @@ export function SendFileBlock({ block }: { block: ToolCallBlockData }) {
     );
   }
 
-  const card = (
-    <a href={fileUrl} download={filename} className={CARD_CLASS}>
-      <FileText size={14} aria-hidden="true" />
-      <span className="truncate max-w-[200px]">{filename}</span>
-      <Download size={12} className="text-text-muted" aria-hidden="true" />
-    </a>
-  );
-
   if (!IMAGE_FILE.test(filename) || broken) {
     return (
       <div className="my-2">
         <div className="flex items-center gap-1">
-          {card}
+          <MessageFileCard name={filename} size={sizeOf(block)} link={{ href: authUrl(downloadPath) }} fill />
           <PreviewButton path={filePath} />
         </div>
         <InlinePreview path={filePath} />

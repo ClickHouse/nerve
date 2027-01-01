@@ -9,6 +9,7 @@ import { PreviewButton } from '../Preview/PreviewButton';
 import { MarkdownContent } from '../Chat/MarkdownContent';
 import { Button, IconButton } from '../ui';
 import { Download, Eye, Edit3, Lock, Save } from '../ui/icons';
+import { formatSize } from '../../utils/formatSize';
 import { imageLinkProps, isRasterImagePath } from '../../utils/imageLinks';
 
 interface FileEditorProps {
@@ -27,12 +28,6 @@ interface FileEditorProps {
   saving: boolean;
   onContentChange: (content: string) => void;
   onSave: () => void;
-}
-
-function formatSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 /** The Preview button of the Files page: the tab opens in the side panel of the open chat. */

@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, lazy, Suspense } from 'react';
-import { ArrowLeft, Eye, FilePlus, FileEdit, FileX, Loader2, RefreshCw, WrapText } from '../ui/icons';
+import { ArrowLeft, Eye, Loader2, RefreshCw, WrapText } from '../ui/icons';
 import { Button, IconButton } from '../ui';
 import { useChatStore } from '../../stores/chatStore';
 import { api } from '../../api/client';
@@ -7,6 +7,8 @@ import { SelectionToolbar } from './SelectionToolbar';
 import { MarkdownContent } from './MarkdownContent';
 import { MAX_DIFF_LINES } from '../../types/chat';
 import type { FileDiff, ModifiedFileSummary } from '../../types/chat';
+import { fileKind } from '../../utils/fileKind';
+import { FileKindIcon } from './FileTile';
 import { PreviewButton } from '../Preview/PreviewButton';
 
 // The diff renderer pulls in @pierre/diffs + Shiki — only loaded when a file
@@ -16,12 +18,6 @@ const DiffView = lazy(() => import('./DiffView').then((m) => ({ default: m.DiffV
 // ------------------------------------------------------------------ //
 //  File list view                                                      //
 // ------------------------------------------------------------------ //
-
-const STATUS_ICON: Record<string, typeof FileEdit> = {
-  created: FilePlus,
-  modified: FileEdit,
-  deleted: FileX,
-};
 
 const STATUS_COLOR: Record<string, string> = {
   created: 'text-diff-add',
@@ -44,7 +40,6 @@ function splitPath(shortPath: string): { fileName: string; dirPath: string } {
 
 function FileCard({ file, onClick }: { file: ModifiedFileSummary; onClick: () => void }) {
   const { fileName, dirPath } = splitPath(file.short_path);
-  const Icon = STATUS_ICON[file.status] || FileEdit;
   const color = STATUS_COLOR[file.status] || 'text-text-muted';
   const badge = STATUS_BADGE[file.status] || '?';
 
@@ -62,7 +57,7 @@ function FileCard({ file, onClick }: { file: ModifiedFileSummary; onClick: () =>
         </span>
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2">
-            <Icon size={13} className={`shrink-0 ${color}`} />
+            <FileKindIcon kind={fileKind(fileName)} size={13} />
             <span className="text-sm leading-tight font-medium text-text-secondary truncate">{fileName}</span>
           </div>
           {dirPath && (

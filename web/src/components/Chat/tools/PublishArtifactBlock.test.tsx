@@ -114,6 +114,7 @@ describe('a publish_artifact call in the chat', () => {
     expect(document.querySelector('iframe')).toBeNull();
     const card = screen.getByRole('group', { name: 'Published artifact: Q3 review' });
     expect(card).toHaveTextContent('Q3 review');
+    expect(card).toHaveTextContent('Artifact, version 2');
     expect(card).toHaveTextContent(address);
     const link = screen.getByRole('link', { name: address });
     expect(link).toHaveAttribute('href', address);

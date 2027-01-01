@@ -25,7 +25,7 @@ export {
   CircleDashed, CircleDollarSign, CircleHelp, CircleX, Clock, Clock3,
   Columns3, Compass, Copy, CornerDownLeft, Cpu, Database, DollarSign, Download,
   Edit3, ExternalLink, Eye, EyeOff, File, FileCheck, FileDiff, FileEdit,
-  FilePlus, FileText, FileX, Files, Filter, Folder, FolderOpen, GitBranch,
+  FilePlus, FileText, Files, Filter, Folder, FolderOpen, GitBranch,
   GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft,
   Globe, GripVertical, Hammer, HardDrive, HelpCircle, History,
   Hourglass, Inbox, Lightbulb, List, ListTodo, Loader2, Lock, LogOut, Mail,
@@ -39,6 +39,9 @@ export {
   Trash2, TrendingDown, TrendingUp, Unlink, Workflow, WrapText, Wrench, X,
   XCircle, Zap
 } from 'lucide-react';
+
+// The kinds of files (Chat/FileTile).
+export { AppWindow, Braces, Image, PackageCheck, Table } from 'lucide-react';
 
 // The rendered code blocks' figure toolbar and full-size view (Chat/rich).
 export { CodeXml, ZoomIn, ZoomOut } from 'lucide-react';
