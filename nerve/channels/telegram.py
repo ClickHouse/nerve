@@ -323,6 +323,24 @@ def _utf16_chunks(text: str, limit: int) -> list[str]:
     return chunks
 
 
+def _message_chunks(text: str, limit: int) -> list[str]:
+    """*text* in pieces of at most *limit* characters.
+
+    The cuts are at fixed offsets, except that a last line which a cut would
+    split goes whole into the last piece, when it fits in one. So the cost
+    footer (``agent.cost_footer``) stays in one message.
+    """
+    chunks = [text[i:i + limit] for i in range(0, len(text), limit)]
+    if len(chunks) < 2:
+        return chunks
+    cut = (len(chunks) - 1) * limit
+    line = text.rfind("\n") + 1
+    # The piece before the line must hold text: Telegram refuses a blank message.
+    if line < cut and len(text) - line <= limit and text[cut - limit:line].strip():
+        chunks[-2:] = [text[cut - limit:line], text[line:]]
+    return chunks
+
+
 def _saved_file(message: Any) -> tuple[Any, str, str] | None:
     """The file on *message* that the bot saves, as (file, name, media type).
 
@@ -1380,8 +1398,7 @@ class TelegramChannel(BaseChannel):
         chat_id = int(message.target)
         text = message.text
         # Split long messages
-        for i in range(0, len(text), MAX_MSG_LEN):
-            chunk = text[i:i + MAX_MSG_LEN]
+        for chunk in _message_chunks(text, MAX_MSG_LEN):
             html_chunk = _md_to_tg_html(chunk)
             try:
                 sent = await self._app.bot.send_message(

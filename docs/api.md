@@ -4033,7 +4033,12 @@ those for another session. Events marked *global* go to every socket.
 // call (Codex). After a compact, Claude's number is in usage, and Codex's is
 // its estimate of the new context. The context bar shows it;
 // without it, the bar shows an estimate from the turn's usage.
-{ type: "done", session_id: "main", usage?: { input_tokens: 1234, output_tokens: 567, cache_read_input_tokens: 890, cache_creation_input_tokens: 0, context_tokens?: 20662 }, max_context_tokens?: 400000, num_turns?: 1, context_tokens?: 20662 }
+// cost_usd is the turn's billed cost as booked in session_usage. A turn
+// without one (Codex on a ChatGPT plan) has estimated_cost_usd instead: what
+// its tokens would cost through the API, not a charge. duration_ms is the
+// turn's duration as the runtime reports it. Channel replies end with the cost
+// and the duration when agent.cost_footer is on.
+{ type: "done", session_id: "main", usage?: { input_tokens: 1234, output_tokens: 567, cache_read_input_tokens: 890, cache_creation_input_tokens: 0, context_tokens?: 20662 }, max_context_tokens?: 400000, num_turns?: 1, context_tokens?: 20662, cost_usd?: 0.72, estimated_cost_usd?: 0.72, duration_ms?: 61000 }
 
 // Turn stopped by a user / error
 { type: "stopped", session_id: "main" }

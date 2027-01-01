@@ -62,6 +62,7 @@ agent:
   cron_model: claude-sonnet-5-6  # Cheaper model for cron jobs
   title_model: claude-haiku-5-5  # Session title generation
   # outcome_titles: false        # Keep the first-message title instead of renaming once the first answer ends
+  # cost_footer: true            # End channel replies (Telegram, Slack) with "— ⏱ 4m · $1.56": the turn's cost and duration
   # Model-alias remapping for the CLI: short aliases ("opus") used in
   # Agent/Workflow tool model options and skill frontmatter resolve to the
   # mapped ID. Supported: opus, sonnet, haiku, fable. opus → claude-opus-5-6,

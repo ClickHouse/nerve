@@ -5887,6 +5887,10 @@ class AgentEngine:
             if window:
                 max_context = min(max_context, window)
         num_turns = (st.result_meta or {}).get("num_turns") or 1
+        # What the turn cost, as booked below, for the channels' cost footer
+        # (agent.cost_footer). None when the turn has no usage or no cost.
+        turn_cost: float | None = None
+        estimated_cost: float | None = None
         if st.last_usage:
             usage_data = {
                 **st.last_usage,
@@ -6014,6 +6018,9 @@ class AgentEngine:
             max_context_tokens=max_context,
             num_turns=num_turns,
             context_tokens=context_tokens,
+            cost_usd=turn_cost,
+            estimated_cost_usd=estimated_cost,
+            duration_ms=(st.result_meta or {}).get("duration_ms"),
         )
         self.sessions.touch(session_id)
         if stopped is not None:
