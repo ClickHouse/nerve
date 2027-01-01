@@ -1,7 +1,8 @@
 import { useState, type ReactNode } from 'react';
 import type { ChatMessage, ImageBlockData, FileBlockData } from '../../types/chat';
-import { ChevronDown, ChevronRight, Download, FileText } from '../ui/icons';
+import { ChevronDown, ChevronRight, FileText } from '../ui/icons';
 import { formatMessageTime } from '../../utils/messageTime';
+import { MessageFileCard } from './MessageFileCard';
 import { useMessageViewEnv } from './view/messageViewEnv';
 import { messageParts } from './noteLines';
 
@@ -117,30 +118,9 @@ export function UserMessage({ message, actions, showActor = false, fold }: {
             {/* Attached non-image files */}
             {files.length > 0 && (
               <div className="flex gap-2 flex-wrap mt-2">
-                {files.map((file, idx) => {
-                  const link = env.fileLink(file);
-                  return 'href' in link ? (
-                    <a
-                      key={idx}
-                      href={link.href}
-                      download={file.filename}
-                      className="flex items-center gap-2 px-3 py-2 rounded-lg border border-border bg-surface hover:bg-surface-hover transition-colors text-sm text-text-secondary"
-                    >
-                      <FileText size={14} />
-                      <span className="truncate max-w-[150px]">{file.filename}</span>
-                      <Download size={12} className="text-text-muted" />
-                    </a>
-                  ) : (
-                    <span
-                      key={idx}
-                      className="flex items-center gap-2 px-3 py-2 rounded-lg border border-border bg-surface text-sm text-text-secondary"
-                    >
-                      <FileText size={14} />
-                      <span className="truncate max-w-[150px]">{file.filename}</span>
-                      <span className="text-text-muted text-xs">{link.note}</span>
-                    </span>
-                  );
-                })}
+                {files.map((file, idx) => (
+                  <MessageFileCard key={idx} name={file.filename} size={file.size} link={env.fileLink(file)} />
+                ))}
               </div>
             )}
           </div>

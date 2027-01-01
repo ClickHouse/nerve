@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect, useLayoutEffect, useCallback, type KeyboardEvent, type ClipboardEvent, type DragEvent, type MouseEvent as ReactMouseEvent } from 'react';
-import { ArrowUp, X, Plus, Trash2, Sparkles, HelpCircle, StickyNote, Paperclip, FileText, Loader2, Repeat, MoreHorizontal, Clock, ChevronRight } from '../ui/icons';
+import { ArrowUp, X, Plus, Trash2, Sparkles, HelpCircle, StickyNote, Paperclip, Loader2, Repeat, MoreHorizontal, Clock, ChevronRight } from '../ui/icons';
 import { Button, IconButton, Select, TextField } from '../ui';
 import { modelLabel } from '../../utils/modelNames';
 import { useChatStore, EMPTY_REVIEW_LOOP, registerComposerFlush, registerDelayedDraftWrite, daybreakPrograms, offersDaybreak, offersPersistent, takesContextWindow, backendCanCompact, backendTakesSideQuestions, PERSISTENT_EFFORT } from '../../stores/chatStore';
@@ -15,9 +15,11 @@ import { draftWipes } from '../../stores/helpers/draftStorage';
 import { api } from '../../api/client';
 import { randomUUID } from '../../utils/uuid';
 import { findSessionById } from '../../utils/findSession';
+import { fileKind } from '../../utils/fileKind';
 import { FOCUS_COMPOSER_COMBO, formatCombo } from '../../utils/keyboard';
 import { PromptRewriteCard } from './PromptRewriteCard';
 import { DaybreakToggle } from './DaybreakToggle';
+import { FileTile } from './FileTile';
 import { ModelSelector } from './ModelSelector';
 import { contextTokens, sizeLabel, windowSizes } from './contextUsage';
 import { modelOptions, otherModelsNote } from './commands/modelOptions';
@@ -1392,8 +1394,8 @@ function AttachmentPreview({ attachment, onRemove }: { attachment: AttachmentFil
       {isImage && attachment.preview ? (
         <img src={attachment.preview} alt={attachment.file.name} className="w-16 h-16 object-cover" />
       ) : (
-        <div className="w-16 h-16 flex items-center justify-center bg-surface-raised">
-          <FileText size={20} className="text-text-muted" />
+        <div className="h-16 pl-3 flex items-center">
+          <FileTile kind={fileKind(attachment.file.name)} />
         </div>
       )}
       <div className="pr-7 py-1.5 min-w-0">

@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { Download, FileText, Clock, TrendingDown, TrendingUp } from '../ui/icons';
+import { Clock, TrendingDown, TrendingUp } from '../ui/icons';
 import type { MessageBlock } from '../../types/chat';
 import type { RenderItem } from '../../types/renderBlocks';
 import { LibraryDecisionCard } from './LibraryDecisionCard';
@@ -8,6 +8,7 @@ import { ToolCallGroupBlock } from './ToolCallGroupBlock';
 import { ToolBurstBlock } from './ToolBurstBlock';
 import { groupToolBursts } from './toolBursts';
 import { MarkdownContent } from './MarkdownContent';
+import { MessageFileCard } from './MessageFileCard';
 import { groupToolCalls } from '../../utils/groupToolCalls';
 import { findRepeatWorkflowRunCalls } from '../../utils/workflowRunCards';
 import { useMessageViewEnv } from './view/messageViewEnv';
@@ -128,34 +129,12 @@ export function BlockRenderer({
               </div>
             );
           }
-          case 'file': {
-            const link = env.fileLink(item);
-            if ('note' in link) {
-              return (
-                <div key={i} className="my-2">
-                  <span className="inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-border bg-surface text-sm text-text-secondary">
-                    <FileText size={14} />
-                    <span className="truncate max-w-[200px]">{item.filename}</span>
-                    <span className="text-text-muted text-xs">{link.note}</span>
-                  </span>
-                </div>
-              );
-            }
+          case 'file':
             return (
               <div key={i} className="my-2">
-                <a
-                  href={link.href}
-                  download={item.filename}
-                  className="inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-border bg-surface hover:bg-surface-hover transition-colors text-sm text-text-secondary"
-                >
-                  <FileText size={14} />
-                  <span className="truncate max-w-[200px]">{item.filename}</span>
-                  {item.size != null && <span className="text-text-muted text-xs">({(item.size / 1024).toFixed(1)}KB)</span>}
-                  <Download size={12} className="text-text-muted" />
-                </a>
+                <MessageFileCard name={item.filename} size={item.size} link={env.fileLink(item)} fill />
               </div>
             );
-          }
           default:
             return null;
         }

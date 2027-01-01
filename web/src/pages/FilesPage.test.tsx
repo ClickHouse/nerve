@@ -213,7 +213,7 @@ describe('FilesPage workspace tree', () => {
 
   it.each([
     ['binary', { binary: true, too_large: false, size: 3 }, 'Download (3 B)'],
-    ['too large', { binary: false, too_large: true, size: 5 * 1024 * 1024 }, 'Download (5.0 MB)'],
+    ['too large', { binary: false, too_large: true, size: 5 * 1024 * 1024 }, 'Download (5 MB)'],
   ])('offers a download for a %s file', async (_kind, flags, label) => {
     readWorkspaceFile.mockResolvedValueOnce({
       path: 'notes/run.log', name: 'run.log', content: '',
@@ -243,7 +243,7 @@ describe('FilesPage workspace tree', () => {
     const viewerLink = img.closest('a')!;
     expect(viewerLink).toHaveAttribute('data-lightbox', '/api/workspace/download?path=notes%2Fshot.png&inline=1');
     expect(viewerLink).toHaveAttribute('data-lightbox-download', '/api/workspace/download?path=notes%2Fshot.png');
-    const download = screen.getByRole('link', { name: 'Download (2.0 KB)' });
+    const download = screen.getByRole('link', { name: 'Download (2 KB)' });
     expect(download).toHaveAttribute('href', '/api/workspace/download?path=notes%2Fshot.png');
   });
 
