@@ -711,6 +711,14 @@ export interface TaskComment {
   created_at: string;
 }
 
+/** A task that must be done, or a pull request that must be merged. */
+export type TaskWait =
+  | { task_id: string; title: string }
+  | { url: string; repo: string; number: number; state: TaskPullRequest['state'] };
+
+/** The parent or a sub-task, in the detail of a task. */
+export type TaskRelative = Pick<Task, 'id' | 'title' | 'status'>;
+
 export interface Task {
   id: string;
   title: string;
@@ -733,11 +741,20 @@ export interface Task {
   created_session_title?: string | null;
   /** The pull requests that the task ends with, by number. */
   pull_requests?: TaskPullRequest[];
+  /** The task that this one is a sub-task of. */
+  parent_id?: string | null;
+  subtasks_done?: number;
+  subtasks_total?: number;
+  /** What must end before the work on the task can go on. */
+  waits_for?: TaskWait[];
   content?: string;
   /** The sessions of the task. Only `GET /api/tasks/{id}` returns it. */
   sessions?: TaskSession[];
   /** All pull requests of the task, also the related ones. Only `GET /api/tasks/{id}` returns it. */
   links?: TaskLink[];
+  /** Only `GET /api/tasks/{id}` returns these two. */
+  parent?: TaskRelative | null;
+  subtasks?: TaskRelative[];
   /** The actor that created the task. Only `GET /api/tasks/{id}` returns it. */
   created_by_actor_id?: string | null;
 }
