@@ -2101,6 +2101,11 @@ with all of its fields. The text of the task is not in it: only
       "state": "open", "review": "approved", "checks_failed": 0, "checks_running": 2,
       "seen_at": "2026-03-01T11:30:02.000000+00:00", "error": null }
   ],
+  "parent_id": null, "subtasks_done": 1, "subtasks_total": 3,
+  "waits_for": [
+    { "task_id": "2026-02-28-new-schema", "title": "New schema" },
+    { "url": "https://github.com/acme/widgets/pull/9", "repo": "acme/widgets", "number": 9, "state": "open" }
+  ],
   "file_path": "memory/tasks/active/2026-03-01-fix-bug.md", "escalation_level": 0, "last_reminded_at": null
 }
 ```
@@ -2121,6 +2126,9 @@ with all of its fields. The text of the task is not in it: only
 | `created_session_id` | string or `null` | The session that created the task. `null` when no session did, for example for `POST /api/tasks` |
 | `created_session_title` | string or `null` | The title of that session, or its ID when it has no title. `null` when the session does not exist (any more) |
 | `pull_requests` | array | The [pull requests](#pull-requests-of-a-task) that the task ends with, by number |
+| `parent_id` | string or `null` | The task that this one is a [sub-task](tasks.md#sub-tasks) of |
+| `subtasks_done`, `subtasks_total` | integer | How many of its own sub-tasks are `done`, and how many it has |
+| `waits_for` | array | What must end before the work [can go on](tasks.md#what-a-task-waits-for), the oldest first: a task (`task_id`, `title`) or a pull request (`url`, `repo`, `number`, and `state` as in `pull_requests`). `[]` for a task that is `done` |
 | `file_path` | string | The Markdown file, relative to the workspace. It is in `active/`, or in `done/` when the task is done |
 | `escalation_level`, `last_reminded_at` | integer, string or `null` | Not in use: `0` and `null` |
 
@@ -2218,14 +2226,16 @@ Creates a task. Only `title` is necessary.
 
 ```json
 Request:  { "title": "Fix bug", "content": "Details...", "status": "pending", "deadline": "2026-03-05", "tags": "backend,urgent",
-            "source": "github", "source_url": "https://github.com/example/repo/issues/1", "confirm_duplicate": false }
+            "source": "github", "source_url": "https://github.com/example/repo/issues/1", "confirm_duplicate": false,
+            "parent": "2026-02-27-login", "waits_for": ["2026-02-28-new-schema", "https://github.com/acme/widgets/pull/9"] }
 Response: { "task": { "id": "2026-03-01-fix-bug", ... }, "message": "Task created: ...", "related": [] }
 ```
 
 `content` is the text below the title. The server writes the heading, the
 `source_url` (as `**Source:**`), the deadline, the tags and a section
 `## Updates` around it. `source` is only in the row, not in the file. `status`
-is `pending` when it is empty, and `source` is `manual`.
+is `pending` when it is empty, and `source` is `manual`. `parent` and `waits_for`
+are as in [`PATCH`](#patch-apitasksid).
 
 The server compares the new task with all tasks, also those that are `done`. It
 refuses a task with the same `source_url` or nearly the same title as another
@@ -2250,6 +2260,7 @@ at most 5 tasks that look like the new one and do not block it. With
 | `409` | `duplicate` | The task is a duplicate |
 | `409` | `refused` | All IDs for this title and day are taken. `confirm_duplicate` does not help: send another title |
 | `422` | `invalid_status` | `status` does not exist |
+| `422` | `invalid_relation` | The task cannot have this `parent` or wait for this. `message` says why |
 
 Each of them has all four keys in `detail`. A body without `title` is a `422`
 with the usual list of errors in `detail`.
@@ -2270,6 +2281,8 @@ Response: {
   "links": [
     { "url": "https://github.com/acme/widgets/pull/12", ..., "title": "Fix the login", "role": "closes", "found_by": "note" }
   ],
+  "parent": { "id": "2026-02-27-login", "title": "Login", "status": "in_progress" },
+  "subtasks": [],
   "created_by_actor_id": "…"
 }
 ```
@@ -2286,6 +2299,7 @@ Response: {
   most 300 characters. `role` is `closes`, `related`, or `null` until the first
   answer of GitHub. `found_by` is `note`, `source`, `chat`, `tool` or `old` (made by the
   update that added the links).
+- `parent`: the task of `parent_id`, or `null`. `subtasks`: the sub-tasks, the oldest first.
 - `created_by_actor_id`: who created the task, or `null` when it is not
   recorded. Its kind and name come from [`GET /api/actors`](#actors).
 
@@ -2317,6 +2331,8 @@ Response: { "task": { "id": "2026-03-01-fix-bug", "revision": 5, ... }, "task_id
 | `title` | Changes the title, and the heading when the file starts with one |
 | `deadline` | Sets the deadline. `""` removes it |
 | `tags` | Replaces the tags. `""` removes all. `+a,-b` adds `a` and removes `b` |
+| `parent` | Makes the task a [sub-task](tasks.md#sub-tasks) of the task with this ID. `""` removes the parent |
+| `waits_for` | The full list of [what the task waits for](tasks.md#what-a-task-waits-for): IDs of tasks and URLs of pull requests. `[]` removes all. An entry that was there stays as it was |
 | `expect_revision` | An integer. Writes only when the task still has this `revision`. Absent or `null`: no check |
 
 An empty `status`, `content`, `note` or `title` changes nothing: `""` does not
@@ -2350,6 +2366,7 @@ Without `expect_revision`, the last write wins.
 | `400` | Text | The file of the task is missing, and the request has `content` or opens a task that is `done` |
 | `404` | `Task not found` | There is no such task |
 | `409` | `{message, reason, task}` | `expect_revision` is not the revision of the task |
+| `422` | `{message, reason}` | `reason` is `invalid_relation`: the task cannot have this `parent` or wait for this. `message` says why, for example `2026-03-01-b already waits for 2026-03-01-a.` |
 
 A request that gets one of these errors changes nothing.
 
@@ -2547,12 +2564,12 @@ and from an agent.
 { "type": "task_updated", "session_id": null, "event": "updated", "task": { "id": "2026-03-01-fix-bug", ... } }
 ```
 
-`task` is the full row, without `content`, `sessions` and `links`.
+`task` is the full row, without `content`, `sessions`, `links`, `parent` and `subtasks`.
 
 | `event` | After |
 |---|---|
 | `created` | A new task |
-| `updated` | A change of the text, a field or the status, a note, a decision about a plan of the task, or a new state of one of its pull requests |
+| `updated` | A change of the text, a field or the status, a note, a decision about a plan of the task, a new state of one of its pull requests, a change of one of its sub-tasks, or the end of a wait |
 | `done` | The task was closed |
 | `moved` | `POST /api/tasks/{id}/move` |
 | `commented`, `comment_deleted` | A comment was added or deleted |

@@ -11,7 +11,9 @@ from pydantic import BaseModel, Field, RootModel, StrictInt
 from nerve.agent.plan_service import TaskNotFound, TaskStartRefused, start_task
 from nerve.agent.session_options import SessionOptionsError
 from nerve.agent.streaming import emit_task_event
+from nerve.agent.tools.handlers.tasks import INVALID_RELATION
 from nerve.config import ensure_path_not_tracked_config, get_config
+from nerve.db.task_relations import RelationRefused
 from nerve.db.task_statuses import STATUS_NAME_RE, TERMINAL_STATUS, normalize_color
 from nerve.db.tasks import KEEP
 from nerve.gateway.auth import require_auth
@@ -41,6 +43,8 @@ class TaskCreateRequest(BaseModel):
     tags: str = ""
     status: str = ""
     confirm_duplicate: bool = False
+    parent: str = ""
+    waits_for: list[str] = []
 
 
 class TaskUpdateRequest(BaseModel):
@@ -51,6 +55,8 @@ class TaskUpdateRequest(BaseModel):
     the key leaves the field alone while sending an empty string clears
     it. The remaining fields keep truthiness semantics — there is no
     meaningful "clear" for a title, a status, or an appended note.
+    ``parent`` and ``waits_for`` are read by presence too: ``""`` removes the
+    parent, and ``waits_for`` is the full list.
 
     With ``expect_revision``, the edit is written only while the row still
     has that ``revision``.
@@ -62,6 +68,8 @@ class TaskUpdateRequest(BaseModel):
     title: str = ""
     deadline: str | None = None
     tags: str | None = None
+    parent: str | None = None
+    waits_for: list[str] | None = None
     expect_revision: StrictInt | None = None
 
 
@@ -130,10 +138,33 @@ class TaskLink(TaskPullRequest):
     found_by: Literal["note", "source", "chat", "tool", "old"]
 
 
+class TaskWait(BaseModel):
+    """The task waits for another task to be done."""
+
+    task_id: str
+    title: str
+
+
+class TaskPullRequestWait(BaseModel):
+    """The task waits for the merge of a pull request."""
+
+    url: str
+    repo: str
+    number: int
+    state: Literal["draft", "open", "merged", "closed"] | None
+
+
+class TaskRelative(BaseModel):
+    id: str
+    title: str
+    status: str
+
+
 class Task(BaseModel):
     """The row of a task. The text is only in ``TaskDetail``.
 
     ``pull_requests`` are the ones that the task ends with, by number.
+    ``waits_for`` has the waits that are not over, the oldest first.
     """
 
     id: str
@@ -154,6 +185,10 @@ class Task(BaseModel):
     created_session_id: str | None
     created_session_title: str | None
     pull_requests: list[TaskPullRequest]
+    parent_id: str | None
+    subtasks_done: int
+    subtasks_total: int
+    waits_for: list[TaskWait | TaskPullRequestWait]
 
 
 class TaskSession(BaseModel):
@@ -166,6 +201,8 @@ class TaskDetail(Task):
     content: str
     sessions: list[TaskSession]
     links: list[TaskLink]
+    parent: TaskRelative | None
+    subtasks: list[TaskRelative]
     created_by_actor_id: str | None
 
 
@@ -437,6 +474,8 @@ async def create_task(req: TaskCreateRequest, actor: Actor = Depends(require_aut
             "tags": req.tags,
             "status": req.status,
             "confirm_duplicate": req.confirm_duplicate,
+            "parent": req.parent,
+            "waits_for": req.waits_for,
         },
     )
 
@@ -455,7 +494,7 @@ async def create_task(req: TaskCreateRequest, actor: Actor = Depends(require_aut
         # mistake, so a client can tell the two apart by status code.
         reason = outcome.get("reason", "refused")
         raise HTTPException(
-            status_code=422 if reason == "invalid_status" else 409,
+            status_code=422 if reason in ("invalid_status", INVALID_RELATION) else 409,
             detail={
                 "message": message,
                 "reason": reason,
@@ -638,6 +677,7 @@ async def get_task(task_id: str):
     return {
         **dict(task), "content": content, "sessions": sessions,
         "links": await deps.db.list_task_links(task_id),
+        **await deps.db.get_task_family(task_id),
         "created_by_actor_id": creator,
     }
 
@@ -663,6 +703,12 @@ async def update_task(
         return await _update_task(task_id, req, actor)
 
 
+def _invalid_relation(message: str) -> HTTPException:
+    return HTTPException(
+        status_code=422, detail={"message": message, "reason": INVALID_RELATION},
+    )
+
+
 async def _update_task(task_id: str, req: TaskUpdateRequest, actor: Actor) -> dict:
     deps = get_deps()
     task = await deps.db.get_task(task_id)
@@ -683,6 +729,15 @@ async def _update_task(task_id: str, req: TaskUpdateRequest, actor: Actor) -> di
     status = req.status.strip().lower()
     if status and status not in await deps.db.task_status_names():
         raise HTTPException(status_code=400, detail=f"Unknown status: '{status}'")
+
+    relations = {
+        key: value for key in ("parent", "waits_for") if (value := getattr(req, key)) is not None
+    }
+    if relations:
+        try:
+            await deps.db.set_task_relations(task_id, **relations, dry_run=True)
+        except RelationRefused as e:
+            raise _invalid_relation(str(e)) from None
 
     # Write content FIRST — before status changes that may move/delete the file
     # (task_done moves the file to done/ and deletes the source)
@@ -750,6 +805,7 @@ async def _update_task(task_id: str, req: TaskUpdateRequest, actor: Actor) -> di
         payload["deadline"] = req.deadline
     if req.tags is not None:
         payload["tags"] = req.tags
+    payload.update(relations)
 
     if len(payload) > 1:
         result = await get_tool_registry().invoke(
@@ -757,11 +813,14 @@ async def _update_task(task_id: str, req: TaskUpdateRequest, actor: Actor) -> di
         )
         # Previously swallowed: an unknown status returned {"updated": true}
         # while nothing had changed. Surface the handler's own message.
+        if result.is_error and (result.structured or {}).get("reason") == INVALID_RELATION:
+            raise _invalid_relation(result.text_content)
         if result.is_error:
             raise HTTPException(status_code=400, detail=result.text_content)
 
     updated = await deps.db.get_task(task_id)
     await emit_task_event(updated, "updated")
+    await pull_requests.task_changed(updated)
     # ``task_id``/``updated`` are kept for existing callers; ``task`` is the
     # full post-write row so an optimistic client can reconcile without a
     # follow-up GET.

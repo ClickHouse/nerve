@@ -279,7 +279,13 @@ class TaskStore:
             f"SELECT {_TASK_COLUMNS} FROM tasks t WHERE t.id = ?", (task_id,),
         ) as cursor:
             row = await cursor.fetchone()
-        return (await self._with_pull_requests([dict(row)]))[0] if row else None
+        return (await self._complete([dict(row)]))[0] if row else None
+
+    async def _complete(self, rows: list[dict]) -> list[dict]:
+        """Add to task rows what is in other tables: the pull requests, the
+        count of the sub-tasks and the waits. The number of queries does not
+        depend on the number of rows."""
+        return await self._with_relations(await self._with_pull_requests(rows))
 
     # ── Sessions of a task (created, implemented, updated) ───────────────
 
@@ -346,7 +352,7 @@ class TaskStore:
             rows = [dict(row) async for row in cursor]
         for row in rows:
             row["relation"] = SESSION_RELATIONS[row.pop("rank")]
-        return await self._with_pull_requests(rows)
+        return await self._complete(rows)
 
     # ── Status history (task_events) ─────────────────────────────────────
 
@@ -698,7 +704,7 @@ class TaskStore:
                 f"SELECT {_TASK_COLUMNS} FROM tasks t WHERE t.id = ?", (task_id,),
             ) as cursor:
                 moved = await cursor.fetchone()
-            return (await self._with_pull_requests([dict(moved)]))[0] if moved else None
+            return (await self._complete([dict(moved)]))[0] if moved else None
 
     # Supported sort keys → ORDER BY clause. Keep deterministic with a
     # secondary key so equal timestamps don't flicker between pages.
@@ -744,7 +750,7 @@ class TaskStore:
             tuple(params),
         ) as cursor:
             rows = [dict(row) async for row in cursor]
-        return await self._with_pull_requests(rows)
+        return await self._complete(rows)
 
     async def count_tasks(
         self,
@@ -994,7 +1000,7 @@ class TaskStore:
             ) as cursor:
                 _add([dict(row) async for row in cursor])
 
-        return await self._with_pull_requests(results[:limit])
+        return await self._complete(results[:limit])
 
     @staticmethod
     def _row_matches_filters(row: dict, status: str | None, tag: str | None) -> bool:

@@ -36,6 +36,7 @@ from nerve.agent.tools.schemas import (
 from nerve.config import ensure_path_not_tracked_config, get_config
 from nerve.db.plans import CLOSED_WITH_TASK
 from nerve.db.task_links import BY_TOOL, CLOSES, MAX_TASK_LINKS, RELATED
+from nerve.db.task_relations import NEW_TASK, RelationRefused, wait_name
 from nerve.db.tasks import KEEP
 from nerve.db.task_statuses import (
     DEFAULT_STATUS,
@@ -157,8 +158,8 @@ def _revision_conflict(
 # strips it so a read-edit-write round trip cannot persist it.
 _REVISION_TRAILER_RE = re.compile(r"^<!-- nerve: revision=\d+[^\n]*-->[ \t]*(?:\n|\Z)", re.MULTILINE)
 
-# task_read shows the task's pull requests and its comments between these lines,
-# and task_write strips both blocks for the same reason as the revision trailer.
+# task_read shows the task's pull requests, its relations and its comments between
+# these lines, and task_write strips the blocks for the same reason as the revision trailer.
 # Each comment line is indented, and so is each file line that starts with
 # ``<!-- nerve:`` (_FILE_MARKER_LINE_RE), so in task_read's output only Nerve's
 # own lines start with a marker. A file cannot fake a block or lose content to
@@ -168,10 +169,15 @@ _COMMENTS_START = "<!-- nerve: comments (index metadata, not file content) -->"
 _COMMENTS_END = "<!-- nerve: end of comments -->"
 _PULLS_START = "<!-- nerve: pull requests (index metadata, not file content) -->"
 _PULLS_END = "<!-- nerve: end of pull requests -->"
+_RELATIONS_START = "<!-- nerve: relations (index metadata, not file content) -->"
+_RELATIONS_END = "<!-- nerve: end of relations -->"
 _BLOCKS_RE = re.compile(
     "|".join(
         rf"^{re.escape(start)}\n.*?^{re.escape(end)}[ \t]*(?:\n|\Z)"
-        for start, end in ((_PULLS_START, _PULLS_END), (_COMMENTS_START, _COMMENTS_END))
+        for start, end in (
+            (_PULLS_START, _PULLS_END), (_RELATIONS_START, _RELATIONS_END),
+            (_COMMENTS_START, _COMMENTS_END),
+        )
     ),
     re.MULTILINE | re.DOTALL,
 )
@@ -240,15 +246,16 @@ async def _emit_task_event(ctx: ToolContext, task_id: str, event: str) -> None:
     the broadcast always carries what actually landed in the database —
     including the columns the handler never touched (``position``, the
     refreshed ``updated_at``). A rule that moves a task puts ``move`` into
-    the context (:mod:`nerve.tasks.moves`).
+    the context (:mod:`nerve.tasks.moves`). The reader then does what the
+    change means for the parent and for the tasks that wait for this one.
     """
     if not ctx.db:
         return
     from nerve.agent.streaming import emit_task_event
 
-    await emit_task_event(
-        await ctx.db.get_task(task_id), event, ctx.runtime_metadata.get("move"),
-    )
+    task = await ctx.db.get_task(task_id)
+    await emit_task_event(task, event, ctx.runtime_metadata.get("move"))
+    await pull_requests.task_changed(task)
 
 
 # How many suffixed IDs a single base may spawn before task_create gives up.
@@ -569,7 +576,11 @@ async def task_list_handler(ctx: ToolContext, args: dict) -> ToolResult:
     for t in tasks:
         tags_str = f" [{t['tags']}]" if t.get("tags") else ""
         deadline_str = f" (due: {t['deadline']})" if t.get("deadline") else ""
-        lines.append(f"- [{t['status']}]{tags_str} {t['title']}{deadline_str} — {t['id']}")
+        waits = ", ".join(map(wait_name, t["waits_for"]))
+        waits_str = f" (waits for {waits})" if waits else ""
+        lines.append(
+            f"- [{t['status']}]{tags_str} {t['title']}{deadline_str}{waits_str} — {t['id']}"
+        )
 
     return ToolResult.text("\n".join(lines))
 
@@ -817,6 +828,7 @@ async def task_read_handler(ctx: ToolContext, args: dict) -> ToolResult:
                     if task.get("comment_count") else ""
                 )
                 links = _format_links(await ctx.db.list_task_links(task_id))
+                links += _format_relations(await ctx.db.get_task_family(task_id), task)
                 # The adapters drop ``structured``, so the text carries it too.
                 sep = "" if content.endswith("\n") else "\n"
                 return ToolResult.text(
@@ -842,6 +854,16 @@ def _format_links(links: list[dict]) -> str:
         lines.append(f"- {pull_name(link['url'])}: {state}{role}")
     lines.append(_PULLS_END)
     return "\n".join(lines) + "\n"
+
+
+def _format_relations(family: dict, task: dict) -> str:
+    """The block of task_read with the parent, the sub-tasks and the waits."""
+    lines = [f"- Parent: {family['parent']['id']}"] if family["parent"] else []
+    lines += [f"- Sub-task: {sub['id']} [{sub['status']}]" for sub in family["subtasks"]]
+    lines += [f"- Waits for: {wait_name(wait)}" for wait in task["waits_for"]]
+    if not lines:
+        return ""
+    return "\n".join([_RELATIONS_START, "## Relations", *lines, _RELATIONS_END]) + "\n"
 
 
 async def _format_comments(ctx: ToolContext, task: dict) -> str:
@@ -1396,13 +1418,14 @@ def _wanted_roles(raw: str) -> dict[str, str]:
 
 
 async def _refuse_links(ctx: ToolContext, args: dict, roles: dict[str, str]) -> str | None:
-    """Why the links cannot be set, or ``None``. Checked before the call writes anything."""
+    """Why the links cannot be set, or ``None``. Checked before the call writes
+    anything. Also compares the revision for the relations."""
     task = await ctx.db.get_task(args["task_id"])
     if task is None:
         return None  # the handler says so
     expected = _expect_revision(args)
     if expected is not None and expected != task["revision"]:
-        # A link does not write the row, so the handler would not compare it.
+        # The handler compares it only when it writes the row.
         return _revision_conflict(task["id"], expected).text_content
     stored = {link["url"].lower() for link in await ctx.db.list_task_links(task["id"])}
     if len(stored | {url.lower() for url in roles}) > MAX_TASK_LINKS:
@@ -1413,12 +1436,65 @@ async def _refuse_links(ctx: ToolContext, args: dict, roles: dict[str, str]) -> 
     return None
 
 
+# ``structured["reason"]`` of a refused parent or wait, for the routes.
+INVALID_RELATION = "invalid_relation"
+
+
+def _wanted_relations(args: dict) -> dict:
+    """The arguments ``parent`` and ``waits_for`` of a call that has them."""
+    return {key: args[key] for key in ("parent", "waits_for") if args.get(key) is not None}
+
+
+async def _set_relations(
+    ctx: ToolContext, task_id: str, result: ToolResult, relations: dict,
+) -> ToolResult:
+    """Write the parent and the waits of a call that succeeded, and name them in
+    its result. A dry run has checked them before, so a refusal here means that
+    another task changed in between."""
+    if not relations:
+        return result
+    try:
+        change = await ctx.db.set_task_relations(
+            task_id, **relations, session_id=ctx.session_id, attribution=ctx.attribution,
+        )
+    except RelationRefused as e:
+        return ToolResult.text(
+            f"{result.text_content}\nBut its parent and its waits were not changed: {e}",
+            structured={**(result.structured or {}), "reason": INVALID_RELATION}, is_error=True,
+        )
+    if change is None:
+        return result
+    await _emit_task_event(ctx, task_id, "updated")
+    pull_requests.wake(
+        filter(PULL_URL.fullmatch, change["added"]), filter(None, [change["old_parent"]]),
+    )
+    task = await ctx.db.get_task(task_id)
+    lines = [result.text_content]
+    if "parent" in relations:
+        lines.append(f"Parent: {task['parent_id'] or 'none'}.")
+    if "waits_for" in relations:
+        lines.append(f"Waits for: {', '.join(map(wait_name, task['waits_for'])) or 'nothing'}.")
+    if change["added"]:
+        lines.append("When all of it is over, Nerve wakes this chat, or tells the user if it cannot.")
+    return ToolResult.text("\n".join(lines), structured=result.structured)
+
+
 async def _task_create_tool(ctx: ToolContext, args: dict) -> ToolResult:
     started = datetime.now(timezone.utc).isoformat()
+    relations = {key: value for key, value in _wanted_relations(args).items() if value}
+    if ctx.db and relations:
+        try:
+            await ctx.db.set_task_relations(NEW_TASK, **relations, dry_run=True)
+        except RelationRefused as e:
+            return ToolResult.text(
+                f"Task NOT created: {e}",
+                structured={"created": False, "reason": INVALID_RELATION},
+            )
     result = await task_create_handler(ctx, args)
     outcome = result.structured or {}
     if not ctx.db or not outcome.get("created"):
         return result
+    result = await _set_relations(ctx, outcome["task_id"], result, relations)
     texts = {"source": args.get("source_url") or ""}
     if outcome["status"] == PR_OPEN_STATUS:  # its text names the pull requests it waits for
         texts["note"] = args.get("content") or ""
@@ -1430,11 +1506,17 @@ async def _task_create_tool(ctx: ToolContext, args: dict) -> ToolResult:
 async def _task_update_tool(ctx: ToolContext, args: dict) -> ToolResult:
     async with task_mutation(args["task_id"]):
         started = datetime.now(timezone.utc).isoformat()
-        roles = {}
-        if ctx.db and args.get("pull_requests"):
+        roles, relations = {}, _wanted_relations(args)
+        if ctx.db and (args.get("pull_requests") or relations):
             try:
-                roles = _wanted_roles(args["pull_requests"])
+                roles = _wanted_roles(args.get("pull_requests") or "")
                 refusal = await _refuse_links(ctx, args, roles)
+                if not refusal and relations:
+                    await ctx.db.set_task_relations(args["task_id"], **relations, dry_run=True)
+            except RelationRefused as e:
+                return ToolResult.text(
+                    str(e), structured={"reason": INVALID_RELATION}, is_error=True,
+                )
             except ValueError as e:
                 refusal = str(e)
             if refusal:
@@ -1442,6 +1524,7 @@ async def _task_update_tool(ctx: ToolContext, args: dict) -> ToolResult:
         result = await task_update_handler(ctx, args)
         if not ctx.db or result.is_error:
             return result
+        result = await _set_relations(ctx, args["task_id"], result, relations)
         return await _link_found(
             ctx, args["task_id"], result, started,
             texts={"note": args.get("note") or ""}, roles=roles,

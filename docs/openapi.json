@@ -9604,7 +9604,7 @@
         "type": "object"
       },
       "Task": {
-        "description": "The row of a task. The text is only in ``TaskDetail``.\n\n``pull_requests`` are the ones that the task ends with, by number.",
+        "description": "The row of a task. The text is only in ``TaskDetail``.\n\n``pull_requests`` are the ones that the task ends with, by number.\n``waits_for`` has the waits that are not over, the oldest first.",
         "properties": {
           "comment_count": {
             "title": "Comment Count",
@@ -9670,6 +9670,17 @@
             ],
             "title": "Last Reminded At"
           },
+          "parent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Id"
+          },
           "position": {
             "title": "Position",
             "type": "number"
@@ -9711,6 +9722,14 @@
             "title": "Status",
             "type": "string"
           },
+          "subtasks_done": {
+            "title": "Subtasks Done",
+            "type": "integer"
+          },
+          "subtasks_total": {
+            "title": "Subtasks Total",
+            "type": "integer"
+          },
           "tags": {
             "title": "Tags",
             "type": "string"
@@ -9722,6 +9741,20 @@
           "updated_at": {
             "title": "Updated At",
             "type": "string"
+          },
+          "waits_for": {
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/TaskWait"
+                },
+                {
+                  "$ref": "#/components/schemas/TaskPullRequestWait"
+                }
+              ]
+            },
+            "title": "Waits For",
+            "type": "array"
           }
         },
         "required": [
@@ -9742,7 +9775,11 @@
           "comment_count",
           "created_session_id",
           "created_session_title",
-          "pull_requests"
+          "pull_requests",
+          "parent_id",
+          "subtasks_done",
+          "subtasks_total",
+          "waits_for"
         ],
         "title": "Task",
         "type": "object"
@@ -9945,6 +9982,11 @@
             "title": "Deadline",
             "type": "string"
           },
+          "parent": {
+            "default": "",
+            "title": "Parent",
+            "type": "string"
+          },
           "source": {
             "default": "manual",
             "title": "Source",
@@ -9968,6 +10010,14 @@
           "title": {
             "title": "Title",
             "type": "string"
+          },
+          "waits_for": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Waits For",
+            "type": "array"
           }
         },
         "required": [
@@ -10089,6 +10139,27 @@
             "title": "Links",
             "type": "array"
           },
+          "parent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TaskRelative"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "parent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Id"
+          },
           "position": {
             "title": "Position",
             "type": "number"
@@ -10137,6 +10208,21 @@
             "title": "Status",
             "type": "string"
           },
+          "subtasks": {
+            "items": {
+              "$ref": "#/components/schemas/TaskRelative"
+            },
+            "title": "Subtasks",
+            "type": "array"
+          },
+          "subtasks_done": {
+            "title": "Subtasks Done",
+            "type": "integer"
+          },
+          "subtasks_total": {
+            "title": "Subtasks Total",
+            "type": "integer"
+          },
           "tags": {
             "title": "Tags",
             "type": "string"
@@ -10148,6 +10234,20 @@
           "updated_at": {
             "title": "Updated At",
             "type": "string"
+          },
+          "waits_for": {
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/TaskWait"
+                },
+                {
+                  "$ref": "#/components/schemas/TaskPullRequestWait"
+                }
+              ]
+            },
+            "title": "Waits For",
+            "type": "array"
           }
         },
         "required": [
@@ -10169,9 +10269,15 @@
           "created_session_id",
           "created_session_title",
           "pull_requests",
+          "parent_id",
+          "subtasks_done",
+          "subtasks_total",
+          "waits_for",
           "content",
           "sessions",
           "links",
+          "parent",
+          "subtasks",
           "created_by_actor_id"
         ],
         "title": "TaskDetail",
@@ -10544,6 +10650,71 @@
         "title": "TaskPullRequest",
         "type": "object"
       },
+      "TaskPullRequestWait": {
+        "description": "The task waits for the merge of a pull request.",
+        "properties": {
+          "number": {
+            "title": "Number",
+            "type": "integer"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "draft",
+                  "open",
+                  "merged",
+                  "closed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "State"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "repo",
+          "number",
+          "state"
+        ],
+        "title": "TaskPullRequestWait",
+        "type": "object"
+      },
+      "TaskRelative": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "status"
+        ],
+        "title": "TaskRelative",
+        "type": "object"
+      },
       "TaskSession": {
         "properties": {
           "id": {
@@ -10745,7 +10916,7 @@
         "type": "object"
       },
       "TaskUpdateRequest": {
-        "description": "Partial task edit.\n\n``deadline`` and ``tags`` are ``None``-by-default rather than\n``\"\"``-by-default: the handler reads them by *presence*, so omitting\nthe key leaves the field alone while sending an empty string clears\nit. The remaining fields keep truthiness semantics \u2014 there is no\nmeaningful \"clear\" for a title, a status, or an appended note.\n\nWith ``expect_revision``, the edit is written only while the row still\nhas that ``revision``.",
+        "description": "Partial task edit.\n\n``deadline`` and ``tags`` are ``None``-by-default rather than\n``\"\"``-by-default: the handler reads them by *presence*, so omitting\nthe key leaves the field alone while sending an empty string clears\nit. The remaining fields keep truthiness semantics \u2014 there is no\nmeaningful \"clear\" for a title, a status, or an appended note.\n``parent`` and ``waits_for`` are read by presence too: ``\"\"`` removes the\nparent, and ``waits_for`` is the full list.\n\nWith ``expect_revision``, the edit is written only while the row still\nhas that ``revision``.",
         "properties": {
           "content": {
             "default": "",
@@ -10779,6 +10950,17 @@
             "title": "Note",
             "type": "string"
           },
+          "parent": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent"
+          },
           "status": {
             "default": "",
             "title": "Status",
@@ -10799,6 +10981,20 @@
             "default": "",
             "title": "Title",
             "type": "string"
+          },
+          "waits_for": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Waits For"
           }
         },
         "title": "TaskUpdateRequest",
@@ -10871,6 +11067,25 @@
           "task"
         ],
         "title": "TaskUpdatedEvent",
+        "type": "object"
+      },
+      "TaskWait": {
+        "description": "The task waits for another task to be done.",
+        "properties": {
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task_id",
+          "title"
+        ],
+        "title": "TaskWait",
         "type": "object"
       },
       "ThinkingEvent": {
