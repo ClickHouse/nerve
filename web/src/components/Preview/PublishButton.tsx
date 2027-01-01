@@ -16,6 +16,9 @@ export const MAX_TITLE_CHARS = 200;
 export const BEFORE_TEXT = 'Only members of this agent will see it. You can share it with everyone in your tenant later.';
 export const AFTER_TEXT = 'Only members of this agent can see it. To share it with everyone in your tenant, open it and select Share.';
 
+/** The artifact of the path takes no new version. */
+export const NEW_LINK_TEXT = `This publishes it at a new link. ${BEFORE_TEXT}`;
+
 /** The earlier artifact of the path could not be read. A publish is still possible. */
 export const UNKNOWN_TEXT = 'Could not check if this was published before. A publish now can get a new link.';
 
@@ -34,7 +37,8 @@ function failureText(e: unknown): string {
  * through the runtime (`POST /api/artifacts/publish`), which runs the code of
  * the tool `publish_artifact` with the person as the actor. When the path has
  * an artifact, from this tab or from an earlier publish of the agent
- * (`GET /api/artifacts`), the publish is a new version of it.
+ * (`GET /api/artifacts`), the publish is a new version of it. Each opening
+ * of the dialog asks again.
  */
 export function PublishButton({ path, disabled }: { path: string; disabled: boolean }) {
   const enabled = useArtifactStore(s => s.publish);
@@ -45,8 +49,11 @@ export function PublishButton({ path, disabled }: { path: string; disabled: bool
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [published, setPublished] = useState<PublishedArtifact | null>(null);
+  const [newLink, setNewLink] = useState(false);
   const [done, setDone] = useState(false);
   const [copied, setCopied] = useState<boolean | null>(null);
+  const titleTyped = useRef(false);
+  const openings = useRef(0);
   const copiedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fieldId = useId();
 
@@ -57,23 +64,21 @@ export function PublishButton({ path, disabled }: { path: string; disabled: bool
   if (!enabled || !hosted) return null;
 
   const start = async () => {
+    const opening = ++openings.current;
     setError(null);
     setDone(false);
     setCopied(null);
+    setNewLink(false);
     setOpen(true);
-    if (published) return;
     setLooking(true);
-    try {
-      const [artifact] = (await api.listArtifacts(path)).artifacts;
-      if (artifact) {
-        setPublished(artifact);
-        setTitle(artifact.title);
-      }
-    } catch {
-      setError(UNKNOWN_TEXT);
-    } finally {
-      setLooking(false);
-    }
+    const artifacts = await api.listArtifacts(path).then(list => list.artifacts, () => null);
+    // The answer of an earlier opening can come later. Only the last opening counts.
+    if (opening !== openings.current) return;
+    const newest = artifacts?.[0] ?? null;
+    setPublished(newest);
+    if (!artifacts) setError(UNKNOWN_TEXT);
+    else if (!titleTyped.current) setTitle(newest?.title ?? defaultTitle(path));
+    setLooking(false);
   };
 
   const close = () => {
@@ -91,9 +96,14 @@ export function PublishButton({ path, disabled }: { path: string; disabled: bool
       setDone(true);
     } catch (e) {
       setError(failureText(e));
-      // The platform does not know the artifact: the next publish makes a new
-      // one. With 422, the same code says that the path does not exist.
-      if (e instanceof ApiError && e.status === 404 && apiErrorCode(e) === 'not_found') setPublished(null);
+      // The platform does not know the artifact, or it takes no more versions:
+      // the next publish makes a new one. With 422, not_found says that the
+      // path does not exist.
+      const code = apiErrorCode(e);
+      if (code === 'limit_version_count' || (code === 'not_found' && e instanceof ApiError && e.status === 404)) {
+        setPublished(null);
+        setNewLink(true);
+      }
     } finally {
       setBusy(false);
     }
@@ -176,7 +186,10 @@ export function PublishButton({ path, disabled }: { path: string; disabled: bool
                 id={fieldId}
                 value={title}
                 maxLength={MAX_TITLE_CHARS}
-                onChange={(event) => setTitle(event.target.value)}
+                onChange={(event) => {
+                  titleTyped.current = true;
+                  setTitle(event.target.value);
+                }}
                 disabled={busy || looking}
               />
             </div>
@@ -184,7 +197,7 @@ export function PublishButton({ path, disabled }: { path: string; disabled: bool
               {looking && 'Checking for an earlier version...'}
               {!looking && (published
                 ? `This publishes a new version of ${published.title} at the same link.`
-                : BEFORE_TEXT)}
+                : newLink ? NEW_LINK_TEXT : BEFORE_TEXT)}
             </p>
             {error && <p role="alert" className="text-error">{error}</p>}
           </form>

@@ -407,10 +407,11 @@ the folder or file to start with). **Publish** sends
 who clicks: the person is the publisher. The dialog then shows the version
 and the viewer address, with **Open** (a new tab). The next publish of the
 same file or folder is a new version of the same artifact, at the same
-address, also after a reload or when the agent made the first version: the
-dialog reads the artifact of the path from `GET /api/artifacts` and starts
-with its title. When the platform does not know that artifact any more, the
-dialog says so, and **Publish** then makes a new one. A
+address, also after a reload or when the agent made the first version: each
+time it opens, the dialog reads the newest artifact of the path from
+`GET /api/artifacts` and starts with its title. When the platform does not know
+that artifact any more, or the artifact takes no more versions, the dialog says
+so, and **Publish** then makes a new one at a new link. A
 refusal shows its sentence, for example "Agents with restricted internet
 access cannot publish artifacts.".
 
