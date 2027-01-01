@@ -690,7 +690,7 @@ export interface TaskEvent {
   /** null on the row recording the task's creation. */
   from_status: string | null;
   to_status: string;
-  /** Origin of the change: `web`, a session id, `system` or `backfill`. */
+  /** Origin of the change: `web`, a session id, `rule:<name>`, `system` or `backfill`. */
   actor: string;
   /** Who made the change. `null` on rows written before it was recorded. */
   actor_id: string | null;

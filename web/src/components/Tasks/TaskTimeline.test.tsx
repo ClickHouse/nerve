@@ -80,6 +80,34 @@ describe('TaskTimeline attribution', () => {
     expect(screen.queryByText(/sess-1/)).toBeNull();
   });
 
+  it('says why a rule moved the task', async () => {
+    const bySystem = { actor_id: SYSTEM, caused_by_actor_id: SYSTEM };
+    listTaskEvents.mockResolvedValue({
+      events: [
+        event({ to_status: 'pr_open', actor: 'rule:pull_request_opened', ...bySystem }),
+        event({ to_status: 'done', actor: 'rule:pull_requests_merged', ...bySystem }),
+      ],
+    });
+    render(<TaskTimeline taskId="t1" currentStatus="done" />);
+
+    expect(await screen.findByText(/A pull request is open/)).toBeInTheDocument();
+    expect(screen.getByText(/All pull requests are merged/)).toBeInTheDocument();
+    await waitFor(() => expect(attributions()).toEqual(['Nerve', 'Nerve']));
+    expect(screen.queryByText(/rule:/)).toBeNull();
+  });
+
+  it('reads the history again when the status changes', async () => {
+    listTaskEvents.mockResolvedValue({ events: [event({ to_status: 'pr_open' })] });
+    const { rerender } = render(<TaskTimeline taskId="t1" currentStatus="pr_open" />);
+    await screen.findByText(/web/);
+
+    listTaskEvents.mockResolvedValue({
+      events: [event({ to_status: 'done', actor: 'rule:pull_requests_merged' })],
+    });
+    rerender(<TaskTimeline taskId="t1" currentStatus="done" />);
+    expect(await screen.findByText(/All pull requests are merged/)).toBeInTheDocument();
+  });
+
   it('keeps the origin text for rows without an actor id', async () => {
     listTaskEvents.mockResolvedValue({
       events: [

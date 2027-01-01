@@ -98,6 +98,8 @@ export type WSMessage =
       type: 'task_updated'; session_id: null;
       event: 'created' | 'updated' | 'moved' | 'done' | 'commented' | 'comment_deleted';
       task: Task;
+      /** A rule moved the task. A `PATCH` with `from_status` undoes it. */
+      move?: { rule: 'pull_request_opened' | 'pull_requests_merged'; from_status: string };
     }
   | { type: 'wakeup'; session_id: string }
   // `triggers` names the agents whose settling started the turn (`more` counts the rest).
