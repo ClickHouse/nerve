@@ -155,6 +155,22 @@ function withTaskAt(lanes: Lane[], task: Task, intent: MoveIntent): Lane[] {
  */
 let visit = 0;
 
+/** The board loads for an event now. `again`: another event came since. */
+let eventLoad: { again: boolean } | null = null;
+
+/** Loads the board for events. Many come together, and two loads are enough for all. */
+async function loadBoardForEvent(load: () => Promise<void>): Promise<void> {
+  if (eventLoad) {
+    eventLoad.again = true;
+    return;
+  }
+  do {
+    eventLoad = { again: false };
+    await load();
+  } while (eventLoad.again);
+  eventLoad = null;
+}
+
 export const useTaskStore = create<TaskState>((set, get) => ({
   tasks: [],
   filter: '',
@@ -353,7 +369,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     if (!target) {
       // A status this board doesn't know about yet (someone just created
       // one). A full reload is the only way to get its lane.
-      void get().loadBoard({ quiet: true });
+      void loadBoardForEvent(() => get().loadBoard({ quiet: true }));
       return;
     }
 
@@ -368,7 +384,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
       !currentLane &&
       (tagFilter || searchQuery.trim() || target.tasks.length < target.total)
     ) {
-      void get().loadBoard({ quiet: true });
+      void loadBoardForEvent(() => get().loadBoard({ quiet: true }));
       return;
     }
 

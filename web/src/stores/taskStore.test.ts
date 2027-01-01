@@ -271,6 +271,29 @@ describe('handleTaskEvent', () => {
     expect(laneTotal('pending')).toBe(40);
   });
 
+  it('loads the board two times for many events that come together', async () => {
+    useTaskStore.setState({ tagFilter: 'urgent' });
+    const answers: (() => void)[] = [];
+    const lanes = useTaskStore.getState().lanes;
+    vi.mocked(api.getTaskBoard).mockImplementation(() => new Promise((resolve) => {
+      answers.push(() => resolve({ statuses: [], lanes, status_since: {} }));
+    }));
+
+    for (const id of ['k', 'l', 'm']) useTaskStore.getState().handleTaskEvent(task(id));
+    expect(answers).toHaveLength(1);
+    answers[0]();
+    // The events that came during the first load need one more.
+    await vi.waitFor(() => expect(answers).toHaveLength(2));
+    answers[1]();
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(answers).toHaveLength(2);
+
+    useTaskStore.getState().handleTaskEvent(task('n'));
+    expect(answers).toHaveLength(3);
+    answers[2]();
+    await new Promise((resolve) => setTimeout(resolve));
+  });
+
   it('reloads instead of showing a card the tag filter excludes', () => {
     // The lanes on screen are the filtered set, so a task that is missing
     // from them may simply not match. Inserting it puts a card on the board
