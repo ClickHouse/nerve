@@ -22,7 +22,8 @@ import { isLibraryOfferTool } from './tools/libraryInstall';
  * (`ask_user`, `AskUserQuestion`, `ask_form`), an offer of library skills
  * (`library_offer_install`), the plan decision
  * (`ExitPlanMode`), a plan that the agent proposes or revises
- * (`plan_propose`, `plan_update`), a file that the agent sends (`send_file`),
+ * (`plan_propose`, `plan_update`), a file or image that the agent sends
+ * (`send_file`, `send_image`),
  * or the live card of a workflow run. Only the first call for a run in a
  * message shows that card; later calls for the run show a compact row, which
  * a burst can hold.
@@ -38,7 +39,8 @@ export function isPinnedCall(
   if (mcpApps && block.mcpApp) return true;
   if (block.tool === 'AskUserQuestion' || block.tool === 'ExitPlanMode') return true;
   const baseName = toolBaseName(block.tool);
-  if (isAskFormTool(block.tool) || baseName === 'ask_user' || baseName === 'send_file') return true;
+  if (isAskFormTool(block.tool) || baseName === 'ask_user' || baseName === 'send_file'
+    || baseName === 'send_image') return true;
   if (isLibraryOfferTool(block.tool)) return true;
   if (isPublishArtifactTool(block.tool)) return true;
   if (baseName === 'plan_propose' || baseName === 'plan_update') return true;

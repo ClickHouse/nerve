@@ -28,6 +28,7 @@ from zoneinfo import ZoneInfo
 
 from telegram import ForceReply, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatAction, ParseMode
+from telegram.error import BadRequest, NetworkError
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, MessageHandler, MessageReactionHandler, filters
 
 from nerve import notes
@@ -43,6 +44,7 @@ from nerve.channels.base import (
     BaseChannel,
     ChannelCapability,
     ChannelConstraints,
+    DeliveryUnconfirmed,
     InboundMessage,
     ObservedMessage,
     OutboundMessage,
@@ -990,6 +992,7 @@ class TelegramChannel(BaseChannel):
             | ChannelCapability.TYPING_INDICATOR
             | ChannelCapability.REACTIONS
             | ChannelCapability.SEND_FILES
+            | ChannelCapability.SEND_IMAGES
         )
         if self.config.telegram.stream_mode == "partial":
             caps |= ChannelCapability.STREAMING
@@ -1536,6 +1539,81 @@ class TelegramChannel(BaseChannel):
         except Exception as e:
             logger.warning("send_file: send_document failed for %s: %s", target, e)
             return False
+
+    # ------------------------------------------------------------------ #
+    #  Images: deliver an image inline via send_photo                     #
+    # ------------------------------------------------------------------ #
+
+    async def send_image(
+        self, target: str, *, file_path: str = "", url: str = "", caption: str = "",
+        session_id: str | None = None,
+    ) -> bool:
+        """Send an image to a Telegram chat as an inline photo.
+
+        Exactly one of *file_path* (local path) or *url* (remote URL)
+        must be provided.  Telegram accepts JPEG, PNG, GIF (non-animated),
+        BMP, TIFF, and WebP; photos up to 10 MiB, dimensions up to
+        10 000 px total (width + height).  Captions are capped at 1024
+        characters by the Telegram API. A reply to the photo routes to
+        ``session_id`` (see ``_record_reply_route``), as for ``send_file``.
+
+        A refused HTML caption (a parse error, or too long after conversion)
+        is sent again once as plain text. Any other refusal returns False.
+        A timeout or a dropped connection raises :class:`DeliveryUnconfirmed`:
+        the photo may be in the chat, so it is neither sent again nor sent
+        as a file.
+        """
+        if self._app is None:
+            return False
+
+        photo: Path | str
+        if file_path:
+            photo = Path(file_path)
+            if not photo.is_file():
+                return False
+        elif url:
+            photo = url
+        else:
+            return False
+
+        # Convert markdown caption to Telegram HTML, same as send().
+        html_caption = _md_to_tg_html(caption) if caption else None
+        try:
+            chat_id = int(target)
+        except (TypeError, ValueError):
+            return False
+        try:
+            try:
+                sent = await self._app.bot.send_photo(
+                    chat_id=chat_id,
+                    photo=photo,
+                    caption=html_caption,
+                    parse_mode=ParseMode.HTML if html_caption else None,
+                )
+            except BadRequest:
+                if not html_caption:
+                    raise
+                # The HTML caption was refused: send it as plain text.
+                sent = await self._app.bot.send_photo(
+                    chat_id=chat_id,
+                    photo=photo,
+                    caption=caption[:1024],
+                )
+        except BadRequest as e:
+            logger.warning("send_image: Telegram refused the photo for %s: %s", target, e)
+            return False
+        except NetworkError as e:
+            # BadRequest is a NetworkError too; it is handled above. What is
+            # left (a timeout, a dropped connection) may come after Telegram
+            # took the photo.
+            logger.warning("send_image: no answer from Telegram for %s: %s", target, e)
+            raise DeliveryUnconfirmed(f"no answer from Telegram: {e}") from e
+        except Exception as e:
+            logger.warning("send_image: send_photo failed for %s: %s", target, e)
+            return False
+        if session_id and sent is not None:
+            await self._record_reply_route(sent.message_id, chat_id, session_id)
+        return True
 
     # ------------------------------------------------------------------ #
     #  Message cache (for reaction context)                                #

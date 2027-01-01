@@ -1,5 +1,5 @@
 """Notification tool handlers — notify, ask_user, propose_action, react,
-no_reply, send_sticker, send_file, send_channel_message,
+no_reply, send_sticker, send_file, send_image, send_channel_message,
 list_channel_conversations, read_channel_messages, read_channel_file,
 delete_channel_message.
 
@@ -56,6 +56,7 @@ from nerve.agent.tools.schemas import (
     READ_MESSAGES_DEFAULT,
     SEND_CHANNEL_MESSAGE_SCHEMA,
     SEND_FILE_SCHEMA,
+    SEND_IMAGE_SCHEMA,
     SEND_STICKER_SCHEMA,
 )
 from nerve.skills.install_offers import TARGET_KIND as INSTALL_OFFER_KIND
@@ -635,6 +636,139 @@ async def send_channel_message_handler(ctx: ToolContext, args: dict) -> ToolResu
     )
 
 
+async def _web_copy(ctx: ToolContext, asked: str) -> str | None:
+    """The URL of the copy of a sent image that the web UI shows, or None.
+
+    It is the copy that send_file keeps
+    (:func:`~nerve.channels.uploads.keep_sent_copy`), under the same rules:
+    only of a file that the download route serves (``files.exclude`` hides
+    the rest), up to its size limit, one copy of the same bytes in a
+    session, and the oldest copies go when all of them pass their budget.
+    The web UI shows the copy, not the file: an image sent from ``tmp/`` and
+    deleted later still shows when the chat is read again, and the session's
+    uploads go when the session does. Any session can be read in the web UI,
+    whichever channel it runs on, so the copy is kept for every channel.
+    """
+    from nerve.channels.uploads import keep_sent_copy
+
+    config = ctx.config if ctx.config is not None else getattr(ctx.engine, "config", None)
+    if not ctx.workspace or config is None:
+        return None
+    db = ctx.db if ctx.db is not None else getattr(ctx.engine, "db", None)
+    copy_id = await keep_sent_copy(db, ctx.workspace, ctx.session_id, asked, config.files.patterns)
+    return f"/api/files/uploads/{copy_id}" if copy_id else None
+
+
+# Control characters (C0, DEL and C1, which holds NEL) and the line and
+# paragraph separators: each can end a line for some reader of the result.
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+
+
+def _has_control_chars(value: str) -> bool:
+    """True for a newline or another control character, which no file name
+    or address the tool sends needs, and which would let a name pass for a
+    line of the result. The web card's reader ends a line at U+2028 and
+    U+2029 as well."""
+    return _CONTROL_CHARS.search(value) is not None
+
+
+async def send_image_handler(ctx: ToolContext, args: dict) -> ToolResult:
+    """Send an image inline via the channel router.
+
+    Accepts either a local *file_path* (workspace-contained) or a remote
+    *url*.  An optional *caption* is forwarded to the channel.
+
+    A local image keeps the copy that send_file keeps in the session's
+    uploads (:func:`_web_copy`), and the result names the copy on a
+    ``web_url:`` line, which the web UI's card shows.
+    """
+    file_path = args.get("file_path", "")
+    url = args.get("url", "")
+    caption = args.get("caption", "")
+
+    if not file_path and not url:
+        return ToolResult.text("Error: provide either file_path or url.")
+    if file_path and url:
+        return ToolResult.text("Error: provide file_path or url, not both.")
+    if url and not url.lower().startswith(("https://", "http://")):
+        return ToolResult.text("Error: url must be an http(s) URL.")
+    if _has_control_chars(file_path) or _has_control_chars(url):
+        return ToolResult.text(
+            "Error: file_path and url must not contain a newline or another control character."
+        )
+
+    # Workspace containment for local files
+    web_url = None
+    if file_path:
+        resolved = Path(file_path).resolve()
+        if not resolved.is_file():
+            return ToolResult.text(f"Error: file not found: {file_path}")
+        if ctx.workspace:
+            try:
+                resolved.relative_to(ctx.workspace.resolve())
+            except ValueError:
+                return ToolResult.text("Error: file must be within the workspace.")
+        # The path as the download route is asked for it, as send_file does.
+        web_url = await _web_copy(ctx, file_path)
+        file_path = str(resolved)
+
+    from nerve.channels.base import DeliveryUnconfirmed
+
+    delivered = False
+    as_file = False
+    unconfirmed = ""
+    active_channel = None
+    if ctx.engine is not None:
+        try:
+            active_channel = ctx.engine.get_active_channel(ctx.session_id)
+            delivered = await ctx.engine.router.send_image(
+                ctx.session_id,
+                file_path=file_path,
+                url=url,
+                caption=caption,
+                channel=active_channel,
+            )
+            if not delivered and file_path and active_channel not in (None, "web"):
+                # The channel can't show it inline (Slack, a hosted channel)
+                # or refused it (a Telegram photo over 10 MB): send the file.
+                as_file = delivered = await ctx.engine.router.send_file(
+                    ctx.session_id, file_path, channel=active_channel,
+                )
+        except DeliveryUnconfirmed as e:
+            # The image may be in the chat: no file fallback, which could
+            # deliver it twice.
+            unconfirmed = e.reason
+        except Exception as e:
+            logger.error("send_image dispatch failed: %s", e)
+            delivered = False
+
+    source = Path(file_path).name if file_path else url
+    suffix = f"\nweb_url: {web_url}" if web_url else ""
+    if unconfirmed:
+        return ToolResult.text(
+            f"Image sent, but {active_channel} did not confirm it arrived ({unconfirmed}); "
+            f"do not send it again: {source}{suffix}"
+        )
+    if delivered:
+        how = "Image sent as a file" if as_file else "Image sent"
+        return ToolResult.text(f"{how}: {source}{suffix}")
+    if active_channel not in (None, "web"):
+        # The person is on that channel and got nothing: say so.
+        return ToolResult.text(
+            f"Error: the image could not be delivered on {active_channel}: {source}."
+            + (" The web UI shows it." if web_url else " Try send_file, or share a link.")
+            + suffix,
+        )
+    if web_url:
+        # No channel took it (a cron run, say), but the web UI shows the copy.
+        return ToolResult.text(f"Image shown in the web UI only: {source}{suffix}")
+
+    return ToolResult.text(
+        "Error: image delivery is not available on this channel. "
+        "Try send_file as a fallback, or open the web panel."
+    )
+
+
 # Why a channel that the agent knows can be missing from the list.
 UNLISTED_CHANNELS = (
     "A channel is not listed when the bot is not a member, when the channel is not in the "
@@ -1106,6 +1240,20 @@ READ_CHANNEL_FILE_SPEC = ToolSpec(
 )
 
 
+SEND_IMAGE_SPEC = ToolSpec(
+    name="send_image",
+    description=(
+        "Send an image to the user displayed inline in the chat. "
+        "On Telegram the image is delivered as a photo (not a document attachment). "
+        "Provide either a local file_path or a remote url, plus an optional caption. "
+        "Where the channel cannot show an image inline, a local image goes as a file instead. "
+        "Use this when you want to share a picture, screenshot, chart, or any visual content."
+    ),
+    input_schema=SEND_IMAGE_SCHEMA,
+    handler=send_image_handler,
+)
+
+
 NOTIFICATION_SPECS = [
     NOTIFY_SPEC,
     ASK_USER_SPEC,
@@ -1116,6 +1264,7 @@ NOTIFICATION_SPECS = [
     SEND_STICKER_SPEC,
     SEND_FILE_SPEC,
     SEND_CHANNEL_MESSAGE_SPEC,
+    SEND_IMAGE_SPEC,
     LIST_CHANNEL_CONVERSATIONS_SPEC,
     READ_CHANNEL_MESSAGES_SPEC,
     READ_CHANNEL_FILE_SPEC,

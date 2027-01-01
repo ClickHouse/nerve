@@ -43,7 +43,8 @@ export {
 // The rendered code blocks' figure toolbar and full-size view (Chat/rich).
 export { CodeXml, ZoomIn, ZoomOut } from 'lucide-react';
 
-// An image of rendered markdown that is not loaded (Chat/MarkdownImage).
+// An image of rendered markdown that is not loaded (Chat/MarkdownImage), and
+// the send_image card's failure and missing-file states.
 export { ImageOff } from 'lucide-react';
 
 /*

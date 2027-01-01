@@ -7,6 +7,7 @@ import { EditToolBlock } from './tools/EditToolBlock';
 import { SendFileBlock } from './tools/SendFileBlock';
 import { PublishArtifactBlock } from './tools/PublishArtifactBlock';
 import { isPublishArtifactTool } from './tools/publishedArtifact';
+import { SendImageBlock } from './tools/SendImageBlock';
 import { BashToolBlock } from './tools/BashToolBlock';
 import { FileToolBlock } from './tools/FileToolBlock';
 import { MemoryToolBlock } from './tools/MemoryToolBlock';
@@ -120,6 +121,8 @@ export function ToolCallBlock({
   if (baseName === 'send_file') return <SendFileBlock block={block} />;
   // Nerve's publish_artifact: the viewer of the platform in a frame, or a link card.
   if (isPublishArtifactTool(block.tool)) return <PublishArtifactBlock block={block} />;
+  // Nerve's send_image: the image in the chat, with its caption.
+  if (baseName === 'send_image') return <SendImageBlock block={block} />;
 
   // Nerve's schedule_wakeup: the wakeup card.
   if (baseName === 'schedule_wakeup') return <ScheduleWakeupBlock block={block} />;
