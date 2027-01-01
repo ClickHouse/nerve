@@ -213,7 +213,7 @@ describe('FilesPage workspace tree', () => {
 
   it.each([
     ['binary', { binary: true, too_large: false, size: 3 }, 'Download (3 B)'],
-    ['too large', { binary: false, too_large: true, size: 5 * 1024 * 1024 }, 'Download (5.0 MB)'],
+    ['too large', { binary: false, too_large: true, size: 5 * 1024 * 1024 }, 'Download (5 MB)'],
   ])('offers a download for a %s file', async (_kind, flags, label) => {
     readWorkspaceFile.mockResolvedValueOnce({
       path: 'notes/run.log', name: 'run.log', content: '',
