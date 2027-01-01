@@ -906,10 +906,10 @@ async def test_listeners_hear_a_wakeup_claim(held):
     heard = MagicMock()
     svc.add_schedule_listener(heard)
 
-    svc.db.claim_wakeup = AsyncMock(return_value=False)  # another sweep won
+    svc.db.claim_wakeup = AsyncMock(return_value=None)  # another sweep won
     await svc._sweep_wakeups()
     heard.assert_not_called()
-    svc.db.claim_wakeup = AsyncMock(return_value=True)
+    svc.db.claim_wakeup = AsyncMock(return_value="continue")
     await svc._sweep_wakeups()
     heard.assert_called_once_with()
 

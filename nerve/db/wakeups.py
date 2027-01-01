@@ -109,18 +109,21 @@ class WakeupStore:
         ) as cursor:
             return [dict(row) async for row in cursor]
 
-    async def claim_wakeup(self, wakeup_id: int) -> bool:
+    async def claim_wakeup(self, wakeup_id: int) -> str | None:
         """Atomically transition a wakeup pending -> fired.
 
-        Returns ``True`` only for the caller that actually flipped the row,
-        so overlapping sweeps can never fire the same wakeup twice.
+        Returns the prompt only to the caller that actually flipped the row,
+        so overlapping sweeps can never fire the same wakeup twice. It can be
+        longer than in an earlier read: see :meth:`_wake_now`.
         """
-        result = await self._write(
-            "UPDATE session_wakeups SET status = 'fired' "
-            "WHERE id = ? AND status = 'pending'",
-            (wakeup_id,),
-        )
-        return (result.rowcount or 0) == 1
+        async with self._atomic():
+            async with self.db.execute(
+                "UPDATE session_wakeups SET status = 'fired' "
+                "WHERE id = ? AND status = 'pending' RETURNING prompt",
+                (wakeup_id,),
+            ) as cursor:
+                row = await cursor.fetchone()
+        return row["prompt"] if row else None
 
     async def cancel_wakeup(
         self, session_id: str, wakeup_id: int,

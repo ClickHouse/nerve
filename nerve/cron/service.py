@@ -2813,16 +2813,16 @@ class CronService:
             if self.engine.sessions.is_running(session_id):
                 continue
             try:
-                claimed = await self.db.claim_wakeup(wakeup["id"])
+                prompt = await self.db.claim_wakeup(wakeup["id"])
             except Exception as e:
                 logger.error(
                     "Failed to claim wakeup %s: %s", wakeup["id"], e,
                 )
                 continue
-            if not claimed:
+            if prompt is None:
                 continue
             claimed_any = True
-            self._dispatch_wakeup(session_id, wakeup)
+            self._dispatch_wakeup(session_id, {**wakeup, "prompt": prompt})
         if claimed_any:
             # A claimed wakeup is no longer pending, so the next tick may move.
             self._schedule_changed()
