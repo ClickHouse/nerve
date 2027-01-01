@@ -152,6 +152,7 @@ class TaskPullRequestWait(BaseModel):
     repo: str
     number: int
     state: Literal["draft", "open", "merged", "closed"] | None
+    error: Literal["no_access", "gh_unavailable"] | None
 
 
 class TaskRelative(BaseModel):

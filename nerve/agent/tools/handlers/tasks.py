@@ -1455,7 +1455,8 @@ async def _set_relations(
         return result
     try:
         change = await ctx.db.set_task_relations(
-            task_id, **relations, session_id=ctx.session_id, attribution=ctx.attribution,
+            task_id, **relations, session_id=ctx.session_id if ctx.is_session else "",
+            attribution=ctx.attribution,
         )
     except RelationRefused as e:
         return ToolResult.text(
@@ -1495,6 +1496,8 @@ async def _task_create_tool(ctx: ToolContext, args: dict) -> ToolResult:
     if not ctx.db or not outcome.get("created"):
         return result
     result = await _set_relations(ctx, outcome["task_id"], result, relations)
+    if result.is_error:
+        return result
     texts = {"source": args.get("source_url") or ""}
     if outcome["status"] == PR_OPEN_STATUS:  # its text names the pull requests it waits for
         texts["note"] = args.get("content") or ""
@@ -1525,6 +1528,8 @@ async def _task_update_tool(ctx: ToolContext, args: dict) -> ToolResult:
         if not ctx.db or result.is_error:
             return result
         result = await _set_relations(ctx, args["task_id"], result, relations)
+        if result.is_error:
+            return result
         return await _link_found(
             ctx, args["task_id"], result, started,
             texts={"note": args.get("note") or ""}, roles=roles,

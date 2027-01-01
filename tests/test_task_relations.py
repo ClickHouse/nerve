@@ -16,7 +16,7 @@ import pytest_asyncio
 from nerve.db.migrations import v088_task_relations
 from nerve.db.task_relations import MAX_TASK_WAITS, RelationRefused
 from nerve.notifications.service import NotificationService
-from nerve.tasks import links
+from nerve.tasks import links, moves
 from nerve.tasks.links import pull_requests as reader
 from nerve.tasks.locks import task_mutation
 from tests.test_task_comments import broadcasts, install  # noqa: F401 - fixtures
@@ -193,7 +193,8 @@ async def test_add_remove_and_replace_waits(tasks):
     answer = await tasks.patch(a, waits_for=[URL, c])
     assert answer["task"]["waits_for"] == [
         {"task_id": c, "title": "C"},
-        {"url": URL, "repo": "acme/widgets", "number": 12, "state": "open"},
+        {"url": URL, "repo": "acme/widgets", "number": 12, "state": "open",
+         "error": None},
     ]
     await tasks.patch(a, note="A change of something else")
     assert len(await tasks.waits(a)) == 2
@@ -410,9 +411,13 @@ async def test_a_refusal_after_the_check_is_told(tasks, monkeypatch):
         return result
 
     monkeypatch.setattr(tasks.db, "set_task_relations", race)
-    text = await tasks.refused("task_update", task_id=a, waits_for=b, note="Blocked")
+    # The links of the same call do not turn the refusal into a success.
+    text = await tasks.refused("task_update", task_id=a, waits_for=b, note=f"Blocked by {URL}")
     why = f"But its parent and its waits were not changed: {b} is done, so there is nothing to wait for."
     assert text == f"Task {a} updated.\n{why}"
+    await tasks.db.transition_task(b, "pending")
+    text = await tasks.refused("task_create", title="New", content="", waits_for=b, source_url=URL)
+    assert text.endswith(why)
     await tasks.db.transition_task(b, "pending")
     assert (await tasks.patch(a, 422, waits_for=[b]))["detail"]["reason"] == "invalid_relation"
 
@@ -535,6 +540,18 @@ async def test_a_notification_when_no_chat_can_be_woken(tasks, chat):
 
 
 @pytest.mark.asyncio
+async def test_a_wait_over_http_never_wakes_a_chat(tasks):
+    """Also when a session has the name of the origin of the web UI."""
+    await tasks.db.create_session("web", actor=None)
+    a, b = await tasks.new("A", "B")
+    await tasks.patch(a, waits_for=[b])
+    assert (await _post(tasks, title="New", waits_for=[b])).status_code == 200
+    await tasks.call("task_done", task_id=b)
+    wakeups, notifications = await tasks.said()
+    assert (wakeups, len(notifications)) == ([], 2)
+
+
+@pytest.mark.asyncio
 async def test_one_chat_that_waits_with_two_tasks(tasks):
     a, b, c = await tasks.new("A", "B", "C")
     for task_id in (a, c):
@@ -563,6 +580,25 @@ async def test_the_chat_of_an_earlier_wait_wakes_up_too(tasks):
     await tasks.db.claim_wakeup(wakeup["id"])
     await tasks.patch(a, waits_for=[d])
     await tasks.call("task_done", task_id=d)
+    assert [len(said) for said in await tasks.said()] == [1, 1]
+
+
+@pytest.mark.asyncio
+async def test_a_wait_that_comes_during_the_end_of_another_one_is_new(tasks):
+    """The wait of a person is written after the end of the wait of the chat,
+    so the chat has nothing to do with it."""
+    a, b, c = await tasks.new("A", "B", "C")
+    await tasks.call("task_update", task_id=a, waits_for=b)
+    await tasks.db.transition_task(b, "done")  # the reader does not know it
+    async with tasks.db._write_lock:
+        calls = []
+        for call in (tasks.db.end_waits(a), tasks.db.set_task_relations(a, waits_for=f"+{c}")):
+            calls.append(asyncio.create_task(call))
+            await asyncio.sleep(0)
+    assert await asyncio.gather(*calls) == [None, {"added": [c], "old_parent": None}]
+    (wakeup,), _ = await tasks.said()
+    await tasks.db.claim_wakeup(wakeup["id"])
+    await tasks.call("task_done", task_id=c)
     assert [len(said) for said in await tasks.said()] == [1, 1]
 
 
@@ -632,6 +668,14 @@ async def test_the_merge_of_a_stranger_ends_a_wait(board, tasks, events):  # noq
 
 
 @pytest.mark.asyncio
+async def test_a_wait_shows_that_nobody_can_read_the_pull_request(tasks):
+    (a,) = await tasks.new("A")
+    await tasks.call("task_update", task_id=a, waits_for=URL)
+    (wait,) = (await tasks.get(f"/api/tasks/{a}"))["waits_for"]
+    assert (wait["state"], wait["error"]) == (None, "no_access")
+
+
+@pytest.mark.asyncio
 async def test_when_a_wait_for_a_pull_request_is_read(board, tasks):  # noqa: F811
     url = board.gh.pull("acme/widgets#12")
     (a,) = await tasks.new("A")
@@ -677,6 +721,33 @@ async def test_an_open_subtask_or_wait_stops_the_move_to_done(board, tasks, capl
     assert (await board.status(parent), await board.status(waiting)) == ("done", "pr_open")
     await tasks.call("task_done", task_id=b)
     assert await board.status(waiting) == "done"
+    assert await tasks.waits(waiting) == []
+    assert await tasks.said() == ([], [])  # nobody goes on with a task that is done
+
+
+@pytest.mark.asyncio
+async def test_a_rule_does_not_see_what_a_refused_call_takes_back(board, tasks, monkeypatch):  # noqa: F811
+    parent = await board.task("in_progress", 12)
+    (sub,) = await tasks.new("Sub", parent=parent)
+    await board.merge(12)
+    await board.look()
+    assert await board.status(parent) == "pr_open"
+    detached, go_on, add = asyncio.Event(), asyncio.Event(), tasks.db._add_wait
+
+    async def slow(*args):
+        detached.set()
+        await go_on.wait()
+        await add(*args)
+
+    monkeypatch.setattr(tasks.db, "_add_wait", slow)
+    call = asyncio.create_task(tasks.patch(sub, 422, parent="", waits_for=["unknown"]))
+    await detached.wait()
+    move = asyncio.create_task(moves.move_tasks(board.db, board.engine, parent))
+    await asyncio.sleep(0.1)
+    go_on.set()
+    await asyncio.gather(call, move)
+    assert (await tasks.row(sub))["parent_id"] == parent
+    assert await board.status(parent) == "pr_open"
 
 
 @pytest.mark.asyncio

@@ -58,6 +58,9 @@ class ToolContext:
     skills that the person installs. ``None`` for a context that no session
     prompt made (an HTTP route, an external MCP client): the skill tools then
     read every skill live.
+
+    ``is_session`` is ``False`` for an HTTP route. ``session_id`` is then only
+    the name of the origin, also when a session has this ID.
     """
 
     session_id: str
@@ -73,6 +76,7 @@ class ToolContext:
     runtime_metadata: dict[str, Any] = field(default_factory=dict)
     actor: Actor | None = None
     cause: "ActorOrId | Callable[[], ActorOrId | None] | None" = None
+    is_session: bool = True
 
     @property
     def cause_id(self) -> str | None:

@@ -23,7 +23,7 @@ NEW_TASK = "the new task"
 _WAKE_REASON = "A task waits for nothing any more"
 
 _WAITS = (
-    "SELECT w.*, b.title, b.status, p.repo, p.number, p.state FROM task_waits w "
+    "SELECT w.*, b.title, b.status, p.repo, p.number, p.state, p.error FROM task_waits w "
     "LEFT JOIN tasks b ON b.id = w.on_task_id LEFT JOIN pull_requests p ON p.url = w.on_url"
 )
 
@@ -41,7 +41,7 @@ def _shown(wait: dict) -> dict:
     if wait["on_task_id"]:
         return {"task_id": wait["on_task_id"], "title": wait["title"]}
     return {"url": wait["on_url"], "repo": wait["repo"], "number": wait["number"],
-            "state": wait["state"]}
+            "state": wait["state"], "error": wait["error"]}
 
 
 def wait_name(wait: dict) -> str:
@@ -95,9 +95,10 @@ class TaskRelationStore:
         Returns ``None`` when nothing changed, or the ``added`` waits and
         ``old_parent``, the one that the task left.
         """
-        now = datetime.now(timezone.utc).isoformat()
         try:
             async with self._atomic():
+                # After the wait for the lock, so the times have the order of the writes.
+                now = datetime.now(timezone.utc).isoformat()
                 if task_id == NEW_TASK:
                     await self.db.execute(
                         "INSERT INTO tasks (id, file_path, title, created_at, updated_at) "
@@ -245,7 +246,9 @@ class TaskRelationStore:
     async def _with_relations(self, rows: list[dict]) -> list[dict]:
         """Add ``subtasks_done``, ``subtasks_total`` and ``waits_for`` to task rows.
 
-        Two queries for all rows. A task that is done waits for nothing.
+        Two queries for all rows. What is done or merged is not in
+        ``waits_for``, also before :meth:`end_waits`. A task that is done waits
+        for nothing.
         """
         of_task = {row["id"]: row for row in rows}
         for row in rows:
@@ -263,6 +266,7 @@ class TaskRelationStore:
                 of_task[parent].update(subtasks_total=total, subtasks_done=done)
         async with read(
             f"{_WAITS} WHERE w.over_at IS NULL "
+            "AND b.status IS NOT 'done' AND p.state IS NOT 'merged' "
             "AND w.task_id IN (SELECT value FROM json_each(?)) ORDER BY w.id", (ids,),
         ) as cursor:
             async for wait in cursor:
@@ -270,6 +274,12 @@ class TaskRelationStore:
                 if row["status"] != TERMINAL_STATUS:
                     row["waits_for"].append(_shown(wait))
         return rows
+
+    async def get_committed_task(self, task_id: str) -> dict | None:
+        """The row of a task, without what a transaction that still runs has
+        written. A dry run takes that back."""
+        async with self._read_snapshot():
+            return await self.get_task(task_id)
 
     async def get_task_family(self, task_id: str) -> dict:
         """``parent`` of a task, or ``None``, and its ``subtasks``, the oldest

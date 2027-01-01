@@ -91,7 +91,7 @@ async def _why_not_done(db: Database, engine: AgentEngine, task_id: str) -> str 
     look at the pull requests asks again."""
     from nerve.agent.plan_service import started_chats
 
-    task = await db.get_task(task_id)
+    task = await db.get_committed_task(task_id)
     if task["subtasks_done"] < task["subtasks_total"]:
         return "a sub-task is open"
     if task["waits_for"]:

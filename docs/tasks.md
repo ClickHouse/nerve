@@ -380,8 +380,8 @@ waits for its sub-tasks. The check is in the transaction of the write.
 **The end.** A wait is over when the task is done or the pull request is merged. Nerve
 looks after each task that is done, after each read of the [pull requests](#pull-requests)
 (a pull request that an open task waits for is read at the same times as a linked one),
-and after the start. A wait that is over does not come back when the other task is opened
-again. When the task then waits for nothing more:
+and after the start. Once Nerve has ended a wait, it does not come back when the other task
+is opened again. When the task then waits for nothing more:
 
 - The chat that set the wait wakes up one time, with the IDs of what ended. No title is in
   this text. The wakeup goes through `session_wakeups`, so it runs after the turn that the
@@ -391,8 +391,10 @@ again. When the task then waits for nothing more:
   its own, which stays, and when it is a chat that Nerve does not wake (a workflow run, an
   external client, a session of another session, a retired cron context).
 
-A task that is done itself waits for nothing, and nobody is told. To remove a wait also
-tells nobody.
+A task that is done itself waits for nothing, and nobody is told, also when a
+[rule](#moves-by-rule) closes it at the end of its last wait. To remove a wait also tells
+nobody. A wait for a pull request that Nerve cannot read does not end by itself: its `error`
+is `no_access`.
 
 `task_read` shows the parent, the sub-tasks and the waits in a block that `task_write`
 strips. A change of them through a tool or the API raises `revision`. The end of a wait

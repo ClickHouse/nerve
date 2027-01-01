@@ -2104,7 +2104,7 @@ with all of its fields. The text of the task is not in it: only
   "parent_id": null, "subtasks_done": 1, "subtasks_total": 3,
   "waits_for": [
     { "task_id": "2026-02-28-new-schema", "title": "New schema" },
-    { "url": "https://github.com/acme/widgets/pull/9", "repo": "acme/widgets", "number": 9, "state": "open" }
+    { "url": "https://github.com/acme/widgets/pull/9", "repo": "acme/widgets", "number": 9, "state": "open", "error": null }
   ],
   "file_path": "memory/tasks/active/2026-03-01-fix-bug.md", "escalation_level": 0, "last_reminded_at": null
 }
@@ -2128,7 +2128,7 @@ with all of its fields. The text of the task is not in it: only
 | `pull_requests` | array | The [pull requests](#pull-requests-of-a-task) that the task ends with, by number |
 | `parent_id` | string or `null` | The task that this one is a [sub-task](tasks.md#sub-tasks) of |
 | `subtasks_done`, `subtasks_total` | integer | How many of its own sub-tasks are `done`, and how many it has |
-| `waits_for` | array | What must end before the work [can go on](tasks.md#what-a-task-waits-for), the oldest first: a task (`task_id`, `title`) or a pull request (`url`, `repo`, `number`, and `state` as in `pull_requests`). `[]` for a task that is `done` |
+| `waits_for` | array | What must end before the work [can go on](tasks.md#what-a-task-waits-for), the oldest first: a task (`task_id`, `title`) or a pull request (`url`, `repo`, `number`, and `state` and `error` as in `pull_requests`). `[]` for a task that is `done` |
 | `file_path` | string | The Markdown file, relative to the workspace. It is in `active/`, or in `done/` when the task is done |
 | `escalation_level`, `last_reminded_at` | integer, string or `null` | Not in use: `0` and `null` |
 

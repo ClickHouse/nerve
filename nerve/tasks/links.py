@@ -148,22 +148,23 @@ class PullRequestReader:
     async def _move(
         self, task_ids: Iterable[str] | None = None, changed: Iterable[str] = (),
     ) -> None:
-        """End the waits that are over, send the rows that changed, and apply
-        the rules to ``task_ids``, or to all tasks. The end of a wait or of a
+        """Send the rows that changed, apply the rules to ``task_ids``, or to
+        all tasks, and end the waits that are over. The end of a wait or of a
         sub-task can let its task move too."""
         # With the lock of the reads, no new state comes between the look of a
         # rule and its move, and an answer that is on its way counts first.
         async with self._reading, self._moving:
             if (db := self._db) is None:
                 return
+            for task_id in changed:
+                await _emit_row(db, task_id)
             over = await db.list_ended_waits()
+            for task_id in [None] if task_ids is None else dict.fromkeys([*task_ids, *over]):
+                await move_tasks(db, self._engine, task_id)
+            # After the rules: a task that they closed wakes nobody.
             for task_id in over:
                 if untold := await db.end_waits(task_id):
                     await self._tell_person(task_id, *untold)
-            for task_id in dict.fromkeys([*changed, *over]):
-                await _emit_row(db, task_id)
-            for task_id in [None] if task_ids is None else dict.fromkeys([*task_ids, *over]):
-                await move_tasks(db, self._engine, task_id)
 
     async def _tell_person(self, task_id: str, title: str, text: str) -> None:
         """Send the one notification about waits that could not wake a chat."""

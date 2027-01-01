@@ -10653,6 +10653,21 @@
       "TaskPullRequestWait": {
         "description": "The task waits for the merge of a pull request.",
         "properties": {
+          "error": {
+            "anyOf": [
+              {
+                "enum": [
+                  "no_access",
+                  "gh_unavailable"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
           "number": {
             "title": "Number",
             "type": "integer"
@@ -10687,7 +10702,8 @@
           "url",
           "repo",
           "number",
-          "state"
+          "state",
+          "error"
         ],
         "title": "TaskPullRequestWait",
         "type": "object"
