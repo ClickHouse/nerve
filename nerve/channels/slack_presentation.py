@@ -83,27 +83,33 @@ def _escape_ampersands(text: str) -> str:
 def _md_to_slack(text: str) -> str:
     """Convert standard Markdown to Slack mrkdwn."""
     protected: list[str] = []
+    # Unformatted text of each protected span, for a span inside a link label.
+    plain: list[str] = []
 
-    def protect(replacement: str) -> str:
+    def protect(replacement: str, plain_text: str) -> str:
         index = len(protected)
         protected.append(replacement)
+        plain.append(plain_text)
         return f"\x00{index}\x00"
 
     def fence(match: re.Match) -> str:
-        return protect("```\n" + match.group(2).strip("\n") + "\n```")
+        body = match.group(2).strip("\n")
+        return protect("```\n" + body + "\n```", body)
 
     text = re.sub(r"```(\w*)\n?(.*?)```", fence, text, flags=re.DOTALL)
-    text = re.sub(r"`([^`]+)`", lambda match: protect(f"`{match.group(1)}`"), text)
+    text = re.sub(r"`([^`]+)`", lambda match: protect(f"`{match.group(1)}`", match.group(1)), text)
 
     def link(match: re.Match) -> str:
         # Slack ends the link at the first ``>`` and the address at the first
         # ``|``, so the label's angle brackets become entities and the
-        # address's reserved characters are percent-encoded.
-        label = _escape_ampersands(match.group(1)).replace("<", "&lt;").replace(">", "&gt;")
+        # address's reserved characters are percent-encoded. Code in the
+        # label stays plain text.
+        label = re.sub(r"\x00(\d+)\x00", lambda p: plain[int(p.group(1))], match.group(1))
+        label = _escape_ampersands(label).replace("<", "&lt;").replace(">", "&gt;")
         url = _escape_ampersands(
             match.group(2).replace("<", "%3C").replace(">", "%3E").replace("|", "%7C"),
         )
-        return protect(f"<{url}|{label}>")
+        return protect(f"<{url}|{label}>", label)
 
     text = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", link, text)
     text = _escape_ampersands(text).replace("<", "&lt;").replace(">", "&gt;")
