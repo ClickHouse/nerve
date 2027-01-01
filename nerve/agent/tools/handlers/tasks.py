@@ -563,7 +563,7 @@ async def task_list_handler(ctx: ToolContext, args: dict) -> ToolResult:
 
 @_one_change_per_task
 async def task_update_handler(ctx: ToolContext, args: dict) -> ToolResult:
-    from nerve.tasks.models import parse_tags_string, tags_to_string
+    from nerve.tasks.models import parse_tags_string, set_task_field, tags_to_string
 
     task_id = args["task_id"]
     status = (args.get("status", "") or "").strip().lower()
@@ -674,45 +674,23 @@ async def task_update_handler(ctx: ToolContext, args: dict) -> ToolResult:
             ensure_path_not_tracked_config(file_path, "write")
             if file_path.exists():
                 content = await asyncio.to_thread(
-                    file_path.read_text, encoding="utf-8",
+                    file_path.read_text, encoding="utf-8", newline="",
                 )
-                # The replacements are functions: a backslash in the words of
+                # The replacement is a function: a backslash in the words of
                 # a person is no group reference.
                 if new_title:
-                    content = re.sub(r"^# .+", lambda _: f"# {new_title}", content, count=1)
+                    content = re.sub(r"^# [^\r\n]+", lambda _: f"# {new_title}", content, count=1)
                 if note:
                     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
                     content += f"\n- {today}: {note}"
-                if deadline:
-                    if "**Deadline:**" in content:
-                        content = re.sub(
-                            r"\*\*Deadline:\*\* .*", lambda _: f"**Deadline:** {deadline}", content,
-                        )
-                    else:
-                        content = content.replace("\n\n", f"\n**Deadline:** {deadline}\n\n", 1)
-                elif deadline is not None:
-                    # Explicit clear — drop the line entirely so the file
-                    # stops projecting a deadline back onto the column.
-                    content = re.sub(r"\*\*Deadline:\*\* .*\n?", "", content, count=1)
-                if new_tags_str:
-                    display_tags = ", ".join(parse_tags_string(new_tags_str))
-                    if "**Tags:**" in content:
-                        content = re.sub(
-                            r"\*\*Tags:\*\* .*", lambda _: f"**Tags:** {display_tags}", content,
-                        )
-                    else:
-                        # Insert after last frontmatter line (Source/Deadline) before content
-                        content = re.sub(
-                            r"(\*\*(?:Source|Deadline):\*\* [^\n]*\n)",
-                            lambda line: f"{line[1]}**Tags:** {display_tags}\n",
-                            content,
-                            count=1,
-                        )
-                        if "**Tags:**" not in content:
-                            content = content.replace("\n\n", f"\n**Tags:** {display_tags}\n\n", 1)
-                elif raw_tags is not None:
-                    # Every tag removed (an empty set, or "-last_tag").
-                    content = re.sub(r"\*\*Tags:\*\* .*\n?", "", content, count=1)
+                # An empty value removes the line, so that the file stops
+                # projecting it back onto the column.
+                if deadline is not None:
+                    content = set_task_field(content, "Deadline", deadline)
+                if raw_tags is not None:
+                    content = set_task_field(
+                        content, "Tags", ", ".join(parse_tags_string(new_tags_str)),
+                    )
 
                 final_title = new_title or task["title"]
                 # Presence carries through to the row the same way it does to

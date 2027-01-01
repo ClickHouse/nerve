@@ -2192,7 +2192,7 @@ Response: { "task": { "id": "2026-03-01-fix-bug", "revision": 5, ... }, "task_id
 | Field | Effect |
 |---|---|
 | `status` | The new status. `done` closes the task, see [`move`](#post-apitasksidmove) |
-| `content` | The new text of the full file. The title comes from the heading in the first line (`Untitled` without one). A `**Deadline:**` or `**Tags:**` line with a value sets the field; without such a line, the field keeps its value |
+| `content` | The new text of the full file. The title comes from the heading in the first line (`Untitled` without one). A `**Deadline:**` or `**Tags:**` line with a value sets the field; without such a line, the field keeps its value. These lines must be directly below the title, with or without one blank line between: a line in the text does not count |
 | `note` | Adds a line with the date at the end of the file |
 | `title` | Changes the title, and the heading when the file starts with one |
 | `deadline` | Sets the deadline. `""` removes it |

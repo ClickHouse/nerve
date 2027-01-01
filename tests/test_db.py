@@ -1004,7 +1004,7 @@ class TestFrontmatterParsing:
 
     def test_blank_field_at_end_of_file_is_empty(self):
         from nerve.tasks.models import parse_task_frontmatter
-        assert parse_task_frontmatter("# T\n\nBody.\n\n**Tags:**   \n")["tags"] == ""
+        assert parse_task_frontmatter("# T\n\n**Tags:**   \n")["tags"] == ""
 
     def test_blank_field_without_a_trailing_space_is_empty(self):
         """The value is optional, not just line-bounded.
@@ -1017,7 +1017,7 @@ class TestFrontmatterParsing:
         for content in (
             "# T\n\n**Tags:**\n\nBody text here.\n",
             "# T\n\n**Tags:**\n**Deadline:** 2026-09-01\n\nBody.\n",
-            "# T\n\nBody.\n\n**Tags:**\n",
+            "# T\n\n**Tags:**\n",
         ):
             fields = parse_task_frontmatter(content)
             assert "tags" in fields, content
