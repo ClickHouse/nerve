@@ -341,7 +341,8 @@ migration made are no news, only a later merge of them is.
 A move is a normal change of the status. Its event in the history has the actor
 `rule:pull_request_opened` or `rule:pull_requests_merged`, the `task_updated` event
 has the field `move`, and the file gets a `DONE` line with the pull requests. There
-is no notification. An install without the status `pr_open` has no moves by rule.
+is no notification. An install without the status `pr_open` has no moves by rule,
+and [`tasks.pull_request_moves: false`](config.md#tasks) switches them off.
 
 Two tables hold this, added in migration v086: `task_links` (`task_id`, `url`,
 `role`, `found_by`, `created_at`, `actor_id`, `caused_by_actor_id`) and

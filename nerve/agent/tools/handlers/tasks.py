@@ -33,7 +33,7 @@ from nerve.agent.tools.schemas import (
     TASK_UPDATE_SCHEMA,
     TASK_WRITE_SCHEMA,
 )
-from nerve.config import ensure_path_not_tracked_config
+from nerve.config import ensure_path_not_tracked_config, get_config
 from nerve.db.plans import CLOSED_WITH_TASK
 from nerve.db.task_links import BY_TOOL, CLOSES, MAX_TASK_LINKS, RELATED
 from nerve.db.tasks import KEEP
@@ -1369,7 +1369,7 @@ async def _link_found(
             for url in linked
         )
         lines.append(f"Pull requests linked to the task: {names}.")
-    if status == PR_OPEN_STATUS and any(
+    if status == PR_OPEN_STATUS and get_config().tasks.pull_request_moves and any(
         link["role"] != RELATED for link in await ctx.db.list_task_links(task_id)
     ):
         lines.append(_PR_OPEN_WORDS)

@@ -350,6 +350,7 @@ A reload is always explicit. Two things cause one:
 | `gateway.public_url` | ✅ read for each message that links to the web UI (see [Links to the web UI](#links-to-the-web-ui)) |
 | `notifications.*` | ✅ read per notification |
 | `files.*` | ✅ read on every Files page request |
+| `tasks.*` | ✅ from the next look at the pull requests |
 | `workspace_sync.*` | ✅ from the next sync cycle |
 | `retention.*`, `backup.*`, and the `sessions.*` the background loops read | ✅ from the next cycle of that loop |
 | `external_agents.targets` (including each target's `enabled`), `.sync_interval_minutes`, `.conflict_policy` | ✅ from the next sweep, provided at least one target existed at startup (see the restart table) |
@@ -4770,6 +4771,12 @@ A transaction stayed open for 8.0 s on the main database connection; its first w
 | `cron.system_file` | path | `<workspace>/config/cron/system.yaml` (falls back to `~/.nerve/cron/system.yaml` for un-migrated installs) | System cron jobs (managed by `nerve init`) |
 | `cron.jobs_file` | path | `<workspace>/config/cron/jobs.yaml` (falls back to `~/.nerve/cron/jobs.yaml`) | User-defined custom cron jobs |
 | `cron.gate_plugins_dir` | path | `<workspace>/config/cron/gates` (falls back to `~/.nerve/cron/gates`) | Drop-in custom gate plugin directory |
+
+## Tasks
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `tasks.pull_request_moves` | bool | `true` | Move a task to `pr_open` when one of its pull requests is open, and to `done` when all are merged ([Moves by rule](tasks.md#moves-by-rule)). With `false`, a task still shows the state of its pull requests. What was merged in between moves its task when the switch is on again |
 
 ## Workflow Runs
 

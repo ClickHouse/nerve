@@ -16,6 +16,7 @@ import pytest_asyncio
 
 from nerve.agent.streaming import broadcaster
 from nerve.agent.tools.handlers import tasks as task_handlers
+from nerve.config import NerveConfig, set_config
 from nerve.cron.service import CronService
 from nerve.gateway import server
 from nerve.gateway.live_events import TaskUpdatedEvent
@@ -370,6 +371,25 @@ async def test_without_the_status_no_rule_acts(board, caplog):
     task_id = await board.task("in_progress", 12)
     assert await board.status(task_id) == "in_progress"
     assert "was not moved" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_the_switch_stops_the_moves_and_not_the_state(board):
+    config = board.nerve.install.config
+    assert config.tasks.pull_request_moves
+    set_config(NerveConfig.from_dict({"tasks": {"pull_request_moves": False}}))  # as a reload
+    task_id = await board.task("in_progress", 12)
+    (pull,) = (await board.db.get_task(task_id))["pull_requests"]
+    assert (await board.status(task_id), pull["state"]) == ("in_progress", "open")
+    text = await board.call("task_update", task_id=task_id, status="pr_open")
+    assert text == f"Task {task_id} updated."
+    await board.merge(12)
+    await board.look()
+    assert await board.status(task_id) == "pr_open"
+
+    set_config(config)
+    await board.look(again=False)
+    assert await board.status(task_id) == "done"
 
 
 # ── What stops the move to done ──────────────────────────────────────────

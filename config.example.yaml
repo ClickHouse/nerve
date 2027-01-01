@@ -504,6 +504,11 @@ memory:
 #     verifier_sandbox: workspace-write # codex verifier legs (isolation vs test-writes)
 #     reconcile_interval_seconds: 600   # card-liveness + loop budget-warn tick
 
+# Tasks (optional). Nerve moves a task to "PR open" when one of its pull requests
+# is open, and to "Done" when all are merged. false: it only shows their state.
+# tasks:
+#   pull_request_moves: true
+
 # Backup (optional) — scheduled, verified snapshots of Nerve state into a
 # single portable bundle (nerve-backup-<host>-<ts>.tar.zst). Off by default.
 # Point target_dir at an external mount or a synced directory — the OFF-BOX

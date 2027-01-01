@@ -16,6 +16,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
+from nerve.config import get_config
 from nerve.db.task_links import CLOSES
 from nerve.db.task_statuses import PR_OPEN_STATUS, TERMINAL_STATUS
 from nerve.tasks.locks import task_mutation
@@ -34,6 +35,8 @@ MERGED = "pull_requests_merged"
 
 async def move_tasks(db: Database, engine: AgentEngine, task_id: str | None = None) -> None:
     """Apply the rules to all tasks with pull requests, or to ``task_id``."""
+    if not get_config().tasks.pull_request_moves:
+        return
     if PR_OPEN_STATUS not in await db.task_status_names():
         return
     for task in await _read(db, task_id):
