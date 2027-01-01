@@ -40,7 +40,6 @@ def test_the_title_is_in_the_first_line():
     assert parse_task_title("#\n\ntext") == "Untitled"
 
 
-@pytest.mark.parametrize("newline", ["\n", "\r\n"])
 @pytest.mark.parametrize(("header", "value", "changed"), [
     ("# T\n\n**Tags:** a\n", "b, c", "# T\n\n**Tags:** b, c\n"),
     ("# T\n\n**Tags:** a\n", "", "# T\n\n"),
@@ -54,9 +53,8 @@ def test_the_title_is_in_the_first_line():
     ("# T\n", "", "# T\n"),
     ("", r"\\1 b", "**Tags:** \\\\1 b\n"),
 ])
-def test_a_change_of_a_field_leaves_the_text_as_it_is(header, value, changed, newline):
-    content, expected = (f"{part}{TEXT}".replace("\n", newline) for part in (header, changed))
-    assert set_task_field(content, "Tags", value) == expected
+def test_a_change_of_a_field_leaves_the_text_as_it_is(header, value, changed):
+    assert set_task_field(f"{header}{TEXT}", "Tags", value) == f"{changed}{TEXT}"
 
 
 def test_a_field_after_a_title_without_a_line_end():
@@ -64,26 +62,24 @@ def test_a_field_after_a_title_without_a_line_end():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("newline", ["\n", "\r\n"])
-async def test_task_update_changes_only_the_header(db, tmp_path, newline):
-    text = TEXT.replace("\n", newline).encode()
+async def test_task_update_changes_only_the_header(db, tmp_path):
     path = tmp_path / "memory/tasks/active/t1.md"
     path.parent.mkdir(parents=True)
-    path.write_bytes(f"# T{newline}".encode() + text)
+    path.write_text(f"# T\n{TEXT}")
     await db.upsert_task(task_id="t1", file_path="memory/tasks/active/t1.md", title="T")
     ctx = ToolContext(session_id="test", db=db, workspace=tmp_path)
 
     async def update(**edits) -> str:
         assert not (await task_update_handler(ctx, {"task_id": "t1", **edits})).is_error
-        content = path.read_bytes()
-        assert content.endswith(text)
+        content = path.read_text()
+        assert content.endswith(TEXT)
         # What the file says is what the row has, also after a restart.
         await TaskManager(tmp_path, db).reindex()
         row = await db.get_task("t1")
         assert (row["tags"], row["deadline"] or "") == (
             edits.get("tags", "a"), edits.get("deadline", "2026-01-02"),
         )
-        return content.removesuffix(text).decode().replace(newline, "\n")
+        return content.removesuffix(TEXT)
 
     assert await update(tags="a", deadline="2026-01-02") == (
         "# T\n**Deadline:** 2026-01-02\n**Tags:** a\n"

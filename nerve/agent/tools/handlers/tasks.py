@@ -674,12 +674,12 @@ async def task_update_handler(ctx: ToolContext, args: dict) -> ToolResult:
             ensure_path_not_tracked_config(file_path, "write")
             if file_path.exists():
                 content = await asyncio.to_thread(
-                    file_path.read_text, encoding="utf-8", newline="",
+                    file_path.read_text, encoding="utf-8",
                 )
                 # The replacement is a function: a backslash in the words of
                 # a person is no group reference.
                 if new_title:
-                    content = re.sub(r"^# [^\r\n]+", lambda _: f"# {new_title}", content, count=1)
+                    content = re.sub(r"^# .+", lambda _: f"# {new_title}", content, count=1)
                 if note:
                     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
                     content += f"\n- {today}: {note}"

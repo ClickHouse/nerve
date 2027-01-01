@@ -128,7 +128,6 @@ def set_task_field(content: str, key: str, value: str) -> str:
     removes it. The text below the header stays as it is."""
     header = _HEADER_RE.match(content)[0]
     text = content[len(header):]
-    newline = "\r\n" if "\r\n" in content else "\n"
     old = re.compile(rf"^\*\*{key}:\*\*.*(?:\n|\Z)", re.IGNORECASE | re.MULTILINE)
     first = old.search(header)
     at = first.start() if first else len(header)
@@ -136,8 +135,8 @@ def set_task_field(content: str, key: str, value: str) -> str:
     before, after = header[:at], header[at:]
     if value:
         if before and not before.endswith("\n"):
-            before += newline
-        before += f"**{key}:** {value}{newline}"
+            before += "\n"
+        before += f"**{key}:** {value}\n"
     return before + after + text
 
 
