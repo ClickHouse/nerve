@@ -38,6 +38,7 @@ from nerve.agent.tools.schemas import (
 from nerve.agent.tools.handlers.tasks import task_update_handler
 from nerve.db.plans import CLOSED_WITH_TASK
 from nerve.db.task_statuses import PLAN_REVIEW_FROM, PLAN_REVIEW_STATUS
+from nerve.tasks.locks import task_mutation
 
 logger = logging.getLogger(__name__)
 
@@ -160,18 +161,20 @@ async def plan_propose_handler(ctx: ToolContext, args: dict) -> ToolResult:
 
     plan_id = f"plan-{str(uuid.uuid4())[:8]}"
 
-    await ctx.db.create_plan(
-        plan_id=plan_id,
-        task_id=task_id,
-        content=content,
-        session_id=ctx.session_id,  # Attribution: which agent proposed this plan
-        model="",
-        version=version,
-        plan_type=plan_type,
-        # Written by the system actor for the session's cause.
-        attribution=ctx.attribution,
-        summary=summary,
-    )
+    # A rule that closes the task sees the new plan, or ends before it is written.
+    async with task_mutation(task_id):
+        await ctx.db.create_plan(
+            plan_id=plan_id,
+            task_id=task_id,
+            content=content,
+            session_id=ctx.session_id,  # Attribution: which agent proposed this plan
+            model="",
+            version=version,
+            plan_type=plan_type,
+            # Written by the system actor for the session's cause.
+            attribution=ctx.attribution,
+            summary=summary,
+        )
 
     moved = await _move_to_plan_review(ctx, task_id)
     await task_update_handler(ctx, {
@@ -235,27 +238,29 @@ async def plan_update_handler(ctx: ToolContext, args: dict) -> ToolResult:
     # The planner replaces its own plan. That is not a review decision, so
     # the reviewer columns and the feedback keep who asked for the revision
     # and what they asked, if anyone did. The new version records who wrote
-    # it and what changed.
-    if not await ctx.db.compare_and_update_plan(
-        plan_id, expect_status="pending", status="superseded",
-    ):
-        return ToolResult.text(_NO_LONGER_PENDING.format(plan_id=plan_id))
+    # it and what changed. Under the lock, a rule that closes the task never
+    # sees it between the two versions, without a plan in review.
+    async with task_mutation(old_plan["task_id"]):
+        if not await ctx.db.compare_and_update_plan(
+            plan_id, expect_status="pending", status="superseded",
+        ):
+            return ToolResult.text(_NO_LONGER_PENDING.format(plan_id=plan_id))
 
-    new_plan_id = f"plan-{str(uuid.uuid4())[:8]}"
-    new_version = int(old_plan.get("version", 1)) + 1
-    await ctx.db.create_plan(
-        plan_id=new_plan_id,
-        task_id=old_plan["task_id"],
-        content=content,
-        session_id=ctx.session_id,
-        model="",
-        version=new_version,
-        parent_plan_id=plan_id,
-        plan_type=old_plan.get("plan_type", "generic"),
-        attribution=ctx.attribution,
-        summary=summary,
-        change_note=change_note,
-    )
+        new_plan_id = f"plan-{str(uuid.uuid4())[:8]}"
+        new_version = int(old_plan.get("version", 1)) + 1
+        await ctx.db.create_plan(
+            plan_id=new_plan_id,
+            task_id=old_plan["task_id"],
+            content=content,
+            session_id=ctx.session_id,
+            model="",
+            version=new_version,
+            parent_plan_id=plan_id,
+            plan_type=old_plan.get("plan_type", "generic"),
+            attribution=ctx.attribution,
+            summary=summary,
+            change_note=change_note,
+        )
 
     task_id = old_plan["task_id"]
     note = f"Plan updated: {plan_link(plan_id)} → {plan_link(new_plan_id)} (v{new_version})"

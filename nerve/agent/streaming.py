@@ -345,7 +345,9 @@ class StreamBroadcaster:
             "workflow": workflow,
         })
 
-    async def broadcast_task_event(self, task: dict[str, Any], event: str) -> None:
+    async def broadcast_task_event(
+        self, task: dict[str, Any], event: str, move: dict[str, str] | None = None,
+    ) -> None:
         """A task row changed: ``created``/``updated``/``moved``/``done``,
         or ``commented``/``comment_deleted``.
 
@@ -358,12 +360,15 @@ class StreamBroadcaster:
 
         The whole row travels with the event so a client can upsert it
         without a follow-up fetch (same shape as ``workflow_run_update``).
+        ``move`` is there when a rule moved the task (:mod:`nerve.tasks.moves`):
+        its name and the status before, so that a client can offer to undo it.
         """
         await self.broadcast("__global__", {
             "type": "task_updated",
             "session_id": None,
             "event": event,
             "task": task,
+            **({"move": move} if move else {}),
         })
 
     async def broadcast_error(self, session_id: str, error: str) -> None:
@@ -389,7 +394,9 @@ class StreamBroadcaster:
 broadcaster = StreamBroadcaster()
 
 
-async def emit_task_event(task: dict[str, Any] | None, event: str) -> None:
+async def emit_task_event(
+    task: dict[str, Any] | None, event: str, move: dict[str, str] | None = None,
+) -> None:
     """Best-effort task broadcast — never let the UI break a mutation.
 
     Every task write site calls this, including ones that run with no
@@ -400,6 +407,6 @@ async def emit_task_event(task: dict[str, Any] | None, event: str) -> None:
     if not task:
         return
     try:
-        await broadcaster.broadcast_task_event(task, event)
+        await broadcaster.broadcast_task_event(task, event, move)
     except Exception:  # noqa: BLE001
         logger.debug("task event broadcast failed", exc_info=True)

@@ -278,7 +278,7 @@ class TestFailedImplementation:
         engine, task_id = await plan_tests._setup(db, tmp_path)
         events: list[tuple[str, str, str]] = []
 
-        async def record(task, event):
+        async def record(task, event, move=None):
             # The plan status when the broadcast goes out.
             events.append((task["id"], event, (await db.get_plan("plan-act"))["status"]))
 

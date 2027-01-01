@@ -28,6 +28,8 @@ TERMINAL_STATUS = "done"     # task_done moves file to done/, hidden by default
 # tools move a task to it only from these statuses, never from a custom one.
 PLAN_REVIEW_STATUS = "plan_review"
 PLAN_REVIEW_FROM = ("pending", "backlog", "in_progress")
+# Only the merge of its pull requests is left for a task in this status.
+PR_OPEN_STATUS = "pr_open"
 
 # Curated palette for "random by default" colors — pleasant, distinct hues
 # that read well on both light and dark themes.

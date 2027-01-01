@@ -6,6 +6,8 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from nerve.gateway.auth import require_auth
 from nerve.gateway.routes._deps import get_deps
+from nerve.tasks.links import pull_requests
+
 router = APIRouter(dependencies=[Depends(require_auth)])
 
 
@@ -37,6 +39,7 @@ async def trigger_single_source_sync(source_name: str):
         records_processed=result.records_ingested,
         error=result.error,
     )
+    pull_requests.source_ran(source_name)
 
     return {
         "source": source_name,
@@ -66,6 +69,7 @@ async def trigger_all_sources_sync():
                 records_processed=result.records_ingested,
                 error=result.error,
             )
+            pull_requests.source_ran(name)
             results[name] = {
                 "records_ingested": result.records_ingested,
                 "error": result.error,

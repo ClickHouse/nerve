@@ -61,6 +61,7 @@ from nerve.setup_writer import (
     publish_text,
     rewrite_superseded_cron_values,
 )
+from nerve.tasks.links import pull_requests
 from nerve.utils.aio import GRACEFUL_STOP_SECONDS
 
 if TYPE_CHECKING:
@@ -2759,6 +2760,7 @@ class CronService:
                 source=runner.source.source_name,
                 error=str(e),
             )
+        pull_requests.source_ran(runner.source.source_name)
 
     async def _cleanup_expired(self) -> None:
         """Clean up expired source messages, cursors, cron logs, observations,

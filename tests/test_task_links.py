@@ -74,7 +74,7 @@ async def nerve(install, gh):  # noqa: F811
             assert response.status_code == status, response.text
             return response.json()
 
-        await reader.start(install.db)
+        await reader.start(install.db, install.engine)
         yield SimpleNamespace(
             db=install.db, engine=install.engine, install=install, ctx=ctx, gh=gh, call=call,
             refused=refused, create=create, linked=linked, get=get, post=post,
@@ -455,11 +455,11 @@ async def test_an_agent_without_pull_requests_costs_nothing(nerve, monkeypatch):
     started, transactions = [], []
     atomic = nerve.db._atomic
     monkeypatch.setattr(asyncio, "create_subprocess_exec", no_process)
-    monkeypatch.setattr(reader, "_read_wanted", lambda: started.append("read"))
+    monkeypatch.setattr(reader, "_work", lambda: started.append("read"))
     monkeypatch.setattr(nerve.db, "_atomic", lambda: transactions.append(1) or atomic())
     await reader.stop()
     before = asyncio.all_tasks()
-    await reader.start(nerve.db)
+    await reader.start(nerve.db, nerve.engine)
     task_id = await nerve.create(source_url="https://example.com/ticket/1", content="Text")
     transactions.clear()
     await nerve.call("task_update", task_id=task_id, note="A note about issues/12")
@@ -480,13 +480,13 @@ async def test_a_start_reads_what_was_never_read(nerve):
     await nerve.call("task_done", task_id=done_task, note=second)
     assert nerve.gh.requests == []
 
-    await reader.start(nerve.db)
+    await reader.start(nerve.db, nerve.engine)
     await settled()
     assert await nerve.linked(open_task) == {"acme/widgets#12": ("closes", "note")}
     assert await nerve.linked(done_task) == {"acme/widgets#13": (None, "note")}
 
     await reader.stop()
-    await reader.start(nerve.db)
+    await reader.start(nerve.db, nerve.engine)
     await settled()
     assert len(nerve.gh.requests) == 1
 
@@ -677,7 +677,7 @@ async def test_the_update_links_the_notes_of_the_open_tasks(nerve):
     assert nerve.gh.requests == []
 
     nerve.gh.pull("acme/widgets#12")
-    await reader.start(db)
+    await reader.start(db, nerve.engine)
     await settled()
     assert await nerve.linked("two") == {"acme/widgets#12": ("closes", "old")}
 

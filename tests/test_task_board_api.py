@@ -589,7 +589,7 @@ class TestTaskBoardRoutes:
 
         seen: list[tuple[str, str]] = []
 
-        async def record(task, event):
+        async def record(task, event, move=None):
             seen.append((event, task["id"]))
 
         monkeypatch.setattr(broadcaster, "broadcast_task_event", record)
