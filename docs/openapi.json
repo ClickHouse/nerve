@@ -5814,9 +5814,6 @@
             ],
             "title": "Ctx"
           },
-          "input": {
-            "title": "Input"
-          },
           "loc": {
             "items": {
               "anyOf": [
@@ -5843,8 +5840,7 @@
         "required": [
           "type",
           "loc",
-          "msg",
-          "input"
+          "msg"
         ],
         "title": "PublishFault",
         "type": "object"
@@ -6092,6 +6088,17 @@
         "title": "QueueUpdateEvent",
         "type": "object"
       },
+      "RefusedOrText_ArtifactRefusal_": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/Refused_ArtifactRefusal_"
+          },
+          {
+            "$ref": "#/components/schemas/RefusedText"
+          }
+        ],
+        "title": "RefusedOrText[ArtifactRefusal]"
+      },
       "RefusedOrText_ContextCompactRefusal_": {
         "anyOf": [
           {
@@ -6126,7 +6133,7 @@
         "title": "RefusedOrText[SideQuestionRefusal]"
       },
       "RefusedText": {
-        "description": "A refusal of the sign-in, or of a turn in a session that closes.",
+        "description": "A refusal of the sign-in, of a body that cannot be decoded, or of a turn\nin a session that closes.",
         "properties": {
           "detail": {
             "title": "Detail",
@@ -12273,7 +12280,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Refused_ArtifactRefusal_"
+                  "$ref": "#/components/schemas/RefusedOrText_ArtifactRefusal_"
                 }
               }
             },
@@ -12323,7 +12330,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Refused_ArtifactRefusal_"
+                  "$ref": "#/components/schemas/RefusedOrText_ArtifactRefusal_"
                 }
               }
             },
@@ -13143,7 +13150,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Refused_ArtifactRefusal_"
+                  "$ref": "#/components/schemas/RefusedOrText_ArtifactRefusal_"
                 }
               }
             },
@@ -13222,9 +13229,9 @@
         "responses": {
           "200": {
             "content": {
-              "application/octet-stream": {}
+              "*/*": {}
             },
-            "description": "The bytes, with the media type of the file"
+            "description": "The bytes, with the media type that the bundle has for the file"
           },
           "404": {
             "content": {

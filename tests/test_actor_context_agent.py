@@ -157,7 +157,7 @@ class TestRoutes:
 
 class TestApplication:
     @pytest.mark.parametrize("method, path", [
-        ("GET", "/api/actors"), ("DELETE", "/api/sessions/main/queue/q-1"),
+        ("GET", "/api/actors"), ("DELETE", "/api/sessions/main/queue/q-1"), ("GET", "/api/preview/bundle"),
     ])
     def test_a_route_of_the_application_refuses_an_agent(
         self, ws_instance, tmp_path, monkeypatch, method, path,

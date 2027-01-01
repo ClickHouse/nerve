@@ -320,7 +320,8 @@ class Refused[Refusal](BaseModel):
 
 
 class RefusedText(BaseModel):
-    """A refusal of the sign-in, or of a turn in a session that closes."""
+    """A refusal of the sign-in, of a body that cannot be decoded, or of a turn
+    in a session that closes."""
 
     detail: str
     reason: Literal["archived", "deleted"] | None = Field(

@@ -51,7 +51,7 @@ from nerve.config import get_config
 from nerve.gateway.auth import require_auth
 from nerve.gateway.routes._deps import get_deps
 from nerve.gateway.routes.artifacts import ArtifactRefusal
-from nerve.gateway.routes.tasks import Refused
+from nerve.gateway.routes.tasks import Refused, RefusedOrText
 
 router = APIRouter(dependencies=[Depends(require_auth)])
 
@@ -215,7 +215,7 @@ def bundle_view(bundle: Bundle) -> dict[str, Any]:
 
 @router.get("/api/preview/bundle", responses={
     200: {"model": PreviewBundle},
-    403: {"model": Refused[ArtifactRefusal]},
+    403: {"model": RefusedOrText[ArtifactRefusal]},
     404: {"model": Refused[ArtifactRefusal]},
     409: {"model": Refused[ArtifactRefusal]},
     422: {"model": Refused[ArtifactRefusal]},
@@ -230,7 +230,7 @@ async def preview_bundle(path: str = ""):
 
 
 @router.get("/api/preview/file", response_class=Response, responses={
-    200: {"description": "The bytes, with the media type of the file", "content": {"application/octet-stream": {}}},
+    200: {"description": "The bytes, with the media type that the bundle has for the file", "content": {"*/*": {}}},
     404: {"model": Refused[ArtifactRefusal]},
     409: {"model": Refused[ArtifactRefusal]},
     413: {"model": Refused[ArtifactRefusal]},

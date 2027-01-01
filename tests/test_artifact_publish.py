@@ -46,7 +46,7 @@ from nerve.artifacts.publish import (
     result_text,
 )
 from nerve.config import ArtifactsConfig, NerveConfig, load_config, validate_config_keys
-from nerve.gateway.auth import AUTH_MODE_ENV
+from nerve.gateway.auth import AUTH_MODE_ENV, NO_SECRET_DETAIL
 from nerve.mcp_gateway import McpGatewayServer
 from tests.artifact_platform_fake import (
     ARTIFACTS_URL,
@@ -809,17 +809,17 @@ class TestTheRoute:
         return TestClient(self.app(rig, monkeypatch, **settings))
 
     @staticmethod
-    def app(rig, monkeypatch, *, mode: str = "external", publish: bool = True, db=None) -> FastAPI:
+    def app(rig, monkeypatch, *, mode: str = "external", publish: bool = True, origins=(STORE,), db=None) -> FastAPI:
         import nerve.config as cfgmod
         from nerve.gateway.auth import require_auth
         from nerve.gateway.routes import _deps as deps_module
-        from nerve.gateway.routes import register_all_routes
+        from nerve.gateway.server import create_app
         from nerve.identity import Actor
 
         monkeypatch.setenv(AUTH_MODE_ENV, mode)
         config = NerveConfig.from_dict({
             "workspace": str(rig.workspace),
-            "artifacts": {"publish": publish, "upload_origins": [STORE]},
+            "artifacts": {"publish": publish, "upload_origins": list(origins)},
         })
         monkeypatch.setattr(cfgmod, "_config", config, raising=False)
         engine = SimpleNamespace(
@@ -830,8 +830,7 @@ class TestTheRoute:
         monkeypatch.setattr(publish_mod, "_gateway_server", rig.server)
         monkeypatch.setattr(publish_mod, "upload_client", lambda: rig.http)
         monkeypatch.setattr("nerve.artifacts.bundle.KIT_DIR", rig.kit)
-        app = FastAPI()
-        app.include_router(register_all_routes())
+        app = create_app()
         app.dependency_overrides[require_auth] = lambda: Actor(actor_id=PERSON, kind="human")
         return app
 
@@ -891,6 +890,16 @@ class TestTheRoute:
         r = self._client(rig, monkeypatch).post("/api/artifacts/publish", **request_body)
         assert r.status_code == 422
         assert [f["type"] for f in r.json()["detail"]] == [fault]
+
+    def test_a_body_that_cannot_be_decoded_and_a_sign_in_that_is_not_ready_are_a_text(self, rig, monkeypatch):
+        client = self._client(rig, monkeypatch)
+        r = client.post(
+            "/api/artifacts/publish", content=b'{"path": "\xff"}', headers={"Content-Type": "application/json"},
+        )
+        assert (r.status_code, r.json()) == (400, {"detail": "There was an error parsing the body"})
+        client.app.dependency_overrides.clear()
+        r = client.post("/api/artifacts/publish", json={"path": "deck", "title": "T"})
+        assert (r.status_code, r.json()) == (503, {"detail": NO_SECRET_DETAIL})
 
     @pytest.mark.parametrize("mode,publish", [("local", True), ("external", False)])
     def test_no_route_without_the_feature(self, rig, monkeypatch, mode, publish):
@@ -1045,10 +1054,10 @@ class TestPinnedAtStart:
 
     def test_on_at_start_stays_on(self, rig, monkeypatch, external):
         rig.deck()
-        client = TestTheRoute()._client(rig, monkeypatch, publish=True)
         publish_mod.pin_publish_settings(NerveConfig.from_dict(
             {"artifacts": {"publish": True, "viewer_origin": VIEWER, "upload_origins": [STORE]}},
         ))
+        client = TestTheRoute()._client(rig, monkeypatch, publish=True)
         later = self._reload(monkeypatch, publish=False)
         assert PUBLISH_TOOL not in config_excluded_tools(later)
         assert client.post("/api/artifacts/publish", json={"path": "deck", "title": "T"}).status_code == 200
@@ -1354,11 +1363,8 @@ class TestUploadOrigins:
         assert rig.platform.calls == [] and rig.store.requests == []
 
     def test_the_route_with_an_empty_list_is_a_configuration_error(self, rig, monkeypatch):
-        import nerve.config as cfgmod
-
         rig.deck()
-        client = TestTheRoute()._client(rig, monkeypatch)
-        cfgmod._config.artifacts.upload_origins = ()
+        client = TestTheRoute()._client(rig, monkeypatch, origins=())
         r = client.post("/api/artifacts/publish", json={"path": "deck", "title": "T"})
         assert (r.status_code, r.json()["detail"]["code"]) == (409, publish_mod.UPLOAD_ORIGINS_MISSING)
         assert rig.platform.calls == []

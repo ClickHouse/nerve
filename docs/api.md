@@ -3519,7 +3519,8 @@ read the session token. `?download=1` makes an image an attachment too.
 What the Preview tab of the web UI reads (see
 [Preview](web-ui.md#preview)). `path` is the path of a bundle: relative to
 the workspace, or an absolute path below it. Errors are
-`{"detail": {"code": "<code>", "message": "<sentence>"}}`. The routes exist
+`{"detail": {"code": "<code>", "message": "<sentence>"}}`, and a text as
+`detail` for a refusal of the sign-in. The routes exist
 only with `artifacts.preview` on; the web UI learns of them from
 [`GET /api/auth/me`](#get-apiauthme).
 
@@ -3618,7 +3619,8 @@ sends the newer one.
 
 Errors are `{"detail": {"code": "<code>", "message": "<sentence>"}}`. The
 `message` is a sentence for a person. 400 `invalid_arguments`; 404
-`not_found` (no artifact `artifact_id` of this agent); 409 `server_missing`
+`not_found` (no artifact `artifact_id` of this agent: publish without
+`artifact_id` to make a new artifact); 409 `server_missing`
 (the catalog of the MCP gateway has no `nerve-artifacts` server for this agent),
 `server_refused` (the gateway did not let the agent use the server: the
 policy of the tenant, or no working credential) and
@@ -3636,9 +3638,15 @@ other code: a refusal of the bundle (the codes of
 `not_found` for a path that does not exist, and `changed` for a file that
 is not the described file when it is opened for the upload) or a refusal
 reason of the platform (for example
-`restricted_egress` or `limit_tenant_storage`). A body that is not JSON, or
-that does not have the fields of the request, is also 422: `detail` is then
-the list of the validation errors. No answer holds an upload link.
+`restricted_egress` or `limit_tenant_storage`). With `version_not_pending`, the
+platform removed the version before the publish ended, and the artifact stays.
+With `limit_version_count`, the artifact takes no more versions: publish without
+`artifact_id`. No answer holds an upload link.
+
+Some errors have another `detail`. It is the list of the validation errors for
+a 422 of a body that is not JSON or does not have the fields of the request. It
+is a text for a 400 of a body that cannot be decoded, and for a refusal of the
+sign-in (401, 403 or 503).
 
 #### `GET /api/artifacts?path=<path>`
 The artifacts that this agent published with `POST /api/artifacts/publish` or

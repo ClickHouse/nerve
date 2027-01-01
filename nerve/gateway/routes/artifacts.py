@@ -40,7 +40,7 @@ from nerve.artifacts.publish import (
 from nerve.config import get_config
 from nerve.gateway.auth import require_auth
 from nerve.gateway.routes._deps import build_route_tool_context, get_deps, get_tool_registry
-from nerve.gateway.routes.tasks import Refused
+from nerve.gateway.routes.tasks import Refused, RefusedOrText
 from nerve.identity import Actor
 
 router = APIRouter()
@@ -86,7 +86,6 @@ class PublishFault(BaseModel):
     type: str
     loc: list[str | int]
     msg: str
-    input: Any
     ctx: dict[str, Any] | None = None
 
 
@@ -143,12 +142,12 @@ async def list_artifacts(path: str | None = None, actor: Actor = Depends(require
 
 @router.post("/api/artifacts/publish", responses={
     200: {"model": PublishedArtifact},
-    400: {"model": Refused[ArtifactRefusal]},
+    400: {"model": RefusedOrText[ArtifactRefusal]},
     404: {"model": Refused[ArtifactRefusal]},
     409: {"model": Refused[ArtifactRefusal]},
     422: {"model": PublishInvalid},
     502: {"model": Refused[ArtifactRefusal]},
-    503: {"model": Refused[ArtifactRefusal]},
+    503: {"model": RefusedOrText[ArtifactRefusal]},
 })
 async def publish(body: PublishRequest, actor: Actor = Depends(require_auth)):
     """Publish the bundle of ``path`` with ``title`` (a new version of
