@@ -563,15 +563,15 @@ class TestReadPathQueries:
             )
 
         # Among the newest runs the one that was active last wins, not the newest id.
-        await active(24, "2027-01-01T00:00:00+00:00")
+        await active(24, "2127-01-01T00:00:00+00:00")
         assert await db.get_latest_cron_session_id("job") == "cron:job:20260124-000000"
         # A run older than the newest 20 is not read, whatever its activity.
-        await active(3, "2028-01-01T00:00:00+00:00")
+        await active(3, "2128-01-01T00:00:00+00:00")
         assert await db.get_latest_cron_session_id("job") == "cron:job:20260124-000000"
         # The persistent session is always read.
         await db.create_session("cron:job", source="cron", actor=None)
         await db._write(
-            "UPDATE sessions SET last_activity_at = '2029-01-01T00:00:00+00:00' WHERE id = 'cron:job'"
+            "UPDATE sessions SET last_activity_at = '2129-01-01T00:00:00+00:00' WHERE id = 'cron:job'"
         )
         assert await db.get_latest_cron_session_id("job") == "cron:job"
 
@@ -599,7 +599,7 @@ class TestReadPathQueries:
                     f"cron:{job}:202602{day:02d}-000000-0000abcd", source="cron", actor=None,
                 )
         await db._write(
-            "UPDATE sessions SET last_activity_at = '2027-01-01T00:00:00+00:00' "
+            "UPDATE sessions SET last_activity_at = '2127-01-01T00:00:00+00:00' "
             "WHERE id LIKE 'cron:sync:%:%'"
         )
         assert await db.get_latest_cron_session_id("sync") == "cron:sync:20260101-000000-0000abcd"
