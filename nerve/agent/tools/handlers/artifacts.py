@@ -10,17 +10,22 @@ the cause.
 The result text has the viewer address, the version and who can see it;
 the web chat shows the viewer from it. ``structured`` (for the route only)
 has the same values. Neither has an upload link or the ID of a person.
+
+The handler also keeps the list of ``GET /api/artifacts``: what the agent
+published, with its path. A share of a chat does not run this handler.
 """
 
 from __future__ import annotations
 
 import logging
+import uuid
 from typing import Any
 
 from nerve.agent.tools.registry import ToolContext, ToolResult, ToolSpec
 from nerve.agent.tools.schemas import PUBLISH_ARTIFACT_SCHEMA
 from nerve.artifacts.publish import (
     PUBLISH_TOOL,
+    Published,
     PublishError,
     publish_artifact,
     publish_settings,
@@ -29,6 +34,33 @@ from nerve.artifacts.publish import (
 from nerve.config import get_config
 
 logger = logging.getLogger(__name__)
+
+
+async def _list_artifact(ctx: ToolContext, published: Published) -> None:
+    """Put the artifact in the list. The platform has it already, so an error
+    here does not fail the publish."""
+    if ctx.db is None:
+        return
+    try:
+        await ctx.db.save_published_artifact(
+            published.artifact_id, path=published.path, title=published.title,
+            version=published.version, viewer_url=published.viewer_url,
+            expires_at=published.expires_at, session_id=ctx.session_id if ctx.is_session else None,
+        )
+    except Exception:
+        logger.exception("The list of artifacts does not have version %s of %s",
+                         published.version, published.artifact_id)
+
+
+async def _unlist_artifact(ctx: ToolContext, artifact_id: str) -> None:
+    """Take an artifact that the platform does not know out of the list."""
+    if ctx.db is None:
+        return
+    try:
+        # The list has the canonical form of the ID.
+        await ctx.db.delete_published_artifact(str(uuid.UUID(artifact_id)))
+    except Exception:
+        logger.exception("The list of artifacts still has %s", artifact_id)
 
 
 async def publish_artifact_handler(ctx: ToolContext, args: dict) -> ToolResult:
@@ -49,10 +81,13 @@ async def publish_artifact_handler(ctx: ToolContext, args: dict) -> ToolResult:
         )
     except PublishError as e:
         logger.info("Artifact publish refused (%s)", e.code)
+        if e.code == "not_found" and not e.bundle and args.get("artifact_id"):
+            await _unlist_artifact(ctx, args["artifact_id"])
         error: dict[str, Any] = {"code": e.code, "message": e.message}
         if e.bundle:
             error["bundle"] = True
         return ToolResult.text(f"Not published: {e.message}", is_error=True, structured={"error": error})
+    await _list_artifact(ctx, published)
     return ToolResult.text(
         result_text(published),
         structured={

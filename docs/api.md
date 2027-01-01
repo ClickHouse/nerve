@@ -3640,6 +3640,42 @@ reason of the platform (for example
 that does not have the fields of the request, is also 422: `detail` is then
 the list of the validation errors. No answer holds an upload link.
 
+#### `GET /api/artifacts?path=<path>`
+The artifacts that this agent published with `POST /api/artifacts/publish` or
+with the tool `publish_artifact`, the last publish first. This is a list of what
+this agent published, not of what the platform still has: an artifact that was
+removed there stays in the list until the next publish of it is refused with
+`not_found`. The route exists only where `POST /api/artifacts/publish` exists.
+
+```json
+Response: { "artifacts": [{
+  "artifact_id": "7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+  "path": "decks/q3/index.html",
+  "title": "Q3 review",
+  "version": 2,
+  "viewer_url": "https://artifacts.example.test/t/<tenant>/a/7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+  "expires_at": "2026-12-25T10:00:00Z",
+  "published_at": "2026-12-11T10:00:00.123456+00:00",
+  "session_id": "3f2a9c1e"
+}] }
+```
+
+With `path` (relative to the workspace, or an absolute path below it), only the
+artifacts of that bundle. A folder and its `index.html` are the same bundle. A
+path that can have no bundle gives an empty list. To publish a new version of a
+file, take the first artifact of its path.
+
+- Each artifact has the values of its highest version. `path` is the `path` of
+  the bundle of that version (see
+  [`GET /api/preview/bundle`](#get-apipreviewbundlepathpath)), so a new version
+  from another path moves the artifact to that path.
+- `session_id` is the session in which the tool published the version, and
+  `null` for the **Publish** button. The session can be deleted.
+- An artifact past `expires_at` is not in the list: the platform does not know
+  it any more.
+- The [shares of chats](#chat-shares) are not in the list, and neither are the
+  artifacts from before Nerve kept it, until their next version.
+
 ### Chat shares
 
 A person shares a chat, or one answer of it (the assistant message and

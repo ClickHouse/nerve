@@ -932,6 +932,80 @@
         "title": "AnswerInjectedEvent",
         "type": "object"
       },
+      "Artifact": {
+        "description": "The highest version of an artifact that this agent published.",
+        "properties": {
+          "artifact_id": {
+            "title": "Artifact Id",
+            "type": "string"
+          },
+          "expires_at": {
+            "title": "Expires At",
+            "type": "string"
+          },
+          "path": {
+            "description": "The path of the bundle, relative to the workspace",
+            "title": "Path",
+            "type": "string"
+          },
+          "published_at": {
+            "title": "Published At",
+            "type": "string"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The session that published it, null for the Publish button. It can be deleted",
+            "title": "Session Id"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          },
+          "viewer_url": {
+            "title": "Viewer Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "artifact_id",
+          "path",
+          "title",
+          "version",
+          "viewer_url",
+          "expires_at",
+          "published_at",
+          "session_id"
+        ],
+        "title": "Artifact",
+        "type": "object"
+      },
+      "ArtifactList": {
+        "properties": {
+          "artifacts": {
+            "items": {
+              "$ref": "#/components/schemas/Artifact"
+            },
+            "title": "Artifacts",
+            "type": "array"
+          }
+        },
+        "required": [
+          "artifacts"
+        ],
+        "title": "ArtifactList",
+        "type": "object"
+      },
       "ArtifactRefusal": {
         "description": "Why a preview or a publish is not possible.",
         "properties": {
@@ -12131,6 +12205,43 @@
           }
         },
         "summary": "List Actors"
+      }
+    },
+    "/api/artifacts": {
+      "get": {
+        "description": "The artifacts that this agent published, the last publish first, or\nonly those of the bundle of ``path``. An artifact past its end date is not\nin the list. One that was removed on the platform can be.\n\nThe route exists only in external mode with ``artifacts.publish`` on.",
+        "operationId": "list_artifacts_api_artifacts_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "path",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Path"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtifactList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Artifacts"
       }
     },
     "/api/artifacts/publish": {

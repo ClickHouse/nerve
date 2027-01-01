@@ -1,11 +1,15 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const publishArtifact = vi.fn();
+const listArtifacts = vi.fn();
 vi.mock('../../api/client', async (orig) => ({
   ...(await orig<typeof import('../../api/client')>()),
-  api: { publishArtifact: (...args: unknown[]) => publishArtifact(...args) },
+  api: {
+    publishArtifact: (...args: unknown[]) => publishArtifact(...args),
+    listArtifacts: (...args: unknown[]) => listArtifacts(...args),
+  },
 }));
 const copyToClipboard = vi.fn();
 vi.mock('../../utils/clipboard', () => ({
@@ -14,7 +18,7 @@ vi.mock('../../utils/clipboard', () => ({
 
 const { useHostedStore } = await import('../../api/hosted');
 const { useArtifactStore, resetArtifactConfig, applyViewerArtifacts } = await import('../../stores/artifactStore');
-const { PublishButton } = await import('./PublishButton');
+const { PublishButton, UNKNOWN_TEXT } = await import('./PublishButton');
 const { defaultTitle } = await import('./title');
 const { ApiError } = await import('../../api/hosted');
 
@@ -27,6 +31,7 @@ const PUBLISHED = {
 
 beforeEach(() => {
   publishArtifact.mockReset();
+  listArtifacts.mockReset().mockResolvedValue({ artifacts: [] });
   copyToClipboard.mockReset();
 });
 afterEach(() => {
@@ -70,9 +75,68 @@ describe('the Publish button of the Preview tab', () => {
 
     await userEvent.click(screen.getByRole('button', { name: 'Publish' }));
     expect(screen.getByRole('dialog')).toHaveTextContent('a new version of q3');
+    expect(listArtifacts).toHaveBeenCalledOnce();
     await userEvent.click(screen.getAllByRole('button', { name: 'Publish' }).at(-1)!);
     expect(publishArtifact).toHaveBeenLastCalledWith('decks/q3/index.html', 'Q3 review', PUBLISHED.artifact_id);
     expect(await screen.findByText(/This version does not have the changes/)).toBeInTheDocument();
+  });
+
+  it('publishes a new version of the newest artifact of the path', async () => {
+    on();
+    const older = { ...PUBLISHED, artifact_id: '0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d', title: 'Old' };
+    let answer: (value: unknown) => void = () => {};
+    listArtifacts.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+    publishArtifact.mockResolvedValue({ ...PUBLISHED, version: 2 });
+    render(<PublishButton path="decks/q3" disabled={false} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Publish' }));
+    expect(listArtifacts).toHaveBeenCalledExactlyOnceWith('decks/q3');
+
+    // No publish before the answer: it could make a second artifact.
+    expect(screen.getByRole('dialog')).toHaveTextContent('Checking for an earlier version...');
+    expect(screen.getAllByRole('button', { name: 'Publish' }).at(-1)).toBeDisabled();
+    fireEvent.submit(screen.getByLabelText('Title').closest('form')!);
+    expect(publishArtifact).not.toHaveBeenCalled();
+
+    answer({ artifacts: [{ ...PUBLISHED, title: 'Q3 review' }, older] });
+    expect(await screen.findByText('This publishes a new version of Q3 review at the same link.')).toBeInTheDocument();
+    expect(screen.getByLabelText('Title')).toHaveValue('Q3 review');
+    await userEvent.click(screen.getAllByRole('button', { name: 'Publish' }).at(-1)!);
+    expect(publishArtifact).toHaveBeenLastCalledWith('decks/q3', 'Q3 review', PUBLISHED.artifact_id);
+    expect(await screen.findByText(/is published as version 2/)).toBeInTheDocument();
+  });
+
+  it('makes a new artifact after the platform does not know the earlier one', async () => {
+    on();
+    listArtifacts.mockResolvedValue({ artifacts: [PUBLISHED] });
+    const refusal = (status: number) => new ApiError(status, JSON.stringify({
+      detail: { code: 'not_found', message: status === 404 ? 'The artifact does not exist.' : 'The path does not exist.' },
+    }));
+    publishArtifact.mockRejectedValueOnce(refusal(422)).mockRejectedValueOnce(refusal(404)).mockResolvedValueOnce(PUBLISHED);
+    render(<PublishButton path="decks/q3" disabled={false} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Publish' }));
+    const publish = () => userEvent.click(screen.getAllByRole('button', { name: 'Publish' }).at(-1)!);
+    await screen.findByText(/a new version of q3/);
+
+    // The path does not exist: the artifact is still the one of the path.
+    await publish();
+    expect(await screen.findByRole('alert')).toHaveTextContent('The path does not exist.');
+    await publish();
+    expect(publishArtifact).toHaveBeenLastCalledWith('decks/q3', 'q3', PUBLISHED.artifact_id);
+    expect(await screen.findByText('The artifact does not exist.')).toBeInTheDocument();
+    await publish();
+    expect(publishArtifact).toHaveBeenLastCalledWith('decks/q3', 'q3', undefined);
+    expect(await screen.findByText(/is published as version 1/)).toBeInTheDocument();
+  });
+
+  it('can publish when the earlier artifact cannot be read, and says what that does', async () => {
+    on();
+    listArtifacts.mockRejectedValueOnce(new Error('offline'));
+    publishArtifact.mockResolvedValue(PUBLISHED);
+    render(<PublishButton path="decks/q3" disabled={false} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Publish' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(UNKNOWN_TEXT);
+    await userEvent.click(screen.getAllByRole('button', { name: 'Publish' }).at(-1)!);
+    expect(await screen.findByText(/is published as version 1/)).toBeInTheDocument();
   });
 
   it('copies the link', async () => {

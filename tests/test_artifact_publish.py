@@ -784,7 +784,7 @@ class TestNoLinkInAnyOutput:
 
     def test_the_result_text_has_the_address_and_no_link(self):
         published = publish_mod.Published(
-            artifact_id="7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d", version=2,
+            path="decks/q3", artifact_id="7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d", version=2,
             viewer_url=f"{VIEWER}/t/{TENANT}/a/7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
             expires_at="2026-12-25T10:00:00Z", title="Q3 review",
         )
@@ -895,6 +895,7 @@ class TestTheRoute:
     @pytest.mark.parametrize("mode,publish", [("local", True), ("external", False)])
     def test_no_route_without_the_feature(self, rig, monkeypatch, mode, publish):
         client = self._client(rig, monkeypatch, mode=mode, publish=publish)
+        assert client.get("/api/artifacts").status_code == 404
         assert client.post("/api/artifacts/publish", json={"path": "deck", "title": "T"}).status_code in (404, 405)
 
 

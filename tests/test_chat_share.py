@@ -1172,6 +1172,8 @@ class TestTheRoutes:
         }
         assert (first["version"], first["title"], first["new_artifact"]) == (1, "Q3 chart", False)
         assert first["viewer_url"] == f"{VIEWER}/t/{TENANT}/a/{first['artifact_id']}"
+        # A shared chat is not a publish of a workspace path.
+        assert (await api.http.get("/api/artifacts")).json() == {"artifacts": []}
         begin = api.platform.args("begin_artifact_version")[0]
         assert begin["entry"] == "index.html" and begin["on_behalf_of"] == ALICE.actor_id
         files = _uploaded(api.platform)

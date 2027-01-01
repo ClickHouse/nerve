@@ -156,7 +156,7 @@ class FakePlatform:
         return {
             "artifact_id": version.artifact_id, "version": version.number,
             "viewer_url": f"{VIEWER}/t/{TENANT}/a/{version.artifact_id}",
-            "expires_at": "2026-12-25T10:00:00Z",
+            "expires_at": "2126-12-25T10:00:00Z",
         }
 
     def _key(self, version_id: str, path: str) -> str:

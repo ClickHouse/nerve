@@ -13,6 +13,15 @@ export interface ViewerArtifacts {
   viewer_origin: string | null;
 }
 
+/** One artifact of `GET /api/artifacts`: the highest version that this agent published. */
+export interface Artifact extends Omit<PublishedArtifact, 'changed_after'> {
+  /** The path of the bundle, relative to the workspace. */
+  path: string;
+  published_at: string;
+  /** The session that published it, or null for the Publish button. */
+  session_id: string | null;
+}
+
 /** `POST /api/artifacts/publish`: a complete version of an artifact. */
 export interface PublishedArtifact {
   artifact_id: string;

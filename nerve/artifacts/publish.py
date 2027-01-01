@@ -210,6 +210,8 @@ class PublishError(Exception):
 class Published:
     """A complete version of an artifact."""
 
+    # The path of the bundle (``Bundle.path``).
+    path: str
     artifact_id: str
     version: int
     viewer_url: str
@@ -788,6 +790,7 @@ async def publish_bundle(
     if _uuid(done, "artifact_id", TOOL_COMPLETE) != begun_artifact:
         raise _invalid_answer(TOOL_COMPLETE)
     return Published(
+        path=bundle.path,
         artifact_id=begun_artifact,
         version=_number(done, "version", TOOL_COMPLETE),
         viewer_url=_http_url(_string(done, "viewer_url", TOOL_COMPLETE), TOOL_COMPLETE),
