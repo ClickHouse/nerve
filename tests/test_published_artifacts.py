@@ -122,6 +122,16 @@ async def test_an_artifact_that_the_platform_does_not_know_leaves_the_list(agent
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("tool", ["get_artifact_upload_links", "complete_artifact_version"])
+async def test_a_pending_version_that_is_gone_leaves_the_artifact_in_the_list(agent, tool):
+    deck = await agent.tool("deck")
+    agent.rig.platform.hooks[tool] = lambda args: {"reason": "not_found", "message": "m"}
+    response = await agent.button("deck", artifact_id=deck["artifact_id"])
+    assert (response.status_code, response.json()["detail"]["code"]) == (422, "version_not_pending")
+    assert await agent.versions() == [("deck", 1)]
+
+
+@pytest.mark.asyncio
 async def test_the_higher_version_stays_when_an_older_publish_ends_later(agent):
     artifact_id = (await agent.tool("deck"))["artifact_id"]
     begun, newer_is_done = asyncio.Event(), asyncio.Event()

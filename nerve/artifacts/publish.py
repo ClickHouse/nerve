@@ -413,7 +413,11 @@ async def _call(
             "The platform did not answer the publish. Try again in a minute.",
         ) from None
     if result.is_error:
-        raise _refusal(result.text, known_paths)
+        refusal = _refusal(result.text, known_paths)
+        # These calls name the pending version: the artifact can still exist.
+        if refusal.code == "not_found" and name != TOOL_BEGIN:
+            refusal = PublishError("version_not_pending", REFUSAL_SENTENCES["version_not_pending"])
+        raise refusal
     try:
         data = json.loads(result.text)
     except ValueError:
