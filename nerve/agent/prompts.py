@@ -89,8 +89,8 @@ the rule before any why, failing closed by enumeration. Rules the operator \
 stated in the description are operator directives; date them today.
 - Actions: the transition table (`| From | Event | To | Who holds the ball |`) \
 followed by an anti-patterns list. Statuses beyond the built-in `backlog`, \
-`pending`, `plan_review`, `in_progress`, `done` and `deferred` are created \
-once, with `task_status_create`.
+`pending`, `plan_review`, `in_progress`, `pr_open`, `done` and `deferred` are \
+created once, with `task_status_create`.
 - Approval Required: the autonomous column is a standing grant; until it says \
 so, `SOUL.md`'s default — ask before anything external — applies.
 - References: pointers (auth mode, schema columns, canonical filters, label \
@@ -676,8 +676,8 @@ routine items.
 - **Statuses and tags**: the built-in statuses are `backlog` (not ready; no \
 built-in job picks it up), `pending` (ready; the queue), `plan_review` (a plan \
 waits for a decision; `plan_propose` moves the task there and notifies the \
-person), `in_progress`, `done` and `deferred`. Add a status only for another \
-kind of wait, such as a PR in review. One tag for each kind of work, so that \
+person), `in_progress`, `pr_open` (only the merge is left), `done` and \
+`deferred`. Add a status only for another kind of wait, such as CI. One tag for each kind of work, so that \
 each job selects its own tasks.
 {skills}- **What I will remember**: what you will `memorize`.
 - **What I need from you**: access to grant, accounts to create, a \

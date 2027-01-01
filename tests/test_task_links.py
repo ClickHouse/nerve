@@ -74,7 +74,6 @@ async def nerve(install, gh):  # noqa: F811
             assert response.status_code == status, response.text
             return response.json()
 
-        await install.db.create_task_status("pr_open", "PR open", "#888888")
         await reader.start(install.db)
         yield SimpleNamespace(
             db=install.db, engine=install.engine, install=install, ctx=ctx, gh=gh, call=call,
