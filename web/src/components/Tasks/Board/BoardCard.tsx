@@ -5,6 +5,7 @@ import type { Task } from '../../../api/client';
 import { formatTimeAgo } from '../../../utils/dateGroups';
 import { Badge } from '../../ui';
 import { Calendar, Clock, ExternalLink, Hourglass, MessageSquare } from '../../ui/icons';
+import { TaskPullRequestChip } from '../TaskPullRequestChip';
 import { CreatedInLink } from '../TaskSessions';
 
 /**
@@ -122,6 +123,7 @@ function BoardCardInner({ task, statusSince, onOpen }: BoardCardProps) {
             <Hourglass size={10} /> {age.days}d
           </span>
         )}
+        <TaskPullRequestChip task={task} size={10} />
         {!!task.comment_count && (
           <span
             className="flex items-center gap-1 text-text-faint"

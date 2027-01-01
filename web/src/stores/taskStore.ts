@@ -325,6 +325,14 @@ export const useTaskStore = create<TaskState>((set, get) => ({
         .catch(() => {});
     }
 
+    // The list takes only the state of the pull requests. Another field could
+    // move the row out of the filter or the order of the list.
+    set({
+      tasks: get().tasks.map((t) => (
+        t.id === task.id ? { ...t, pull_requests: task.pull_requests } : t
+      )),
+    });
+
     if (lanes.length === 0) return;
 
     const currentLane = lanes.find((l) => l.tasks.some((t) => t.id === task.id));

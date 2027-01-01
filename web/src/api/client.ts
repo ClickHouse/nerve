@@ -7,7 +7,7 @@ import type {
   StopAgentResponse, StopAllResult, StopTurnResult,
 } from '../types/agents';
 import type { FileDiff } from '../types/chat';
-import type { PullRequestResult } from '../types/github';
+import type { PullRequestResult, TaskLink, TaskPullRequest } from '../types/github';
 import type { McpAppResource, McpAppTool, McpAppsConfig, McpCallToolResult } from '../types/mcpApps';
 import type { PreviewBundle, ViewerPreview } from '../types/preview';
 import type { PublishedArtifact, ViewerArtifacts } from '../types/artifacts';
@@ -731,9 +731,13 @@ export interface Task {
   created_session_id?: string | null;
   /** That session's title (its id when untitled); null once it is deleted. */
   created_session_title?: string | null;
+  /** The pull requests that the task ends with, by number. */
+  pull_requests?: TaskPullRequest[];
   content?: string;
   /** The sessions of the task. Only `GET /api/tasks/{id}` returns it. */
   sessions?: TaskSession[];
+  /** All pull requests of the task, also the related ones. Only `GET /api/tasks/{id}` returns it. */
+  links?: TaskLink[];
   /** The actor that created the task. Only `GET /api/tasks/{id}` returns it. */
   created_by_actor_id?: string | null;
 }

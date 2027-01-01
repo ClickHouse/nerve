@@ -384,6 +384,7 @@ Full-page markdown editor for task content:
 - **Sessions**: below the content in preview mode, the sessions that created, implemented or updated the task, each with a link to its chat
 - **Plan**: the latest plan of the task (`GET /api/tasks/{id}/plans`), with its version, its status and **Open plan**. A pending plan with no revision request shows one row, "Plan vN waits for your review", with **Review**; the full row opens the plan. The section reads the plans again when the task changes, for example when `plan_propose` writes its note
 - **Comments**: below the content in preview mode. Each comment shows its author ("Nerve for <person>" for an agent comment), its age and its markdown text. **Comment** (or Ctrl+Enter / Cmd+Enter) adds one; the delete button shows on your own comments only. The list reads the comments again when the task changes, so a comment by another person or by the agent shows without a reload. Board cards show the comment count
+- **Pull requests**: a card shows one short text for the [pull requests](#pull-requests) that the task ends with, for example "#12 in review", "#12, 2 checks failed" or "3 PRs, 1 merged"
 - **Back button** — returns to the task list
 
 Saving writes the full markdown file to disk and re-syncs the title and deadline to SQLite.

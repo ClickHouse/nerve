@@ -3,6 +3,7 @@ import { Calendar, Clock, ExternalLink, MessageSquare } from '../ui/icons';
 import type { Task } from '../../stores/taskStore';
 import { formatTimeAgo } from '../../utils/dateGroups';
 import { StatusBadge, StatusSelect } from './StatusControls';
+import { TaskPullRequestChip } from './TaskPullRequestChip';
 import { CreatedInLink } from './TaskSessions';
 
 export function TaskCard({ task, onStatusChange }: {
@@ -47,6 +48,7 @@ export function TaskCard({ task, onStatusChange }: {
               <Clock size={11} /> {formatTimeAgo(task.updated_at)}
             </span>
           )}
+          <TaskPullRequestChip task={task} size={11} />
           {!!task.comment_count && (
             <span
               className="flex items-center gap-1 text-text-faint whitespace-nowrap"

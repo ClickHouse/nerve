@@ -202,6 +202,17 @@ describe('handleTaskEvent', () => {
     expect(laneTotal('pending')).toBe(3);
   });
 
+  it('gives a row of the list only the new state of its pull requests', () => {
+    useTaskStore.setState({ tasks: [task('a'), task('b')], lanes: [] });
+    const pull_requests = [{
+      url: 'https://github.com/acme/widgets/pull/12', repo: 'acme/widgets', number: 12,
+      state: 'merged' as const, review: null, checks_failed: 0, checks_running: 0,
+      seen_at: null, error: null,
+    }];
+    useTaskStore.getState().handleTaskEvent({ ...task('b', 'done'), pull_requests });
+    expect(useTaskStore.getState().tasks).toEqual([task('a'), { ...task('b'), pull_requests }]);
+  });
+
   it('re-slots a card that changed status elsewhere', () => {
     useTaskStore.getState().handleTaskEvent(task('a', 'in_progress', 2048));
 
