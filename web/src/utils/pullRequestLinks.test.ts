@@ -54,7 +54,7 @@ describe('findPullRequests', () => {
       .toEqual(['https://github.com/example/repo/pull/12']);
   });
 
-  it.each(['12abc', '12x', '12-fix', '12A'])('ignores /pull/%s', (tail) => {
+  it.each(['12abc', '12x', '12-fix', '12A', '3000000000'])('ignores /pull/%s', (tail) => {
     expect(urls([text(`https://github.com/example/repo/pull/${tail}`)])).toEqual([]);
   });
 
