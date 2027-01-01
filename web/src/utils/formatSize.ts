@@ -1,6 +1,7 @@
-/** A size in bytes for a person, for example `3.1 KB`. */
+/** A size in bytes for a person, with one decimal below 10: `3.1 KB`, `212 KB`. */
 export function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  const inMegabytes = bytes >= 1024 * 1024;
+  const size = bytes / (inMegabytes ? 1024 * 1024 : 1024);
+  return `${Number(size.toFixed(size < 10 ? 1 : 0))} ${inMegabytes ? 'MB' : 'KB'}`;
 }

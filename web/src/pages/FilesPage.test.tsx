@@ -243,7 +243,7 @@ describe('FilesPage workspace tree', () => {
     const viewerLink = img.closest('a')!;
     expect(viewerLink).toHaveAttribute('data-lightbox', '/api/workspace/download?path=notes%2Fshot.png&inline=1');
     expect(viewerLink).toHaveAttribute('data-lightbox-download', '/api/workspace/download?path=notes%2Fshot.png');
-    const download = screen.getByRole('link', { name: 'Download (2.0 KB)' });
+    const download = screen.getByRole('link', { name: 'Download (2 KB)' });
     expect(download).toHaveAttribute('href', '/api/workspace/download?path=notes%2Fshot.png');
   });
 
