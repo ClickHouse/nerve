@@ -3304,15 +3304,15 @@ wheels = [
 
 [[package]]
 name = "xmemory-ai"
-version = "0.23.0"
+version = "2.0.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "httpx" },
     { name = "pydantic" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/49/d2/40b9219edec43536b6080da01b31ab11f9bd278d87481a3c9341c07a8a15/xmemory_ai-0.23.0.tar.gz", hash = "sha256:32e820ec1849c2373ba6ca8ba39fe0433f2ac4a1c34f0f3368d92bfde775bccd", size = 98331, upload-time = "2026-10-19T17:04:43.049Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/f3/c4/0d44a904ee153c3718fbecec8c97b6366cb1c66c7d76f6a78ee9e633d9aa/xmemory_ai-2.0.2.tar.gz", hash = "sha256:3ace3bcdc397388eb08d550c7f309a543243f8bf25ae1724492a4e7fd2e66bc8", size = 146524, upload-time = "2026-12-17T10:32:30.608Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ec/c8/251c32ed98e95fc87bd73825dc56eefb70ceabcd98c13437da176680ef9a/xmemory_ai-0.23.0-py3-none-any.whl", hash = "sha256:854e2868860f2960b4f95dd24a278526bf60426d2e0a9649af24fe045c0efff7", size = 53025, upload-time = "2026-10-19T17:04:41.768Z" },
+    { url = "https://files.pythonhosted.org/packages/ef/c2/895bec4b837b0c083a3c00ce50e9ffaadbf2239cacb634ca6f1df8c55ccc/xmemory_ai-2.0.2-py3-none-any.whl", hash = "sha256:a7a1d421313da2b3053bd86577494976e45a3cd4ed72f7906f46aefae10f5924", size = 70301, upload-time = "2026-12-17T10:32:29.591Z" },
 ]
 
 [[package]]
