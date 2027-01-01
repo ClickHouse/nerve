@@ -22,20 +22,20 @@ export function PublishedArtifactCard({ title, published, link, action }: {
       <FileTile kind="artifact" />
       <div className="min-w-0 flex-1">
         <div className="truncate font-medium text-text" title={title}>{title}</div>
-        <div className="flex items-center gap-2 text-xs text-text-muted">
-          <span className="shrink-0">Artifact{published.version !== null && `, version ${published.version}`}</span>
+        <div className="flex flex-wrap items-center gap-x-2 text-xs text-text-muted">
+          <span>Artifact{published.version !== null && `, version ${published.version}`}</span>
           {link ? (
             <a
               href={link}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 min-w-0 text-text-secondary hover:text-text"
+              className="flex min-w-0 max-w-fit flex-[1_1_6rem] items-center gap-1 text-text-secondary hover:text-text"
             >
               <span className="truncate font-mono">{published.address}</span>
               <ExternalLink size={12} className="shrink-0" aria-hidden="true" />
             </a>
           ) : (
-            <span className="truncate font-mono text-text-secondary">{published.address}</span>
+            <span className="min-w-0 flex-[1_1_6rem] truncate font-mono text-text-secondary">{published.address}</span>
           )}
         </div>
       </div>

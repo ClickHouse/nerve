@@ -20,6 +20,7 @@ describe('fileKind', () => {
     ['report.pdf.zip', 'archive'],
     ['backup.bin', 'file'],
     ['no-extension', 'file'],
+    ['zip', 'file'],
     ['ends-with-a-dot.', 'file'],
     ['x.constructor', 'file'],
     ['', 'file'],

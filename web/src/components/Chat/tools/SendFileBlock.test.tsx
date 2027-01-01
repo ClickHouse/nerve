@@ -90,7 +90,8 @@ describe('SendFileBlock', () => {
   it.each([
     ['report.csv', 'Sent file: report.csv (3,174 bytes)', 'Table, 3.1 KB'],
     ['notes (5 bytes).md', 'File ready: notes (5 bytes).md (12 bytes). Open the web panel to download.', 'Text, 12 B'],
-    ['archive.tar.zst', 'Sent.', 'Archive'],
+    ['two (75 bytes)\nparts.csv', 'Sent file: two (75 bytes)\nparts.csv (4,000 bytes)', 'Table, 3.9 KB'],
+    ['archive.tar.zst', 'Kept (20 bytes)', 'Archive'],
   ])('shows %s as a download card with its kind, and its size when the result has it', (name, result, detail) => {
     render(<SendFileBlock block={call(`/ws/${name}`, { result: claude(result) })} />);
     expect(screen.queryByRole('img')).not.toBeInTheDocument();

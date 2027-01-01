@@ -19,8 +19,8 @@ const ERROR_RESULT = /^Error:\s*/;
  */
 const COPY_RESULT = / The chat keeps copy ([0-9a-f]{16})\.$/;
 
-/** The size in a result text, for example `Sent file: report.csv (2,048 bytes)`. */
-const SIZE_RESULT = /^.* \(([\d,]+) bytes\)/;
+/** The size in the two result texts of a sent file, for example `Sent file: report.csv (2,048 bytes)`. */
+const SIZE_RESULT = /^(?:Sent file|File ready): .* \(([\d,]+) bytes\)/s;
 
 /** The reason that a call failed, or null when the file was sent. */
 function failure(block: ToolCallBlockData): string | null {
