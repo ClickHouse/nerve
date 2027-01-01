@@ -714,7 +714,7 @@ export interface TaskComment {
 /** A task that must be done, or a pull request that must be merged. */
 export type TaskWait =
   | { task_id: string; title: string }
-  | { url: string; repo: string; number: number; state: TaskPullRequest['state'] };
+  | Pick<TaskPullRequest, 'url' | 'repo' | 'number' | 'state' | 'error'>;
 
 /** The parent or a sub-task, in the detail of a task. */
 export type TaskRelative = Pick<Task, 'id' | 'title' | 'status'>;
