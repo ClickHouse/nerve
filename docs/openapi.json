@@ -9604,7 +9604,7 @@
         "type": "object"
       },
       "Task": {
-        "description": "The row of a task. The text is only in ``TaskDetail``.",
+        "description": "The row of a task. The text is only in ``TaskDetail``.\n\n``pull_requests`` are the ones that the task ends with, by number.",
         "properties": {
           "comment_count": {
             "title": "Comment Count",
@@ -9674,6 +9674,13 @@
             "title": "Position",
             "type": "number"
           },
+          "pull_requests": {
+            "items": {
+              "$ref": "#/components/schemas/TaskPullRequest"
+            },
+            "title": "Pull Requests",
+            "type": "array"
+          },
           "revision": {
             "title": "Revision",
             "type": "integer"
@@ -9734,7 +9741,8 @@
           "revision",
           "comment_count",
           "created_session_id",
-          "created_session_title"
+          "created_session_title",
+          "pull_requests"
         ],
         "title": "Task",
         "type": "object"
@@ -10074,9 +10082,23 @@
             ],
             "title": "Last Reminded At"
           },
+          "links": {
+            "items": {
+              "$ref": "#/components/schemas/TaskLink"
+            },
+            "title": "Links",
+            "type": "array"
+          },
           "position": {
             "title": "Position",
             "type": "number"
+          },
+          "pull_requests": {
+            "items": {
+              "$ref": "#/components/schemas/TaskPullRequest"
+            },
+            "title": "Pull Requests",
+            "type": "array"
           },
           "revision": {
             "title": "Revision",
@@ -10146,8 +10168,10 @@
           "comment_count",
           "created_session_id",
           "created_session_title",
+          "pull_requests",
           "content",
           "sessions",
+          "links",
           "created_by_actor_id"
         ],
         "title": "TaskDetail",
@@ -10262,6 +10286,239 @@
           "tasks"
         ],
         "title": "TaskLane",
+        "type": "object"
+      },
+      "TaskLink": {
+        "properties": {
+          "checks_failed": {
+            "title": "Checks Failed",
+            "type": "integer"
+          },
+          "checks_running": {
+            "title": "Checks Running",
+            "type": "integer"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "enum": [
+                  "no_access",
+                  "gh_unavailable"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "found_by": {
+            "enum": [
+              "note",
+              "source",
+              "chat",
+              "tool",
+              "old"
+            ],
+            "title": "Found By",
+            "type": "string"
+          },
+          "number": {
+            "title": "Number",
+            "type": "integer"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "review": {
+            "anyOf": [
+              {
+                "enum": [
+                  "approved",
+                  "changes_requested",
+                  "review_required"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "enum": [
+                  "closes",
+                  "related"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Role"
+          },
+          "seen_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seen At"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "draft",
+                  "open",
+                  "merged",
+                  "closed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "State"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "repo",
+          "number",
+          "state",
+          "review",
+          "checks_failed",
+          "checks_running",
+          "seen_at",
+          "error",
+          "title",
+          "role",
+          "found_by"
+        ],
+        "title": "TaskLink",
+        "type": "object"
+      },
+      "TaskPullRequest": {
+        "description": "A pull request as Nerve read it from GitHub the last time, at ``seen_at``.",
+        "properties": {
+          "checks_failed": {
+            "title": "Checks Failed",
+            "type": "integer"
+          },
+          "checks_running": {
+            "title": "Checks Running",
+            "type": "integer"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "enum": [
+                  "no_access",
+                  "gh_unavailable"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "number": {
+            "title": "Number",
+            "type": "integer"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "review": {
+            "anyOf": [
+              {
+                "enum": [
+                  "approved",
+                  "changes_requested",
+                  "review_required"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review"
+          },
+          "seen_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seen At"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "draft",
+                  "open",
+                  "merged",
+                  "closed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "State"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "repo",
+          "number",
+          "state",
+          "review",
+          "checks_failed",
+          "checks_running",
+          "seen_at",
+          "error"
+        ],
+        "title": "TaskPullRequest",
         "type": "object"
       },
       "TaskSession": {

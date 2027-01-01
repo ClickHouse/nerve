@@ -109,8 +109,31 @@ class TaskStatusUpdateRequest(BaseModel):
 # is. tests/conftest.py checks that each answer fits its model.
 
 
+class TaskPullRequest(BaseModel):
+    """A pull request as Nerve read it from GitHub the last time, at ``seen_at``."""
+
+    url: str
+    repo: str
+    number: int
+    state: Literal["draft", "open", "merged", "closed"] | None
+    review: Literal["approved", "changes_requested", "review_required"] | None
+    checks_failed: int
+    checks_running: int
+    seen_at: str | None
+    error: Literal["no_access", "gh_unavailable"] | None
+
+
+class TaskLink(TaskPullRequest):
+    title: str | None
+    role: Literal["closes", "related"] | None
+    found_by: Literal["note", "source", "chat", "tool", "old"]
+
+
 class Task(BaseModel):
-    """The row of a task. The text is only in ``TaskDetail``."""
+    """The row of a task. The text is only in ``TaskDetail``.
+
+    ``pull_requests`` are the ones that the task ends with, by number.
+    """
 
     id: str
     file_path: str
@@ -129,6 +152,7 @@ class Task(BaseModel):
     comment_count: int
     created_session_id: str | None
     created_session_title: str | None
+    pull_requests: list[TaskPullRequest]
 
 
 class TaskSession(BaseModel):
@@ -140,6 +164,7 @@ class TaskSession(BaseModel):
 class TaskDetail(Task):
     content: str
     sessions: list[TaskSession]
+    links: list[TaskLink]
     created_by_actor_id: str | None
 
 
@@ -611,6 +636,7 @@ async def get_task(task_id: str):
     creator = await deps.db.get_task_creator(task_id)
     return {
         **dict(task), "content": content, "sessions": sessions,
+        "links": await deps.db.list_task_links(task_id),
         "created_by_actor_id": creator,
     }
 

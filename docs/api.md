@@ -2096,6 +2096,11 @@ with all of its fields. The text of the task is not in it: only
   "position": 1024.0, "revision": 3, "comment_count": 1,
   "created_at": "2026-03-01T10:00:00.000000+00:00", "updated_at": "2026-03-01T11:30:00.000000+00:00",
   "created_session_id": "a1b2c3d4", "created_session_title": "Triage the inbox",
+  "pull_requests": [
+    { "url": "https://github.com/acme/widgets/pull/12", "repo": "acme/widgets", "number": 12,
+      "state": "open", "review": "approved", "checks_failed": 0, "checks_running": 2,
+      "seen_at": "2026-03-01T11:30:02.000000+00:00", "error": null }
+  ],
   "file_path": "memory/tasks/active/2026-03-01-fix-bug.md", "escalation_level": 0, "last_reminded_at": null
 }
 ```
@@ -2115,8 +2120,26 @@ with all of its fields. The text of the task is not in it: only
 | `created_at`, `updated_at` | string | ISO 8601 in UTC |
 | `created_session_id` | string or `null` | The session that created the task. `null` when no session did, for example for `POST /api/tasks` |
 | `created_session_title` | string or `null` | The title of that session, or its ID when it has no title. `null` when the session does not exist (any more) |
+| `pull_requests` | array | The [pull requests](#pull-requests-of-a-task) that the task ends with, by number |
 | `file_path` | string | The Markdown file, relative to the workspace. It is in `active/`, or in `done/` when the task is done |
 | `escalation_level`, `last_reminded_at` | integer, string or `null` | Not in use: `0` and `null` |
+
+#### Pull requests of a task
+
+Nerve finds the pull requests of a task in its notes and reads their state from
+GitHub (see [tasks.md](tasks.md#pull-requests)). A client cannot add one. The
+fields:
+
+| Field | Type | Value |
+|---|---|---|
+| `url`, `repo`, `number` | string, string, integer | The pull request. `repo` is `owner/repo` |
+| `state` | string or `null` | `draft`, `open`, `merged` or `closed` (without a merge). `null` until the first answer of GitHub |
+| `review` | string or `null` | `approved`, `changes_requested` or `review_required`. `null` when the repository needs no review |
+| `checks_failed`, `checks_running` | integer | Checks of the last commit. A cancelled check is in neither |
+| `seen_at` | string or `null` | When GitHub gave this state |
+| `error` | string or `null` | Why the last read failed: `no_access` or `gh_unavailable`. The other fields are then those of `seen_at` |
+
+A new state sends `task_updated` and does not change `updated_at` or `revision`.
 
 #### `GET /api/tasks?status=&tag=&sort=deadline&limit=50&offset=0`
 
@@ -2244,6 +2267,9 @@ Response: {
     { "id": "a1b2c3d4", "title": "Triage the inbox", "relation": "created" },
     { "id": "impl-5c2e9a1f", "title": "Implement: Fix bug", "relation": "implemented" }
   ],
+  "links": [
+    { "url": "https://github.com/acme/widgets/pull/12", ..., "title": "Fix the login", "role": "closes", "found_by": "note" }
+  ],
   "created_by_actor_id": "…"
 }
 ```
@@ -2255,6 +2281,11 @@ Response: {
   or wrote a note is not there. Each session is there one time, with the first relation that
   applies in the order `created`, `implemented`, `updated`. See
   [Sessions](tasks.md#sessions-created_session_id).
+- `links`: all [pull requests](#pull-requests-of-a-task) of the task, by number, with
+  three more fields. `title` is text of other people: show it as plain text, at
+  most 300 characters. `role` is `closes`, `related`, or `null` until the first
+  answer of GitHub. `found_by` is `note`, `source`, `chat`, `tool` or `old` (made by the
+  update that added the links).
 - `created_by_actor_id`: who created the task, or `null` when it is not
   recorded. Its kind and name come from [`GET /api/actors`](#actors).
 
@@ -2506,12 +2537,12 @@ and from an agent.
 { "type": "task_updated", "session_id": null, "event": "updated", "task": { "id": "2026-03-01-fix-bug", ... } }
 ```
 
-`task` is the full row, without `content` and `sessions`.
+`task` is the full row, without `content`, `sessions` and `links`.
 
 | `event` | After |
 |---|---|
 | `created` | A new task |
-| `updated` | A change of the text, a field or the status, a note, or a decision about a plan of the task |
+| `updated` | A change of the text, a field or the status, a note, a decision about a plan of the task, or a new state of one of its pull requests |
 | `done` | The task was closed |
 | `moved` | `POST /api/tasks/{id}/move` |
 | `commented`, `comment_deleted` | A comment was added or deleted |
