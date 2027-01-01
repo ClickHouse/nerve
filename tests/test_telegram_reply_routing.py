@@ -277,6 +277,31 @@ async def test_send_records_reply_route(db, routing_enabled):
 
 
 @pytest.mark.asyncio
+async def test_streaming_placeholder_records_reply_route(db):
+    # The placeholder carries the streamed reply until the turn ends; a reply
+    # to it in the meantime must reach the session, not the "unknown" nudge.
+    ch = _make_channel(db)
+    ch._app = SimpleNamespace(bot=_bot(779))
+    assert await ch.send_placeholder(str(_CHAT), "sess-x") == "779"
+    assert await ch._lookup_reply_route(779, _CHAT) == "sess-x"
+
+
+@pytest.mark.asyncio
+async def test_handler_routes_a_reply_to_a_streaming_placeholder(db):
+    before = _make_channel(db)
+    before._app = SimpleNamespace(bot=_bot(780))
+    await before.send_placeholder(str(_CHAT), "sess-x")
+
+    ch = _handler_channel(db, {"sess-x": {"status": "active"}})
+    update = _reply_update(780)
+    await ch._handle_message(update, None)
+
+    ch.router.handle_message.assert_awaited_once()
+    assert ch.router.handle_message.await_args.args[0].session_id == "sess-x"
+    update.message.reply_text.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_send_without_session_id_records_nothing(db):
     ch = _make_channel(db)
     ch._app = SimpleNamespace(bot=_bot(778))

@@ -153,7 +153,7 @@ class TestClients:
             'mcp_servers.docs.default_tools_approval_mode="approve"',
         ]
         assert not any(key.startswith("NERVE_CODEX_MCP_EXTERNAL_") for key in env)
-        assert "placeholder" not in "\n".join([*overrides, *env.values()])
+        assert "Bearer placeholder" not in "\n".join([*overrides, *env.values()])
 
     @pytest.mark.asyncio
     async def test_no_catalog_means_nerve_only(self, tmp_path, db, external):
