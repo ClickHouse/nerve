@@ -932,6 +932,27 @@
         "title": "AnswerInjectedEvent",
         "type": "object"
       },
+      "ArtifactRefusal": {
+        "description": "Why a preview or a publish is not possible.",
+        "properties": {
+          "code": {
+            "description": "The codes are in docs/api.md. The platform can add one",
+            "title": "Code",
+            "type": "string"
+          },
+          "message": {
+            "description": "A sentence for a person",
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "ArtifactRefusal",
+        "type": "object"
+      },
       "AutoTurnEvent": {
         "properties": {
           "more": {
@@ -3073,6 +3094,47 @@
         "title": "ErrorEvent",
         "type": "object"
       },
+      "FileChangedEvent": {
+        "description": "A file tool of the agent or of a sub-agent wrote a file. A shell command\nthat writes a file sends no event.",
+        "properties": {
+          "operation": {
+            "enum": [
+              "edit",
+              "write",
+              "notebookedit"
+            ],
+            "title": "Operation",
+            "type": "string"
+          },
+          "path": {
+            "description": "The path as the tool call has it",
+            "title": "Path",
+            "type": "string"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "tool_use_id": {
+            "title": "Tool Use Id",
+            "type": "string"
+          },
+          "type": {
+            "const": "file_changed",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "type",
+          "path",
+          "operation",
+          "tool_use_id"
+        ],
+        "title": "FileChangedEvent",
+        "type": "object"
+      },
       "InteractionAgentRef": {
         "properties": {
           "agent_id": {
@@ -3197,6 +3259,7 @@
             "cron_run": "#/components/schemas/CronRunEvent",
             "done": "#/components/schemas/DoneEvent",
             "error": "#/components/schemas/ErrorEvent",
+            "file_changed": "#/components/schemas/FileChangedEvent",
             "interaction": "#/components/schemas/InteractionEvent",
             "interaction_resolved": "#/components/schemas/InteractionResolvedEvent",
             "model_changed": "#/components/schemas/ModelChangedEvent",
@@ -3266,6 +3329,9 @@
           },
           {
             "$ref": "#/components/schemas/ToolOutputEvent"
+          },
+          {
+            "$ref": "#/components/schemas/FileChangedEvent"
           },
           {
             "$ref": "#/components/schemas/DoneEvent"
@@ -5566,6 +5632,241 @@
         "title": "PongEvent",
         "type": "object"
       },
+      "PreviewBundle": {
+        "properties": {
+          "entry": {
+            "description": "The path of the page or the image to show, as in files",
+            "title": "Entry",
+            "type": "string"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/PreviewBundleFile"
+            },
+            "title": "Files",
+            "type": "array"
+          },
+          "fingerprint": {
+            "description": "Another value when a file was added, removed or written",
+            "title": "Fingerprint",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "folder",
+              "page",
+              "image",
+              "markdown",
+              "csv"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "modified": {
+            "description": "The newest change of a file, in milliseconds since the epoch",
+            "title": "Modified",
+            "type": "integer"
+          },
+          "path": {
+            "description": "The path that was asked for, relative to the workspace",
+            "title": "Path",
+            "type": "string"
+          },
+          "root": {
+            "description": "The folder of the files, relative to the workspace. Empty for the workspace",
+            "title": "Root",
+            "type": "string"
+          },
+          "root_path": {
+            "description": "The absolute path of root",
+            "title": "Root Path",
+            "type": "string"
+          },
+          "size": {
+            "title": "Size",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "path",
+          "root",
+          "root_path",
+          "kind",
+          "entry",
+          "files",
+          "size",
+          "fingerprint",
+          "modified"
+        ],
+        "title": "PreviewBundle",
+        "type": "object"
+      },
+      "PreviewBundleFile": {
+        "properties": {
+          "path": {
+            "description": "Relative to the root of the bundle",
+            "title": "Path",
+            "type": "string"
+          },
+          "size": {
+            "title": "Size",
+            "type": "integer"
+          },
+          "type": {
+            "description": "The media type, from the file extension",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "size",
+          "type"
+        ],
+        "title": "PreviewBundleFile",
+        "type": "object"
+      },
+      "PublishFault": {
+        "properties": {
+          "ctx": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ctx"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "title": "Loc",
+            "type": "array"
+          },
+          "msg": {
+            "title": "Msg",
+            "type": "string"
+          },
+          "type": {
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "loc",
+          "msg",
+          "input"
+        ],
+        "title": "PublishFault",
+        "type": "object"
+      },
+      "PublishInvalid": {
+        "properties": {
+          "detail": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ArtifactRefusal"
+              },
+              {
+                "items": {
+                  "$ref": "#/components/schemas/PublishFault"
+                },
+                "type": "array"
+              }
+            ],
+            "description": "A list when the body does not have the fields of the request",
+            "title": "Detail"
+          }
+        },
+        "required": [
+          "detail"
+        ],
+        "title": "PublishInvalid",
+        "type": "object"
+      },
+      "PublishRequest": {
+        "properties": {
+          "artifact_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Artifact Id"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "title"
+        ],
+        "title": "PublishRequest",
+        "type": "object"
+      },
+      "PublishedArtifact": {
+        "properties": {
+          "artifact_id": {
+            "title": "Artifact Id",
+            "type": "string"
+          },
+          "changed_after": {
+            "description": "A file changed after the publish read it: the version has the earlier state",
+            "title": "Changed After",
+            "type": "boolean"
+          },
+          "expires_at": {
+            "title": "Expires At",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          },
+          "viewer_url": {
+            "title": "Viewer Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "artifact_id",
+          "version",
+          "viewer_url",
+          "expires_at",
+          "title",
+          "changed_after"
+        ],
+        "title": "PublishedArtifact",
+        "type": "object"
+      },
       "QueueEntryView": {
         "description": "A message that waits for the end of the running turn.",
         "properties": {
@@ -5778,6 +6079,18 @@
           "detail"
         ],
         "title": "RefusedText",
+        "type": "object"
+      },
+      "Refused_ArtifactRefusal_": {
+        "properties": {
+          "detail": {
+            "$ref": "#/components/schemas/ArtifactRefusal"
+          }
+        },
+        "required": [
+          "detail"
+        ],
+        "title": "Refused[ArtifactRefusal]",
         "type": "object"
       },
       "Refused_ContextCompactRefusal_": {
@@ -11820,6 +12133,95 @@
         "summary": "List Actors"
       }
     },
+    "/api/artifacts/publish": {
+      "post": {
+        "description": "Publish the bundle of ``path`` with ``title`` (a new version of\n``artifact_id`` when it is given).\n\nThe route exists only in external mode with ``artifacts.publish`` on.",
+        "operationId": "publish_api_artifacts_publish_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PublishRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublishedArtifact"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refused_ArtifactRefusal_"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refused_ArtifactRefusal_"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refused_ArtifactRefusal_"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublishInvalid"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refused_ArtifactRefusal_"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refused_ArtifactRefusal_"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Publish"
+      }
+    },
     "/api/auth/login": {
       "post": {
         "description": "Authenticate a local account and return a session token.",
@@ -12597,6 +12999,164 @@
           }
         },
         "summary": "Revise Plan"
+      }
+    },
+    "/api/preview/bundle": {
+      "get": {
+        "description": "The description of the bundle of ``path``: its entry, its files with\nsize and type, and a fingerprint that changes when a file changes.\n\nThe route exists only with ``artifacts.preview`` on.",
+        "operationId": "preview_bundle_api_preview_bundle_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "path",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Path",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreviewBundle"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refused_ArtifactRefusal_"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refused_ArtifactRefusal_"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refused_ArtifactRefusal_"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refused_ArtifactRefusal_"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          }
+        },
+        "summary": "Preview Bundle"
+      }
+    },
+    "/api/preview/file": {
+      "get": {
+        "description": "The bytes of the file ``file`` of the bundle of ``path``, for the\ndescription with ``fingerprint`` that the bundle route answered. Only a\nfile of that description, of at most ``PREVIEW_MAX_BYTES``, and only\nwhile it is the described file: else 409 ``stale_description``.\n\nThe route exists only with ``artifacts.preview`` on.",
+        "operationId": "preview_file_api_preview_file_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "path",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Path",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "file",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "File",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "fingerprint",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Fingerprint",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/octet-stream": {}
+            },
+            "description": "The bytes, with the media type of the file"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refused_ArtifactRefusal_"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refused_ArtifactRefusal_"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refused_ArtifactRefusal_"
+                }
+              }
+            },
+            "description": "Content Too Large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refused_ArtifactRefusal_"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          }
+        },
+        "summary": "Preview File"
       }
     },
     "/api/sessions": {

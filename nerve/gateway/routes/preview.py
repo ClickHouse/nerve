@@ -33,10 +33,11 @@ from __future__ import annotations
 import asyncio
 import time
 from collections import OrderedDict
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
+from pydantic import BaseModel, Field
 
 from nerve.artifacts.bundle import (
     MIB,
@@ -49,6 +50,8 @@ from nerve.artifacts.bundle import (
 from nerve.config import get_config
 from nerve.gateway.auth import require_auth
 from nerve.gateway.routes._deps import get_deps
+from nerve.gateway.routes.artifacts import ArtifactRefusal
+from nerve.gateway.routes.tasks import Refused
 
 router = APIRouter(dependencies=[Depends(require_auth)])
 
@@ -177,6 +180,24 @@ def _kept(path: str, fingerprint: str) -> Bundle:
     return kept
 
 
+class PreviewBundleFile(BaseModel):
+    path: str = Field(description="Relative to the root of the bundle")
+    size: int
+    type: str = Field(description="The media type, from the file extension")
+
+
+class PreviewBundle(BaseModel):
+    path: str = Field(description="The path that was asked for, relative to the workspace")
+    root: str = Field(description="The folder of the files, relative to the workspace. Empty for the workspace")
+    root_path: str = Field(description="The absolute path of root")
+    kind: Literal["folder", "page", "image", "markdown", "csv"]
+    entry: str = Field(description="The path of the page or the image to show, as in files")
+    files: list[PreviewBundleFile]
+    size: int
+    fingerprint: str = Field(description="Another value when a file was added, removed or written")
+    modified: int = Field(description="The newest change of a file, in milliseconds since the epoch")
+
+
 def bundle_view(bundle: Bundle) -> dict[str, Any]:
     """The description of a bundle as the API answers it."""
     return {
@@ -192,20 +213,36 @@ def bundle_view(bundle: Bundle) -> dict[str, Any]:
     }
 
 
-@router.get("/api/preview/bundle")
+@router.get("/api/preview/bundle", responses={
+    200: {"model": PreviewBundle},
+    403: {"model": Refused[ArtifactRefusal]},
+    404: {"model": Refused[ArtifactRefusal]},
+    409: {"model": Refused[ArtifactRefusal]},
+    422: {"model": Refused[ArtifactRefusal]},
+})
 async def preview_bundle(path: str = ""):
     """The description of the bundle of ``path``: its entry, its files with
-    size and type, and a fingerprint that changes when a file changes."""
+    size and type, and a fingerprint that changes when a file changes.
+
+    The route exists only with ``artifacts.preview`` on."""
     _require_enabled()
     return bundle_view(await _describe(path))
 
 
-@router.get("/api/preview/file")
+@router.get("/api/preview/file", response_class=Response, responses={
+    200: {"description": "The bytes, with the media type of the file", "content": {"application/octet-stream": {}}},
+    404: {"model": Refused[ArtifactRefusal]},
+    409: {"model": Refused[ArtifactRefusal]},
+    413: {"model": Refused[ArtifactRefusal]},
+    422: {"model": Refused[ArtifactRefusal]},
+})
 async def preview_file(path: str = "", file: str = "", fingerprint: str = ""):
     """The bytes of the file ``file`` of the bundle of ``path``, for the
     description with ``fingerprint`` that the bundle route answered. Only a
     file of that description, of at most ``PREVIEW_MAX_BYTES``, and only
-    while it is the described file: else 409 ``stale_description``."""
+    while it is the described file: else 409 ``stale_description``.
+
+    The route exists only with ``artifacts.preview`` on."""
     _require_enabled()
     bundle = _kept(path, fingerprint)
     found = bundle.file(file)

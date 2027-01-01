@@ -14,8 +14,10 @@ No answer has an upload link.
 
 from __future__ import annotations
 
+from typing import Any
+
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from nerve.artifacts.publish import (
     INVALID_ARGUMENTS,
@@ -31,6 +33,7 @@ from nerve.artifacts.publish import (
 )
 from nerve.gateway.auth import require_auth
 from nerve.gateway.routes._deps import build_route_tool_context, get_tool_registry
+from nerve.gateway.routes.tasks import Refused
 from nerve.identity import Actor
 
 router = APIRouter()
@@ -59,19 +62,58 @@ def publish_error_status(code: str, bundle: bool) -> int:
     return 422 if bundle else _STATUS.get(code, 422)
 
 
-class PublishBody(BaseModel):
+class PublishRequest(BaseModel):
     path: str
     title: str
     artifact_id: str | None = None
 
 
-@router.post("/api/artifacts/publish")
-async def publish(body: PublishBody, actor: Actor = Depends(require_auth)):
+class ArtifactRefusal(BaseModel):
+    """Why a preview or a publish is not possible."""
+
+    code: str = Field(description="The codes are in docs/api.md. The platform can add one")
+    message: str = Field(description="A sentence for a person")
+
+
+class PublishFault(BaseModel):
+    type: str
+    loc: list[str | int]
+    msg: str
+    input: Any
+    ctx: dict[str, Any] | None = None
+
+
+class PublishInvalid(BaseModel):
+    detail: ArtifactRefusal | list[PublishFault] = Field(
+        description="A list when the body does not have the fields of the request",
+    )
+
+
+class PublishedArtifact(BaseModel):
+    artifact_id: str
+    version: int
+    viewer_url: str
+    expires_at: str
+    title: str
+    changed_after: bool = Field(
+        description="A file changed after the publish read it: the version has the earlier state",
+    )
+
+
+@router.post("/api/artifacts/publish", responses={
+    200: {"model": PublishedArtifact},
+    400: {"model": Refused[ArtifactRefusal]},
+    404: {"model": Refused[ArtifactRefusal]},
+    409: {"model": Refused[ArtifactRefusal]},
+    422: {"model": PublishInvalid},
+    502: {"model": Refused[ArtifactRefusal]},
+    503: {"model": Refused[ArtifactRefusal]},
+})
+async def publish(body: PublishRequest, actor: Actor = Depends(require_auth)):
     """Publish the bundle of ``path`` with ``title`` (a new version of
-    ``artifact_id`` when it is given). The answer: ``artifact_id``,
-    ``version``, ``viewer_url``, ``expires_at``, ``title`` and
-    ``changed_after`` (a file changed after the publish read it: the
-    version has the bytes that were read)."""
+    ``artifact_id`` when it is given).
+
+    The route exists only in external mode with ``artifacts.publish`` on."""
     spec = get_tool_registry().get(PUBLISH_TOOL)
     if spec is None:  # pragma: no cover - the registry always has the tool
         raise HTTPException(status_code=404, detail={"code": "not_found", "message": "Publish is off."})

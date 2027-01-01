@@ -317,6 +317,16 @@ class ToolOutputEvent(SessionEvent):
     content: str
 
 
+class FileChangedEvent(SessionEvent):
+    """A file tool of the agent or of a sub-agent wrote a file. A shell command
+    that writes a file sends no event."""
+
+    type: Literal["file_changed"]
+    path: str = Field(description="The path as the tool call has it")
+    operation: Literal["edit", "write", "notebookedit"]
+    tool_use_id: str
+
+
 class DoneEvent(SessionEvent):
     type: Literal["done"]
     usage: dict[str, Any] | None = Field(
@@ -535,6 +545,7 @@ LiveEvent = Annotated[
     | ToolUseEvent
     | ToolResultEvent
     | ToolOutputEvent
+    | FileChangedEvent
     | DoneEvent
     | StoppedEvent
     | ErrorEvent

@@ -805,7 +805,11 @@ class TestNoLinkInAnyOutput:
 
 
 class TestTheRoute:
-    def _client(self, rig, monkeypatch, *, mode: str = "external", publish: bool = True) -> TestClient:
+    def _client(self, rig, monkeypatch, **settings) -> TestClient:
+        return TestClient(self.app(rig, monkeypatch, **settings))
+
+    @staticmethod
+    def app(rig, monkeypatch, *, mode: str = "external", publish: bool = True, db=None) -> FastAPI:
         import nerve.config as cfgmod
         from nerve.gateway.auth import require_auth
         from nerve.gateway.routes import _deps as deps_module
@@ -822,14 +826,14 @@ class TestTheRoute:
             config=config, registry=build_default_registry(), current_mcp_servers=lambda: rig.servers,
             _memory_bridge=None, _xmemory_bridge=None, _skill_manager=None,
         )
-        monkeypatch.setattr(deps_module, "_deps", deps_module.RouteDeps(engine=engine, db=None))
+        monkeypatch.setattr(deps_module, "_deps", deps_module.RouteDeps(engine=engine, db=db))
         monkeypatch.setattr(publish_mod, "_gateway_server", rig.server)
         monkeypatch.setattr(publish_mod, "upload_client", lambda: rig.http)
         monkeypatch.setattr("nerve.artifacts.bundle.KIT_DIR", rig.kit)
         app = FastAPI()
         app.include_router(register_all_routes())
         app.dependency_overrides[require_auth] = lambda: Actor(actor_id=PERSON, kind="human")
-        return TestClient(app)
+        return app
 
     def test_the_button_publishes_for_the_person(self, rig, monkeypatch):
         rig.deck()
@@ -878,6 +882,15 @@ class TestTheRoute:
         rig.servers = _catalog("docs")
         r = self._client(rig, monkeypatch).post("/api/artifacts/publish", json={"path": "deck", "title": "T"})
         assert (r.status_code, r.json()["detail"]["code"]) == (409, "server_missing")
+
+    @pytest.mark.parametrize("request_body,fault", [
+        ({"content": b"not JSON", "headers": {"Content-Type": "application/json"}}, "json_invalid"),
+        ({"json": {"path": "deck"}}, "missing"),
+    ])
+    def test_a_body_without_the_fields_is_a_list_of_faults(self, rig, monkeypatch, request_body, fault):
+        r = self._client(rig, monkeypatch).post("/api/artifacts/publish", **request_body)
+        assert r.status_code == 422
+        assert [f["type"] for f in r.json()["detail"]] == [fault]
 
     @pytest.mark.parametrize("mode,publish", [("local", True), ("external", False)])
     def test_no_route_without_the_feature(self, rig, monkeypatch, mode, publish):
