@@ -13296,6 +13296,36 @@
         "summary": "List Task Events"
       }
     },
+    "/api/tasks/{task_id}/links/refresh": {
+      "post": {
+        "description": "Read the pull requests of the task from GitHub now, and return the task.",
+        "operationId": "refresh_task_links_api_tasks__task_id__links_refresh_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Refresh Task Links"
+      }
+    },
     "/api/tasks/{task_id}/plans": {
       "get": {
         "operationId": "get_task_plans_api_tasks__task_id__plans_get",

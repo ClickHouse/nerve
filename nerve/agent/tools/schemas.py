@@ -137,6 +137,10 @@ TASK_UPDATE_SCHEMA = {
             "description": "New task title. Updates the H1 heading in the markdown file and the SQLite index.",
             "default": "",
         },
+        "pull_requests": {
+            "type": "string",
+            "description": "Correct the GitHub pull requests of the task (comma-separated). '+url': the task ends with this one. '-url': it is only related. Nerve finds the ones in your notes itself, so this is rarely needed.",
+        },
         "expect_revision": _EXPECT_REVISION,
     },
     "required": ["task_id"],

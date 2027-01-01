@@ -35,6 +35,7 @@ from nerve.agent.tools.schemas import (
 )
 from nerve.config import ensure_path_not_tracked_config
 from nerve.db.plans import CLOSED_WITH_TASK
+from nerve.db.task_links import BY_TOOL, CLOSES, MAX_TASK_LINKS, RELATED
 from nerve.db.tasks import KEEP
 from nerve.db.task_statuses import (
     DEFAULT_STATUS,
@@ -44,8 +45,10 @@ from nerve.db.task_statuses import (
     random_status_color,
 )
 from nerve.tasks.files import move_task_file, write_task_file
+from nerve.tasks.links import PR_OPEN_STATUS, pull_requests
 from nerve.tasks.locks import task_mutation
 from nerve.tasks.similarity import SimilarTask
+from nerve.utils.github_pulls import PULL_URL, find_pull_urls, pull_name
 
 logger = logging.getLogger(__name__)
 
@@ -153,16 +156,22 @@ def _revision_conflict(
 # strips it so a read-edit-write round trip cannot persist it.
 _REVISION_TRAILER_RE = re.compile(r"^<!-- nerve: revision=\d+[^\n]*-->[ \t]*(?:\n|\Z)", re.MULTILINE)
 
-# task_read shows the task's comments between these two lines, and task_write
-# strips the block for the same reason as the revision trailer. Each comment
-# line is indented, and so is each file line that starts with ``<!-- nerve:``
-# (_FILE_MARKER_LINE_RE), so in task_read's output only Nerve's own lines
-# start with a marker. A file cannot fake comments or lose content to the strip.
+# task_read shows the task's pull requests and its comments between these lines,
+# and task_write strips both blocks for the same reason as the revision trailer.
+# Each comment line is indented, and so is each file line that starts with
+# ``<!-- nerve:`` (_FILE_MARKER_LINE_RE), so in task_read's output only Nerve's
+# own lines start with a marker. A file cannot fake a block or lose content to
+# the strip.
 _FILE_MARKER_LINE_RE = re.compile(r"^(?=<!-- nerve:)", re.MULTILINE)
 _COMMENTS_START = "<!-- nerve: comments (index metadata, not file content) -->"
 _COMMENTS_END = "<!-- nerve: end of comments -->"
-_COMMENTS_BLOCK_RE = re.compile(
-    rf"^{re.escape(_COMMENTS_START)}\n.*?^{re.escape(_COMMENTS_END)}[ \t]*(?:\n|\Z)",
+_PULLS_START = "<!-- nerve: pull requests (index metadata, not file content) -->"
+_PULLS_END = "<!-- nerve: end of pull requests -->"
+_BLOCKS_RE = re.compile(
+    "|".join(
+        rf"^{re.escape(start)}\n.*?^{re.escape(end)}[ \t]*(?:\n|\Z)"
+        for start, end in ((_PULLS_START, _PULLS_END), (_COMMENTS_START, _COMMENTS_END))
+    ),
     re.MULTILINE | re.DOTALL,
 )
 
@@ -803,15 +812,32 @@ async def task_read_handler(ctx: ToolContext, args: dict) -> ToolResult:
                     await _format_comments(ctx, task)
                     if task.get("comment_count") else ""
                 )
+                links = _format_links(await ctx.db.list_task_links(task_id))
                 # The adapters drop ``structured``, so the text carries it too.
                 sep = "" if content.endswith("\n") else "\n"
                 return ToolResult.text(
-                    f"{content}{sep}{comments}<!-- nerve: revision={task['revision']} "
+                    f"{content}{sep}{links}{comments}<!-- nerve: revision={task['revision']} "
                     f"status={task['status']} (index metadata, not file content) -->",
                     structured={"revision": task["revision"], "status": task["status"]},
                 )
 
     return ToolResult.text(f"Task file not found for: {task_id}")
+
+
+def _format_links(links: list[dict]) -> str:
+    """The pull requests block that task_read adds after the file content.
+
+    Without the titles: those are words of other people.
+    """
+    if not links:
+        return ""
+    lines = [_PULLS_START, "## Pull requests"]
+    for link in links:
+        state = link["state"] or "state not known yet"
+        role = {CLOSES: ", the task ends with it", RELATED: ", only related"}.get(link["role"], "")
+        lines.append(f"- {pull_name(link['url'])}: {state}{role}")
+    lines.append(_PULLS_END)
+    return "\n".join(lines) + "\n"
 
 
 async def _format_comments(ctx: ToolContext, task: dict) -> str:
@@ -889,7 +915,7 @@ async def task_comment_handler(ctx: ToolContext, args: dict) -> ToolResult:
 async def task_write_handler(ctx: ToolContext, args: dict) -> ToolResult:
     task_id = args["task_id"]
     new_content = _REVISION_TRAILER_RE.sub(
-        "", _COMMENTS_BLOCK_RE.sub("", args.get("content", "")),
+        "", _BLOCKS_RE.sub("", args.get("content", "")),
     )
 
     if task_id not in _tasks_read:
@@ -1293,6 +1319,127 @@ async def task_status_create_handler(ctx: ToolContext, args: dict) -> ToolResult
     )
 
 
+# ── Pull requests that a tool call names ─────────────────────────────────
+#
+# The specs below register these, not the handlers. A handler that calls
+# another one, and a note that Nerve writes itself, thus finds no link twice.
+
+
+async def _link_found(
+    ctx: ToolContext, task_id: str, result: ToolResult, started: str, *,
+    texts: dict[str, str], roles: dict[str, str] | None = None,
+) -> ToolResult:
+    """Link the pull requests of a call that succeeded, and name them in its result.
+
+    ``texts`` has the text for each ``found_by``. ``roles`` are the links that
+    the call sets itself. The time of a link is the start of the call, so it is
+    never newer than a status that the same call sets.
+    """
+    linked: list[str] = []
+    for role in (CLOSES, RELATED):
+        urls = [url for url, wanted in (roles or {}).items() if wanted == role]
+        linked += await ctx.db.add_task_links(
+            task_id, urls, found_by=BY_TOOL, role=role, linked_at=started,
+            attribution=ctx.attribution,
+        )
+    for found_by, text in texts.items():
+        linked += await ctx.db.add_task_links(
+            task_id, find_pull_urls(text), found_by=found_by, linked_at=started,
+            attribution=ctx.attribution,
+        )
+    if not linked:
+        return result
+    await _emit_task_event(ctx, task_id, "updated")
+    pull_requests.wake(linked)
+    names = ", ".join(
+        pull_name(url) + (" (only related)" if (roles or {}).get(url) == RELATED else "")
+        for url in linked
+    )
+    return ToolResult.text(
+        f"{result.text_content}\nPull requests linked to the task: {names}.",
+        structured=result.structured,
+    )
+
+
+def _wanted_roles(raw: str) -> dict[str, str]:
+    """The argument ``pull_requests`` of task_update: URL to role.
+
+    Raises ``ValueError`` for an entry that is not ``+url`` or ``-url``.
+    """
+    roles = {}
+    for entry in filter(None, (part.strip() for part in raw.split(","))):
+        url = entry[1:].strip()
+        if entry[0] not in "+-" or not PULL_URL.fullmatch(url):
+            raise ValueError(
+                f"pull_requests takes '+url' or '-url' with "
+                f"https://github.com/<owner>/<repo>/pull/<number>, got {entry!r}."
+            )
+        roles[url] = CLOSES if entry[0] == "+" else RELATED
+    return roles
+
+
+async def _refuse_links(ctx: ToolContext, args: dict, roles: dict[str, str]) -> str | None:
+    """Why the links cannot be set, or ``None``. Checked before the call writes anything."""
+    task = await ctx.db.get_task(args["task_id"])
+    if task is None:
+        return None  # the handler says so
+    expected = _expect_revision(args)
+    if expected is not None and expected != task["revision"]:
+        # A link does not write the row, so the handler would not compare it.
+        return _revision_conflict(task["id"], expected).text_content
+    stored = {link["url"].lower() for link in await ctx.db.list_task_links(task["id"])}
+    if len(stored | {url.lower() for url in roles}) > MAX_TASK_LINKS:
+        return (
+            f"A task can have at most {MAX_TASK_LINKS} pull requests, and {task['id']} has "
+            f"{len(stored)}; nothing was written."
+        )
+    return None
+
+
+async def _task_create_tool(ctx: ToolContext, args: dict) -> ToolResult:
+    started = datetime.now(timezone.utc).isoformat()
+    result = await task_create_handler(ctx, args)
+    outcome = result.structured or {}
+    if not ctx.db or not outcome.get("created"):
+        return result
+    texts = {"source": args.get("source_url") or ""}
+    if outcome["status"] == PR_OPEN_STATUS:
+        texts["note"] = args.get("content") or ""
+    return await _link_found(ctx, outcome["task_id"], result, started, texts=texts)
+
+
+async def _task_update_tool(ctx: ToolContext, args: dict) -> ToolResult:
+    async with task_mutation(args["task_id"]):
+        started = datetime.now(timezone.utc).isoformat()
+        roles = {}
+        if ctx.db and args.get("pull_requests"):
+            try:
+                roles = _wanted_roles(args["pull_requests"])
+                refusal = await _refuse_links(ctx, args, roles)
+            except ValueError as e:
+                refusal = str(e)
+            if refusal:
+                return ToolResult.text(refusal, is_error=True)
+        result = await task_update_handler(ctx, args)
+        if not ctx.db or result.is_error:
+            return result
+        return await _link_found(
+            ctx, args["task_id"], result, started,
+            texts={"note": args.get("note") or ""}, roles=roles,
+        )
+
+
+async def _task_done_tool(ctx: ToolContext, args: dict) -> ToolResult:
+    async with task_mutation(args["task_id"]):
+        started = datetime.now(timezone.utc).isoformat()
+        result = await task_done_handler(ctx, args)
+        if not ctx.db or result.is_error:
+            return result
+        return await _link_found(
+            ctx, args["task_id"], result, started, texts={"note": args.get("note") or ""},
+        )
+
+
 # Spec exports for registry registration.
 TASK_SEARCH_SPEC = ToolSpec(
     name="task_search",
@@ -1310,7 +1457,7 @@ TASK_CREATE_SPEC = ToolSpec(
         "block are listed in the result as related — check them before starting."
     ),
     input_schema=TASK_CREATE_SCHEMA,
-    handler=task_create_handler,
+    handler=_task_create_tool,
 )
 
 TASK_LIST_SPEC = ToolSpec(
@@ -1333,7 +1480,7 @@ TASK_UPDATE_SPEC = ToolSpec(
         "nothing, if the task has changed since."
     ),
     input_schema=TASK_UPDATE_SCHEMA,
-    handler=task_update_handler,
+    handler=_task_update_tool,
 )
 
 TASK_READ_SPEC = ToolSpec(
@@ -1368,7 +1515,7 @@ TASK_DONE_SPEC = ToolSpec(
         "writing nothing, if the task has changed since."
     ),
     input_schema=TASK_DONE_SCHEMA,
-    handler=task_done_handler,
+    handler=_task_done_tool,
 )
 
 TASK_COMMENT_SPEC = ToolSpec(

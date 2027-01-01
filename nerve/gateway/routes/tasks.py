@@ -22,6 +22,7 @@ from nerve.gateway.routes._deps import (
 )
 from nerve.identity import Actor, attribution_for
 from nerve.tasks.files import write_task_file
+from nerve.tasks.links import pull_requests
 from nerve.tasks.locks import task_mutation
 
 router = APIRouter(dependencies=[Depends(require_auth)])
@@ -639,6 +640,13 @@ async def get_task(task_id: str):
         "links": await deps.db.list_task_links(task_id),
         "created_by_actor_id": creator,
     }
+
+
+@router.post("/api/tasks/{task_id}/links/refresh", responses={200: {"model": TaskDetail}})
+async def refresh_task_links(task_id: str):
+    """Read the pull requests of the task from GitHub now, and return the task."""
+    await pull_requests.refresh(get_deps().db, task_id)
+    return await get_task(task_id)
 
 
 @router.patch("/api/tasks/{task_id}", responses={

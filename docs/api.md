@@ -2289,6 +2289,15 @@ Response: {
 - `created_by_actor_id`: who created the task, or `null` when it is not
   recorded. Its kind and name come from [`GET /api/actors`](#actors).
 
+#### `POST /api/tasks/{id}/links/refresh`
+
+Reads the pull requests of the task from GitHub now, and returns the task as
+[`GET /api/tasks/{id}`](#get-apitasksid) does. It takes as long as GitHub needs, usually
+1 to 3 s. One that is merged is not read again, and neither is one that was read in
+the last 10 s: the answer then has the last state. A read that fails is no error of
+the request, see `error` of each pull request. `404` (`Task not found`) when there is
+no such task.
+
 #### `PATCH /api/tasks/{id}`
 
 Changes a task. All fields are optional, and one request can have several.

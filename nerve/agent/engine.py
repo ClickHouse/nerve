@@ -173,6 +173,8 @@ from nerve.skills.library_proposals import (
 )
 from nerve.skills.library_report import LibraryReporter
 from nerve.skills.manager import SessionSkillSet, SkillManager
+from nerve.tasks.links import link_created_pull_request
+from nerve.utils.github_pulls import creates_pull_request
 from nerve.utils.llm import response_text
 
 logger = logging.getLogger(__name__)
@@ -5120,13 +5122,17 @@ class AgentEngine:
     ) -> None:
         """Side effects of a finished tool call, for the orchestrator's own
         calls and for sub-agents' calls alike: ``plan_update`` and
-        ``file_changed`` broadcasts (when the call succeeded) and MCP tool
-        usage. ``tool_calls_log`` holds the call (``tool``, ``tool_use_id``,
-        ``input``); the registry passes an agent's recent calls."""
+        ``file_changed`` broadcasts and the link to a new pull request (when
+        the call succeeded), and MCP tool usage. ``tool_calls_log`` holds the
+        call (``tool``, ``tool_use_id``, ``input``); the registry passes an
+        agent's recent calls."""
         # Auto-broadcast plan/file updates
         if not is_error and tool_use_id:
             _maybe_broadcast_plan_update(session_id, tool_use_id, tool_calls_log)
             _maybe_broadcast_file_changed(session_id, tool_use_id, tool_calls_log)
+            await self._maybe_link_pull_request(
+                session_id, tool_use_id, result_content, tool_calls_log,
+            )
 
         # Record MCP tool usage for frontend stats
         if tool_use_id:
@@ -5160,6 +5166,26 @@ class AgentEngine:
                         except Exception as e:
                             logger.debug("Failed to record MCP usage: %s", e)
                     break
+
+    async def _maybe_link_pull_request(
+        self, session_id: str, tool_use_id: str, output: str, tool_calls_log: list[dict],
+    ) -> None:
+        """If a shell command made a pull request, link it to the task of the chat."""
+        call = next(
+            (c for c in reversed(tool_calls_log) if c.get("tool_use_id") == tool_use_id), {},
+        )
+        tool_input = call.get("input") or {}
+        if call.get("tool") != "Bash" or not (
+            tool_input.get("creates_pull_request")  # from a sub-agent, see trim_tool_input
+            or creates_pull_request(str(tool_input.get("command") or ""))
+        ):
+            return
+        try:
+            await link_created_pull_request(
+                self.db, session_id, output, self._agent_attribution(session_id),
+            )
+        except Exception:  # noqa: BLE001 - the turn goes on without the link
+            logger.warning("Could not link a new pull request", exc_info=True)
 
     @staticmethod
     def _merge_tool_results(

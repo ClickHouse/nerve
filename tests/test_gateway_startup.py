@@ -554,3 +554,15 @@ async def test_the_gateway_asks_for_the_onboarding_conversation(harness, monkeyp
     async with harness["server"].lifespan(MagicMock()):
         await asyncio.sleep(0)
     start_on_boot.assert_awaited_once_with(harness["engine"], harness["config"].workspace)
+
+
+@pytest.mark.asyncio
+async def test_the_reader_of_pull_requests_runs_for_the_life_of_the_gateway(harness, monkeypatch):
+    from nerve.tasks.links import PullRequestReader
+
+    reader = MagicMock(spec=PullRequestReader)
+    monkeypatch.setattr(harness["server"], "pull_requests", reader)
+    async with harness["server"].lifespan(MagicMock()):
+        reader.start.assert_awaited_once()
+        reader.stop.assert_not_awaited()
+    reader.stop.assert_awaited_once()

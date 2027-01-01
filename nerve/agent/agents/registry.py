@@ -48,6 +48,7 @@ from nerve.agent.backends.events import (
     ToolResult,
     ToolUse,
 )
+from nerve.utils.github_pulls import creates_pull_request
 
 logger = logging.getLogger(__name__)
 
@@ -120,7 +121,9 @@ _SIDE_EFFECT_VALUE_CAP = 512
 
 def trim_tool_input(tool_input: Any) -> dict[str, Any]:
     """The part of a tool input the shared side effects read: ``file_path``,
-    ``notebook_path``, ``command`` and ``pattern``, strings cut to 512."""
+    ``notebook_path``, ``command`` and ``pattern``, strings cut to 512. A
+    command can do its work after that, so ``creates_pull_request`` says
+    whether the full one runs ``gh pr create``."""
     if not isinstance(tool_input, dict):
         return {}
     out: dict[str, Any] = {}
@@ -128,6 +131,8 @@ def trim_tool_input(tool_input: Any) -> dict[str, Any]:
         if key in tool_input:
             value = tool_input[key]
             if isinstance(value, str):
+                if key == "command" and creates_pull_request(value):
+                    out["creates_pull_request"] = True
                 value = value[:_SIDE_EFFECT_VALUE_CAP]
             out[key] = value
     return out

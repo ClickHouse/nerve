@@ -84,6 +84,7 @@ from nerve.observability.langfuse import (
 )
 from nerve.platform.activity import LEASE_BACKUP, keep_awake
 from nerve.setup_checks import scrub_secrets as _scrub
+from nerve.tasks.links import pull_requests
 from nerve.utils.aio import stop_background_task
 
 logger = logging.getLogger(__name__)
@@ -826,6 +827,13 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             logger.warning("Cron service failed to start: %s", e)
 
+        # Reads the pull requests that the tasks link to. Without a link it does nothing.
+        try:
+            startup_cleanups.append(("pull request reader", pull_requests.stop))
+            await pull_requests.start(db)
+        except Exception:  # a card without a state must never take the gateway down
+            logger.exception("The reader of pull requests failed to start")
+
         # Report activity to the platform's local activity socket, when this
         # machine has one (nerve/platform/activity.py): running turns, client
         # connections, the next scheduled task, and keep-awake leases. Optional
@@ -1228,6 +1236,7 @@ async def lifespan(app: FastAPI):
         _activity_reporter = None
     if cron_task:
         await cron_task.stop()
+    await pull_requests.stop()
     if _review_loop_service is not None:
         try:
             await _review_loop_service.stop()

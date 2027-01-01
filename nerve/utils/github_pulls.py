@@ -26,6 +26,11 @@ PULL_URL = re.compile(
 # URL. The web UI has the same rule (web/src/utils/pullRequestLinks.ts).
 _PULL_URL_IN_TEXT = re.compile(PULL_URL.pattern + r"(?![A-Za-z0-9-])")
 
+# ``gh pr create`` where a shell command starts. In quotes it is only text.
+_GH_PR_CREATE = re.compile(
+    r"(?:^|[;&|(])[ \t]*(?:\w+=\S*[ \t]+)*gh\s+pr\s+create\b", re.MULTILINE,
+)
+
 NO_ACCESS = "no_access"
 GH_UNAVAILABLE = "gh_unavailable"
 
@@ -54,6 +59,11 @@ def find_pull_urls(text: str) -> list[str]:
     for match in _PULL_URL_IN_TEXT.finditer(text):
         found.setdefault(match[0].lower(), match[0])
     return list(found.values())
+
+
+def creates_pull_request(command: str) -> bool:
+    """Whether a shell command runs ``gh pr create``."""
+    return _GH_PR_CREATE.search(command) is not None
 
 
 def pull_name(url: str) -> str:

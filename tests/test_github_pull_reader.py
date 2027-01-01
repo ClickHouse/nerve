@@ -7,7 +7,12 @@ from pathlib import Path
 import pytest
 
 from nerve.utils import github_pulls
-from nerve.utils.github_pulls import find_pull_urls, pull_name, read_pull_requests
+from nerve.utils.github_pulls import (
+    creates_pull_request,
+    find_pull_urls,
+    pull_name,
+    read_pull_requests,
+)
 from tests.fake_gh import FakeGh
 
 URL = "https://github.com/acme/widgets/pull/12"
@@ -44,6 +49,25 @@ def gh(tmp_path, monkeypatch) -> FakeGh:
 ])
 def test_the_pull_requests_in_a_text(text, found):
     assert find_pull_urls(text) == found
+
+
+@pytest.mark.parametrize("command, creates", [
+    ("gh pr create --fill", True),
+    ("git push && gh pr create", True),
+    ("git push;gh  pr  create", True),
+    ("cat body.md | gh pr create --body-file -", True),
+    ("url=$(gh pr create --fill)", True),
+    ("GH_TOKEN=x GH_HOST=github.com gh pr create", True),
+    ("cat > body.md <<'EOF'\nText\nEOF\n  gh pr create --body-file body.md", True),
+    ("rg 'gh pr create' README.md", False),
+    ('echo "gh pr create"', False),
+    ("man gh pr create", False),
+    ("gh pr created", False),
+    ("gh pr view 12", False),
+    ("", False),
+])
+def test_a_command_that_creates_a_pull_request(command, creates):
+    assert creates_pull_request(command) is creates
 
 
 def test_the_short_name_of_a_pull_request():
