@@ -39,10 +39,10 @@ const VARIANTS: Record<ButtonVariant, string> = {
    * The page's one committing action — the ClickHouse brand yellow in both
    * themes, so every primary CTA across the app reads the same (the `accent`
    * token flips to near-black in the light theme, which made CTAs inconsistent
-   * page to page). Dark ink, since the yellow is light. `overridable` still
+   * page to page). `text-on-brand` is dark, since the yellow is light. `overridable` still
    * lets a call site correct it.
    */
-  primary: 'text-[#1a1a17] bg-[#faff69] hover:brightness-95 rounded-lg font-medium',
+  primary: 'text-on-brand bg-brand hover:brightness-95 rounded-lg font-medium',
   /** Sits beside a primary without competing with it. */
   secondary:
     'text-text-secondary bg-surface-raised hover:bg-surface-hover border border-border rounded-lg',

@@ -180,13 +180,11 @@ describe('Button colour classes are unambiguous', () => {
     expect(el).not.toHaveClass('border-transparent');
   });
 
-  it('never puts white on the accent fill', () => {
-    // The accent is ClickHouse yellow in dark mode, so `text-white` on it is
-    // unreadable — and `.text-white` outsorts `.text-on-accent`, so a call site
-    // cannot correct it either.
+  it('never puts white on the brand fill', () => {
+    // The brand fill is ClickHouse yellow, so `text-white` on it is unreadable.
     render(<Button variant="primary">go</Button>);
     const el = screen.getByRole('button');
-    expect(el).toHaveClass('bg-accent');
+    expect(el).toHaveClass('bg-brand', 'text-on-brand');
     expect(el).not.toHaveClass('text-white');
   });
 
@@ -271,7 +269,7 @@ describe('a caller className replaces the primitive default', () => {
     // variant's colour or the size's type scale along with its padding.
     render(<Button variant="primary" size="sm" className="px-0">go</Button>);
     const el = screen.getByRole('button');
-    expect(el).toHaveClass('text-on-accent', 'bg-accent', 'text-xs', 'gap-1.5');
+    expect(el).toHaveClass('text-on-brand', 'bg-brand', 'text-xs', 'gap-1.5');
     expect(el).not.toHaveClass('px-3');
   });
 
