@@ -98,6 +98,7 @@ from nerve.agent.prompts import (
     web_sender_name,
 )
 from nerve.agent.skill_command import skill_command_note
+from nerve.agent.session_summaries import SessionSummaries
 from nerve.agent.session_titles import REPLACEABLE_SOURCES, STYLE_EXAMPLES, outcome_title
 from nerve.agent.spawn_policy import (
     SPAWNED_SOURCE,
@@ -706,6 +707,8 @@ class AgentEngine:
         self._semaphore = asyncio.Semaphore(config.agent.max_concurrent)
         # The sessions that the agent starts with its session tools.
         self.spawned_sessions = SpawnedSessions(self)
+        # The written summaries of chats (ui.experimental).
+        self.summaries = SessionSummaries(self)
         # Cleared by stop_accepting_turns(). Never set again: a drain ends
         # with the process exit.
         self._accepting_turns = True
@@ -1816,6 +1819,7 @@ class AgentEngine:
         self._shutting_down = True
         for sid in list(self._idle_watchers):
             self._stop_idle_watcher(sid)
+        await self.summaries.close()
 
         if self._mcp_catalog_task is not None:
             self._mcp_catalog_task.cancel()
@@ -6520,6 +6524,9 @@ class AgentEngine:
                         )
                         broadcaster.clear_turn_open(session_id)
                 broadcaster.stop_buffering(session_id)
+                # The messages of the turn are stored, also of a stopped or
+                # failed one.
+                self.summaries.turn_ended(session_id)
                 # Notify all connected clients that this session stopped.
                 # Carries pending work, so a session parked on a wakeup or
                 # a background task stays "running" in the sidebar.
@@ -7495,6 +7502,7 @@ class AgentEngine:
                         await broadcaster.broadcast_done(session_id)
                     broadcaster.clear_turn_open(session_id)
                 broadcaster.stop_buffering(session_id)
+                self.summaries.turn_ended(session_id)
                 with contextlib.suppress(Exception):
                     await self._broadcast_session_running(session_id, False)
 

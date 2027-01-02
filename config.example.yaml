@@ -61,6 +61,7 @@ agent:
   # Note: 2x the cost of Opus 5.6 ($8/$40 per MTok in/out).
   cron_model: claude-sonnet-5-6  # Cheaper model for cron jobs
   title_model: claude-haiku-5-5  # Session title generation
+  # summary_model: claude-sonnet-5-6  # Written summaries of chats (ui.experimental)
   # outcome_titles: false        # Keep the first-message title instead of renaming once the first answer ends
   # Model-alias remapping for the CLI: short aliases ("opus") used in
   # Agent/Workflow tool model options and skill frontmatter resolve to the
@@ -138,6 +139,7 @@ agent:
   #   model: us.anthropic.claude-opus-5-5
   #   cron_model: us.anthropic.claude-sonnet-5-5
   #   title_model: us.anthropic.claude-haiku-5-5
+  #   summary_model: us.anthropic.claude-sonnet-5-5
 
 # Gateway
 gateway:

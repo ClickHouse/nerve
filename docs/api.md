@@ -937,7 +937,8 @@ The one field is `ui.experimental`, the switch of the experimental pages. The
 states are those of the notifications section. `summaries` says whether Nerve
 can write the summaries of the chats: `available` is `false` without a
 credential for its own model calls (an API key, Amazon Bedrock or the local
-proxy), and `reason` is then a text for the person.
+proxy), and on Amazon Bedrock when `agent.summary_model` is no model ID of
+Bedrock. `reason` is then a text for the person.
 
 #### `PUT /api/settings/experimental`
 
@@ -1343,6 +1344,11 @@ Rows also carry `is_running` (the orchestrator's turn is in flight),
 `background_count` (how many). The two are independent: agents can run
 between turns. See [Sub-agents and background tasks](agents.md).
 
+While [`ui.experimental`](config.md#web-ui) is on, rows also carry `summary`:
+`{"work": "Paint the fence", "waits": 2}`, the name of the work and the number
+of open points from the [written summary](#get-apisessionsidsummary) of the
+chat, or `null` when it has none. While it is off, the key is absent.
+
 The payloads of Codex sessions (`backend` is `codex`) carry `codex_daybreak`
 (boolean): the chat's Daybreak switch, see
 [Daybreak](config.md#daybreak-per-chat-switch). The payloads of other
@@ -1636,6 +1642,76 @@ runtime no longer has it, or its backend takes no side question) or `busy`
 (three questions of the session run already); `502` `failed` (the runtime
 reported an error or gave no answer within 2 minutes); `503`
 `not_accepting_turns` (Nerve shuts down).
+
+#### `GET /api/sessions/{id}/summary`
+The written summary of a chat, for the experimental chat page. A model
+(`agent.summary_model`) writes it after each turn while
+[`ui.experimental`](config.md#web-ui) is on, for the chats with a person: web,
+Slack and Telegram, not for cron runs, hooks, workflow runs or sessions that
+another session started. `404` for an unknown session.
+
+```json
+{
+  "state": "ready",
+  "available": true,
+  "reason": null,
+  "through": "512:9",
+  "updated_at": "2026-12-01T09:14:02+00:00",
+  "work": "Paint the fence",
+  "now": "The fence is painted, and the gate waits for a colour.",
+  "waits": [{
+    "id": "w7", "text": "Choose the colour of the gate.", "ref": "512:9",
+    "context": "The gate is new. The fence is green.",
+    "if_waiting": "The gate stays without paint.",
+    "advice": { "label": "Green", "reply": "Paint the gate green too." },
+    "undoable": true,
+    "links": [{ "url": "https://github.com/org/fence/pull/7", "label": "fence #7" }],
+    "settled": null
+  }],
+  "parts": [{
+    "id": "p1", "from": "498", "to": "512:9", "at": "2026-12-01T08:40:11+00:00",
+    "title": "The fence is green", "summary": "Two coats. The old paint came off first.",
+    "links": []
+  }],
+  "notes": [{ "id": "n4", "kind": "chose", "text": "Took oil paint.", "ref": "500:3", "checked": false }]
+}
+```
+
+| Field | Meaning |
+|-------|---------|
+| `state` | `none`: no summary yet. `writing`: a run goes on. `ready`. `failed`: the last run failed, or no run goes on and the summary covers only the first part of the chat; the fields hold what there is |
+| `available`, `reason` | `available` is `false` when Nerve has no credential or no usable model for its own calls. `reason` is a text for the person: why it is not available, or why the state is `failed` |
+| `through` | The last place that the summary covers |
+| `work`, `now` | The name of the work, about 9 words and at most 90 characters, and where it stands |
+| `waits` | What waits for the person, at most 12 points. `ref` is the place where the agent asks. `advice` is what the agent recommends: the text of a button, and the message that goes to the chat. `undoable` is `false` when the advice merges, publishes, sends, deletes or costs money, when it does not come from the words of the agent at `ref`, or when this is not sure |
+| `waits[].settled` | `{"how": "merged" \| "closed" \| "approved" \| "declined", "at": null}` when all `links` of the point are pull requests that are merged or closed, or plans that are approved or declined. The point stays until the next summary is written. `at` is a time, or `null` when it is not known |
+| `parts` | What happened, in the order of the chat, from its first event to `through` without a gap, at most 12 parts. `at` is the time of its first message |
+| `notes` | What the person has to know, the most important first. `kind`: `assumption`, `chose`, `unchecked`, `open`, `wrong`, `decided` or `changed`. The `ref` of `decided` is the place where the person decides. `checked`: the agent checked the assumption. A note belongs to the part whose range holds its `ref` |
+
+A place (`through`, `ref`, `from`, `to`) is `"<message id>"`, or
+`"<message id>:<block index>"` with the index into the stored `blocks` of an
+assistant message, from 0. The stored blocks of a message can change, for
+example when Nerve compacts an old chat, so a place whose block is gone means
+its message. An `id` stays the same from one summary to the next while the
+thing stays. Texts are plain text with code in backticks. Links come only from
+addresses that the chat has; the link of a plan is `/plans/<plan id>`.
+
+The first summary of a long chat is written in pieces. Until the last one,
+`parts` and `notes` hold what is done, `now` is `""` and `waits` is empty. Each
+piece that is stored gives the event `session_summary_updated`, and `state`
+stays `writing`. When the run stops before the last piece, the next turn goes on
+from `through`.
+
+The read starts a check of the open points that have links, and does not wait
+for it. The check reads at most 12 pull requests and plans. A point that it
+finds settled gives the event `session_summary_updated`.
+
+#### `POST /api/sessions/{id}/summary`
+Write the summary now, for everything that the chat has. Works for any
+session. `202` with the body of the `GET` and `state` `writing`. A run that
+goes on already covers the new messages too. `404` for an unknown session;
+`409` while `ui.experimental` is off, and when `available` is `false`, with
+the reason as `detail`.
 
 ### Models
 
@@ -3680,8 +3756,10 @@ other value refuses the whole request with 400. The server runs
 `gh pr view <number> --repo github.com/<owner>/<repo> --json ...` with its own
 `gh` login. No shell runs, and the URL parts go to `gh` as separate arguments.
 The server keeps each result (also an error) for 60 s, and requests for one URL
-in that time share one `gh` call. At most 4 `gh` calls run at the same time,
-and a call stops after 15 s.
+in that time share one `gh` call. The
+[written summary](#get-apisessionsidsummary) of a chat can read a pull request
+that is not merged again earlier. At most 4 `gh` calls run at the same time, and
+a call stops after 15 s.
 
 The response has one result per distinct `url`, in request order, with `pull`
 or `error`. `state` is `draft`, `open`, `merged` or `closed`. `review` is
@@ -4109,6 +4187,13 @@ those for another session. Events marked *global* go to every socket.
 // Turn boundary (global): is_running is the orchestrator's turn only;
 // has_background_tasks / background_count are live agents
 { type: "session_running", session_id: "abc123", is_running: false, pending_wakeup_at: null, pending_wakeup_created_by_actor_id: null, pending_wakeup_caused_by_actor_id: null, has_background_tasks: true, background_count: 2 }
+
+// The written summary of a chat, its state or its settled points changed
+// (global): read GET /api/sessions/{id}/summary again. waits is the number of
+// open points. It comes when a run starts after a turn (state "writing") and when
+// the run ends, also when it failed or had nothing new.
+// Sent only while ui.experimental is on.
+{ type: "session_summary_updated", session_id: "abc123", work: "Paint the fence", waits: 2 }
 
 // Agents (see "Agents" above for the shapes)
 // Changed records, coalesced per session: creation, status and attention changes go out after 50 ms,

@@ -28,6 +28,7 @@ from nerve.config import (
     DEFAULT_MODEL,
     DEFAULT_RECALL_MODEL,
     DEFAULT_SONNET_MODEL,
+    DEFAULT_SUMMARY_MODEL,
     DEFAULT_TITLE_MODEL,
     AgentConfig,
     MemoryConfig,
@@ -83,6 +84,8 @@ def test_the_constants_agree_with_each_other():
     assert AgentConfig().model == AgentConfig.from_dict({}).model == DEFAULT_MODEL
     assert AgentConfig().cron_model == AgentConfig.from_dict({}).cron_model == DEFAULT_CRON_MODEL
     assert AgentConfig().title_model == AgentConfig.from_dict({}).title_model == DEFAULT_TITLE_MODEL
+    assert AgentConfig().summary_model == AgentConfig.from_dict({}).summary_model == DEFAULT_SUMMARY_MODEL
+    assert AgentConfig.from_dict({"summary_model": None}).summary_model == DEFAULT_SUMMARY_MODEL
     # The reasoning effort travels with the models: one constant, declared and parsed alike.
     assert DEFAULT_EFFORT == "xhigh"
     assert AgentConfig().effort == AgentConfig.from_dict({}).effort == DEFAULT_EFFORT
@@ -131,6 +134,7 @@ def test_the_writer_and_the_cli_alias_use_the_constants():
     assert bedrock["agent"]["cron_model"] == "eu.anthropic.claude-sonnet-5-5"
     # Undated ids take no Bedrock version suffix, Haiku included.
     assert bedrock["agent"]["title_model"] == f"{geo}.anthropic.{DEFAULT_TITLE_MODEL}"
+    assert bedrock["agent"]["summary_model"] == f"{geo}.anthropic.{DEFAULT_BEDROCK_SONNET_MODEL}"
     assert bedrock["memory"]["recall_model"] == f"{geo}.anthropic.{DEFAULT_BEDROCK_SONNET_MODEL}"
     assert bedrock["memory"]["memorize_model"] == f"{geo}.anthropic.{DEFAULT_BEDROCK_SONNET_MODEL}"
     assert bedrock["memory"]["fast_model"] == f"{geo}.anthropic.{DEFAULT_FAST_MODEL}"
@@ -177,6 +181,7 @@ def test_the_examples_and_templates_carry_the_default():
     )
     assert worker["agent"]["model"] == f"eu.anthropic.{DEFAULT_BEDROCK_MODEL}"
     assert worker["agent"]["title_model"] == f"eu.anthropic.{DEFAULT_TITLE_MODEL}"
+    assert worker["agent"]["summary_model"] == f"eu.anthropic.{DEFAULT_BEDROCK_SONNET_MODEL}"
     assert worker["memory"]["fast_model"] == f"eu.anthropic.{DEFAULT_FAST_MODEL}"
     config_doc = (ROOT / "docs" / "config.md").read_text(encoding="utf-8")
     assert f"| `agent.model` | string | `{DEFAULT_MODEL}` |" in config_doc

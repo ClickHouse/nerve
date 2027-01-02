@@ -33,6 +33,7 @@ from nerve.gateway.routes import (
     settings,
     sessions,
     session_context,
+    session_summaries,
     side_questions,
     tasks,
     plans,
@@ -94,6 +95,7 @@ def register_all_routes() -> APIRouter:
     router.include_router(tour.router)
     router.include_router(sessions.router)
     router.include_router(session_context.router)
+    router.include_router(session_summaries.router)
     router.include_router(side_questions.router)
     router.include_router(agents.router)
     router.include_router(tasks.router)

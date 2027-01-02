@@ -108,8 +108,8 @@ Setup leaves alone what the file states:
 - One exception, for Bedrock, which names a model by an id of its own
   (`<geo>.anthropic.<id>`, where every other provider takes the catalogue id,
   `claude-...`). It is about the settings that name a model: `agent.model`,
-  `agent.cron_model`, `agent.title_model`, and `recall_model`,
-  `memorize_model` and `fast_model` of `memory`.
+  `agent.cron_model`, `agent.title_model`, `agent.summary_model`, and
+  `recall_model`, `memorize_model` and `fast_model` of `memory`.
   - On the setup page, a save of Bedrock in the Model step (a switch to it, a
     new region or profile) and a switch away from Bedrock write the model ids
     of the new provider, also for a model that the file names.
@@ -1098,6 +1098,7 @@ Backups follow the same rule:
 |-----|------|---------|-------------|
 | `agent.model` | string | `claude-opus-5-6` | Primary model for conversations. The default (and every other default model id) is defined once, in the constants block at the top of `nerve/config.py`. For Bedrock the installer writes the 5.5 models with the prefix of the instance's geography (`eu.anthropic.claude-opus-5-5`, and `eu.anthropic.claude-sonnet-5-5` for the cron and memory models): Bedrock offers Opus 5.6 and Sonnet 5.6 only under the `global` and `us` prefixes so far |
 | `agent.cron_model` | string | `claude-sonnet-5-6` | Model for cron jobs. The setup page's Model step sets it to the model you pick, so scheduled work runs on the chosen model; set a cheaper one here afterwards if you want it |
+| `agent.summary_model` | string | `claude-sonnet-5-6` | Model of the written summaries of chats, one call after each turn while [`ui.experimental`](#web-ui) is on. For Bedrock the installer writes `<geo>.anthropic.claude-sonnet-5-5`; an install that has no value there writes no summaries until you set one |
 | `agent.outcome_titles` | bool | `true` | Rename a session when the agent's answer to its first message ends (when that turn leaves background work running, the turn that settles it), with `agent.title_model`, from the first request and the agent's reply, in the style of titles people gave other sessions. A fork's first message renames it too, from what the fork does. A later message never does, nor is a session renamed that someone renamed; a first turn that fails or is stopped, a second message before it settles, or a restart in between leave the first title. Needs an API key, Bedrock or the proxy (a subscription token does not reach the API). `false` keeps the first-message title; the onboarding conversation asks about it. Hot: read when a first message arrives |
 | `agent.models` | list | `[]` | Claude models in the composer's model menu, in this order. `agent.model` is put first when the list does not name it. Empty: the whole catalog when `agent.model_discovery` is on, else the built-in list of the newest model of each tier (Fable, Opus, Sonnet, Haiku), which is updated with each release. On Bedrock only configured models are offered |
 | `agent.effort` | string | `xhigh` | Reasoning effort for conversations: `low`, `medium`, `high`, `xhigh` or `max`, capped to what the model supports. A chat can pick its own in the composer (`effort` on `POST`/`PATCH /api/sessions`); this is its Default. Sub-agents inherit their session's effort (see [agents.md](agents.md#effort)) |
@@ -3309,7 +3310,7 @@ files:
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `ui.experimental` | bool | `false` | Turn on the experimental pages of the web UI for everybody who uses this agent: a second version of the chat page. Settings > Experimental changes it. The web UI learns of it from `experimental_ui` in `GET /api/auth/me`, so an open tab follows a change after it loads again. Off, nothing changes |
+| `ui.experimental` | bool | `false` | Turn on the experimental pages of the web UI for everybody who uses this agent: a second version of the chat page, with a written summary of each chat. Nerve then calls `agent.summary_model` after each turn of a chat with a person (web, Slack, Telegram); the cost counts in the cost of the chat. Before the call it reads the state of at most 12 pull requests of the chat with the GitHub login of this Nerve. Settings > Experimental changes it. The web UI learns of it from `experimental_ui` in `GET /api/auth/me`, so an open tab follows a change after it loads again. Off, nothing changes |
 
 ## xmemory (optional, alongside memU)
 
@@ -4437,6 +4438,7 @@ model request that it sends. The value is an actor ID, a lower-case UUID:
 | Requests | Principal |
 |---|---|
 | The model requests of an agent session, in every turn, also the turns that another person sends and the turns that the agent starts between turns | The session's cause: the person who started the session, or the system actor for a session that Nerve started (a cron job, a hook). See [Attribution](accounts.md#attribution) |
+| The written summary of a chat (`agent.summary_model`) | The session's cause after a turn, the person who asked when a person starts the run, and the system actor when neither is known |
 | Session titles, prompt rewrite, source condensing, image description, memory, setup checks, the model catalogue, the model check of `nerve doctor` | The system actor (a CLI command such as `nerve sync` or `nerve doctor` reads it from `nerve.db`, and takes the mode from `NERVE_AUTH_MODE` in its own shell) |
 
 A session with no cause, for example a session of a channel without an
@@ -4511,7 +4513,7 @@ its own model calls. The value is the kind of event that started the work:
 | Requests | Trigger |
 |---|---|
 | The model requests of an agent session | The session's `trigger`: `chat`, `api`, `slack`, `telegram`, `email`, `cron`, `plan`, `workflow`, `external`, `system` (the autonomous onboarding) or `unknown`. See `trigger` in [api.md](api.md#sessions) |
-| Nerve's own model calls (the second row of the table above) | `system` |
+| Nerve's own model calls (the other rows of the table above) | `system` |
 
 Nerve sets a session's trigger when it creates the session, from the code
 path that creates it, and never changes it. A session that another session
@@ -4594,8 +4596,8 @@ reason.
 ## Amazon Bedrock
 
 With `provider.type: bedrock`, Nerve's own model calls go to Bedrock through
-the Anthropic Python SDK: session titles, plan summaries, the prompt rewrite,
-memU, source condensing, image description and the model check of
+the Anthropic Python SDK: session titles, plan summaries, chat summaries, the
+prompt rewrite, memU, source condensing, image description and the model check of
 `nerve doctor` and of the setup page. The agent runs in the Claude CLI, which
 has its own client.
 
@@ -4606,6 +4608,7 @@ settings name the models of these calls:
 | Setting | Used for |
 |---------|----------|
 | `agent.title_model` | Session titles, plan summaries, the model check |
+| `agent.summary_model` | Written summaries of chats, while `ui.experimental` is on |
 | `memory.recall_model`, `memory.memorize_model` | memU (not with `memory.backend: loom`) |
 | `memory.fast_model` | memU, source condensing, image description when `sync.imap.vision.model` is empty |
 | `agent.prompt_rewrite.model` | The prompt rewrite. When it is empty, `agent.model` |

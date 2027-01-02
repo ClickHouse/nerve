@@ -459,7 +459,18 @@ async def _decorate(deps, sessions: list[dict], *, add_needs_you: bool = False) 
         _stamp_daybreak(s)
         _stamp_langfuse(s)
     await _attach_origins(deps, sessions)
+    await _attach_summaries(deps, sessions)
     return sessions
+
+
+async def _attach_summaries(deps, sessions: list[dict]) -> None:
+    """``summary``: the name of the work and the number of open points from
+    the written summary of each chat, or ``None``. Only while
+    ``ui.experimental`` is on."""
+    if get_config().ui.experimental:
+        heads = await deps.db.session_summary_heads([s["id"] for s in sessions])
+        for s in sessions:
+            s["summary"] = heads.get(s["id"])
 
 
 def _background_count(deps, session_id: str, has_background: bool | None = None) -> int:
@@ -642,6 +653,7 @@ async def get_session(session_id: str, actor: Actor = Depends(require_auth)):
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
     await _attach_origins(deps, [session])
+    await _attach_summaries(deps, [session])
     return _stamp_langfuse(_with_picks(_stamp_daybreak(dict(session))))
 
 

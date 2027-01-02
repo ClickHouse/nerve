@@ -60,6 +60,8 @@ def setup_logging(verbose: bool = False) -> None:
     # Its debug lines repeat each statement with its values, such as message
     # text and file names.
     logging.getLogger("aiosqlite").setLevel(logging.INFO)
+    # The same of each request to the model: the whole prompt.
+    logging.getLogger("anthropic").setLevel(logging.INFO)
 
 
 # --- PID file helpers ---

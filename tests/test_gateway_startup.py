@@ -131,6 +131,14 @@ async def test_a_refused_database_never_starts_the_proxy(harness, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_the_summaries_can_look_up_pull_requests(harness):
+    from nerve.gateway.routes.github import pull_state
+
+    async with harness["server"].lifespan(MagicMock()):
+        assert harness["engine"].summaries.pull_state is pull_state
+
+
+@pytest.mark.asyncio
 async def test_a_failure_after_the_proxy_stops_it_again(harness, monkeypatch):
     """When the engine fails, everything already started is stopped in
     reverse order, including the proxy."""

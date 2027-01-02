@@ -48,9 +48,10 @@ DEFAULT_MODEL = "claude-opus-5-6"               # agent.model (conversations)
 # instance's own geography. Move the two with DEFAULT_MODEL and
 # DEFAULT_SONNET_MODEL once those profiles exist.
 DEFAULT_BEDROCK_MODEL = "claude-opus-5-5"           # agent.model that the installer writes for Bedrock
-DEFAULT_BEDROCK_SONNET_MODEL = "claude-sonnet-5-5"  # the cron, recall and memorize models it writes for Bedrock
+DEFAULT_BEDROCK_SONNET_MODEL = "claude-sonnet-5-5"  # the cron, summary, recall and memorize models it writes for Bedrock
 DEFAULT_CRON_MODEL = "claude-sonnet-5-6"        # agent.cron_model
 DEFAULT_TITLE_MODEL = "claude-haiku-5-5"        # agent.title_model
+DEFAULT_SUMMARY_MODEL = "claude-sonnet-5-6"     # agent.summary_model
 DEFAULT_RECALL_MODEL = "claude-sonnet-5-6"      # memory.recall_model
 DEFAULT_MEMORIZE_MODEL = "claude-sonnet-5-6"    # memory.memorize_model
 DEFAULT_FAST_MODEL = "claude-haiku-5-5"         # memory.fast_model; also the CLI's ``haiku`` alias
@@ -1324,6 +1325,7 @@ class AgentConfig:
     model: str = DEFAULT_MODEL
     cron_model: str = DEFAULT_CRON_MODEL
     title_model: str = DEFAULT_TITLE_MODEL  # Session title generation
+    summary_model: str = DEFAULT_SUMMARY_MODEL  # Chat summaries (ui.experimental)
     outcome_titles: bool = True  # Retitle a session from what its first answer did
     # Model-alias remapping for the Claude CLI subprocess: alias → model ID,
     # emitted as ANTHROPIC_DEFAULT_<ALIAS>_MODEL env vars so short aliases
@@ -1502,6 +1504,7 @@ class AgentConfig:
             model=d.get("model", DEFAULT_MODEL),
             cron_model=d.get("cron_model", DEFAULT_CRON_MODEL),
             title_model=d.get("title_model", DEFAULT_TITLE_MODEL),
+            summary_model=d.get("summary_model") or DEFAULT_SUMMARY_MODEL,
             outcome_titles=d.get("outcome_titles", True),
             model_aliases={
                 str(k): str(v or "")
@@ -5839,11 +5842,13 @@ class NerveConfig:
         """``(setting, model)`` for each model that Nerve's own calls use.
 
         These calls go through the Anthropic Python SDK: session titles and
-        plan summaries, memory, source condensing, image description and the
+        plan summaries, chat summaries, memory, source condensing, image description and the
         prompt rewrite. The agent runs in the Claude CLI, which has its own
         client, so ``agent.model`` is here only for the prompt rewrite.
         """
         models = [("agent.title_model", self.agent.title_model)]
+        if self.ui.experimental:
+            models.append(("agent.summary_model", self.agent.summary_model))
         if self.memory.backend == "memu":
             models += [
                 ("memory.recall_model", self.memory.recall_model),
