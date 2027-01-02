@@ -39,6 +39,7 @@ class TestTaskStatusStore:
         assert by_name["deferred"]["is_system"] == 0
         assert by_name["backlog"]["label"] == "Backlog"
         assert by_name["plan_review"]["label"] == "Plan in review"
+        assert by_name["in_progress"]["label"] == "In progress"
         # Colors are stored as hex.
         assert by_name["pending"]["color"].startswith("#")
 

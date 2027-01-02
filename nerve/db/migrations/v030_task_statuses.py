@@ -29,7 +29,7 @@ logger = logging.getLogger(__name__)
 _SEED = [
     ("pending", "Pending", "#eab308",
      "Not started yet — the default status for new tasks.", 1, 0),
-    ("in_progress", "In Progress", "#3b82f6",
+    ("in_progress", "In progress", "#3b82f6",
      "Actively being worked on.", 0, 1),
     ("done", "Done", "#10b981",
      "Completed. The task file is moved to the done/ folder.", 1, 2),

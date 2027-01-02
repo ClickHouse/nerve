@@ -236,9 +236,6 @@ async def seed(db_path: Path, workspace: Path) -> None:
                                  plan_type=plan_type, summary=summary)
             if status != "pending":
                 await db.update_plan(plan_id, status=status)
-        # Sentence case for the status labels (the migration ships "In Progress").
-        await db.db.execute("UPDATE task_statuses SET label = 'In progress' WHERE name = 'in_progress'")
-        await db.db.commit()
 
         await db.create_notification("notif-snap-1", "snap-deploy", "question",
                                      "Roll back the nightly deploy?",
