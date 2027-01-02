@@ -500,11 +500,19 @@ class ReviewLoopUpdateEvent(BaseModel):
     message: ReviewLoopMessage | None = None
 
 
+class TaskMove(BaseModel):
+    """A rule moved the task. ``PATCH /api/tasks/{id}`` with ``from_status`` undoes it."""
+
+    rule: Literal["pull_request_opened", "pull_requests_merged"]
+    from_status: str
+
+
 class TaskUpdatedEvent(BaseModel):
     type: Literal["task_updated"]
     session_id: None
     event: Literal["created", "updated", "moved", "done", "commented", "comment_deleted"]
     task: Task
+    move: TaskMove | None = None
 
 
 class CronRunEvent(BaseModel):

@@ -13,7 +13,7 @@ from collections.abc import Iterable
 from datetime import datetime, timezone
 
 from nerve.identity import UNATTRIBUTED, Attribution
-from nerve.utils.github_pulls import PULL_URL
+from nerve.utils.github_pulls import GH_UNAVAILABLE, NO_ACCESS, PULL_URL, record_facts
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +33,10 @@ MAX_TASK_LINKS = 50
 _PULL_COLUMNS = (
     "p.url, p.repo, p.number, p.state, p.review, p.checks_failed, p.checks_running, "
     "p.seen_at, p.error"
+)
+_OF_AN_OPEN_TASK = (
+    "EXISTS (SELECT 1 FROM task_links l JOIN tasks t ON t.id = l.task_id "
+    "WHERE l.url = p.url AND t.status != 'done')"
 )
 # A change of one of these is news for somebody who looks at the task.
 _VISIBLE = ("state", "title", "review", "checks_failed", "checks_running", "error")
@@ -153,11 +157,49 @@ class TaskLinkStore:
     async def list_unread_pull_requests(self) -> list[str]:
         """The pull requests of open tasks that GitHub has never told the state of."""
         async with self._read(
-            "SELECT p.url FROM pull_requests p WHERE p.seen_at IS NULL AND EXISTS "
-            "(SELECT 1 FROM task_links l JOIN tasks t ON t.id = l.task_id "
-            "WHERE l.url = p.url AND t.status != 'done') ORDER BY p.rowid",
+            f"SELECT p.url FROM pull_requests p WHERE p.seen_at IS NULL AND {_OF_AN_OPEN_TASK} "
+            "ORDER BY p.rowid",
         ) as cursor:
             return [row[0] async for row in cursor]
+
+    async def list_due_pull_requests(self, tried_before: str, limit: int) -> list[str]:
+        """The pull requests of open tasks to read again, the oldest first: the
+        last attempt was before ``tried_before``, or there is a newer record
+        (:meth:`list_pull_request_records`). A merged one cannot change."""
+        async with self._read(
+            "SELECT p.url FROM pull_requests p WHERE (p.tried_at IS NULL "
+            f"OR (p.state IS NOT 'merged' AND p.tried_at < ?)) AND {_OF_AN_OPEN_TASK} "
+            "ORDER BY p.tried_at, p.rowid LIMIT ?",
+            (tried_before, limit),
+        ) as cursor:
+            return [row[0] async for row in cursor]
+
+    async def list_pull_request_records(self) -> dict[str, dict]:
+        """What the hosted GitHub source told about pull requests of open tasks
+        after their last state, for :meth:`store_pull_requests`.
+
+        A record has no title, no checks and only its own time for the end of
+        the pull request. So ``tried_at`` is NULL: GitHub is asked for the rest.
+        A record can come late, so one from before the close does not open a
+        pull request again.
+        """
+        found = {}
+        async with self._read(
+            "SELECT p.url, m.metadata, m.timestamp, m.created_at FROM pull_requests p "
+            "JOIN source_messages m ON m.source = 'github' "
+            "AND m.id = 'pr:' || p.repo || '#' || p.number "
+            "WHERE p.state IS NOT 'merged' AND (p.seen_at IS NULL OR m.created_at > p.seen_at) "
+            "AND (p.state IS NOT 'closed' OR julianday(m.timestamp) > julianday(p.closed_at)) "
+            f"AND {_OF_AN_OPEN_TASK}",
+        ) as cursor:
+            async for url, metadata, told_at, stored_at in cursor:
+                facts = record_facts(json.loads(metadata or "{}"))
+                if facts is None:
+                    continue
+                facts["merged_at"] = told_at if facts["state"] == "merged" else None
+                facts["closed_at"] = None if facts["state"] == "open" else told_at
+                found[url] = {**facts, "seen_at": stored_at, "tried_at": None}
+        return found
 
     async def list_stale_pull_requests(self, task_id: str, tried_before: str) -> list[str]:
         """The pull requests of a task that can have changed since the last
@@ -171,12 +213,19 @@ class TaskLinkStore:
         ) as cursor:
             return [row[0] async for row in cursor]
 
-    async def store_pull_requests(self, pulls: dict[str, dict]) -> list[str]:
-        """Store what :func:`~nerve.utils.github_pulls.read_pull_requests` found.
+    async def store_pull_requests(
+        self, pulls: dict[str, dict], *, asked_at: str | None = None,
+    ) -> list[str]:
+        """Store what :func:`~nerve.utils.github_pulls.read_pull_requests` or
+        :meth:`list_pull_request_records` found.
 
-        An answer with an error keeps the last state. Returns the tasks that
-        show a change.
+        ``asked_at``, or now, becomes ``seen_at``. For a merged pull request
+        ``seen_at`` stays the time when Nerve learned of the merge. An answer
+        with an error keeps the last state, and no answer at all also keeps
+        :data:`NO_ACCESS`. Returns the tasks that show a change.
         """
+        if not pulls:
+            return []
         now = datetime.now(timezone.utc).isoformat()
         tasks: dict[str, None] = {}
         async with self._atomic():
@@ -187,9 +236,13 @@ class TaskLinkStore:
                     row = await cursor.fetchone()
                 if row is None:
                     continue
-                new = {**facts, "tried_at": now}
+                new = {"tried_at": now, **facts}
+                if facts["error"] == GH_UNAVAILABLE and row["error"] == NO_ACCESS:
+                    del new["error"]
                 if not facts["error"]:
-                    new["seen_at"] = now
+                    new.setdefault("seen_at", asked_at or now)
+                    if row["state"] == new["state"] == "merged":
+                        del new["seen_at"]
                 await self.db.execute(
                     f"UPDATE pull_requests SET {', '.join(f'{name} = ?' for name in new)} "
                     "WHERE url = ?",
@@ -203,6 +256,35 @@ class TaskLinkStore:
                     ) as cursor:
                         tasks.update({link[0]: None async for link in cursor})
         return list(tasks)
+
+    async def list_tasks_for_rules(
+        self, statuses: Iterable[str], *, except_actor: str, task_id: str | None = None,
+    ) -> list[dict]:
+        """The tasks in ``statuses`` that have links, or only ``task_id``.
+
+        Each with ``id``, ``status``, ``revision``, ``links`` and ``since``:
+        the last change of the status that ``except_actor`` did not make. All
+        times are Julian days, because the clocks write different formats.
+        """
+        tasks: dict[str, dict] = {}
+        async with self.db.execute(
+            """SELECT t.id, t.status, t.revision, (
+                   SELECT julianday(e.created_at) FROM task_events e
+                   WHERE e.task_id = t.id AND e.actor != ? ORDER BY e.id DESC LIMIT 1) AS since,
+                   l.url, l.role, l.found_by, julianday(l.created_at) AS linked_at,
+                   p.state, p.error, julianday(p.merged_at) AS merged_at,
+                   julianday(p.seen_at) AS seen_at
+               FROM task_links l JOIN tasks t ON t.id = l.task_id
+               JOIN pull_requests p ON p.url = l.url
+               WHERE t.status IN (SELECT value FROM json_each(?)) AND t.id = coalesce(?, t.id)
+               ORDER BY t.id, p.repo, p.number""",
+            (except_actor, json.dumps(list(statuses)), task_id),
+        ) as cursor:
+            async for row in cursor:
+                link = dict(row)
+                task = {name: link.pop(name) for name in ("id", "status", "revision", "since")}
+                tasks.setdefault(task["id"], {**task, "links": []})["links"].append(link)
+        return list(tasks.values())
 
     async def list_chat_tasks(self, session_id: str) -> list[str]:
         """The open tasks that a chat was started for: by the approval of a

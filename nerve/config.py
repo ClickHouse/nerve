@@ -4015,6 +4015,19 @@ class RetentionConfig:
 
 
 @dataclass
+class TasksConfig:
+    """``pull_request_moves``: Nerve moves a task when its pull requests are
+    open or merged (:mod:`nerve.tasks.moves`). Off, it still shows their state."""
+
+    pull_request_moves: bool = True
+
+    @classmethod
+    @_coerced
+    def from_dict(cls, d: dict) -> TasksConfig:
+        return cls(pull_request_moves=d.get("pull_request_moves", True))
+
+
+@dataclass
 class DatabaseConfig:
     """How the daemon reaches ``nerve.db``. Both values are read at start.
 
@@ -5576,6 +5589,7 @@ class NerveConfig:
     platform: PlatformConfig = field(default_factory=PlatformConfig)
     sessions: SessionsConfig = field(default_factory=SessionsConfig)
     retention: RetentionConfig = field(default_factory=RetentionConfig)
+    tasks: TasksConfig = field(default_factory=TasksConfig)
     database: DatabaseConfig = field(default_factory=DatabaseConfig)
     auth: AuthConfig = field(default_factory=AuthConfig)
     setup: SetupConfig = field(default_factory=SetupConfig)
@@ -6142,6 +6156,7 @@ class NerveConfig:
             platform=PlatformConfig.from_dict(d.get("platform") or {}),
             sessions=SessionsConfig.from_dict(d.get("sessions", {})),
             retention=RetentionConfig.from_dict(d.get("retention", {})),
+            tasks=TasksConfig.from_dict(d.get("tasks") or {}),
             database=DatabaseConfig.from_dict(d.get("database") or {}),
             auth=AuthConfig.from_dict(d.get("auth", {})),
             setup=SetupConfig.from_dict(d.get("setup") or {}),

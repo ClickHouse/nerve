@@ -10424,6 +10424,29 @@
         "title": "TaskLink",
         "type": "object"
       },
+      "TaskMove": {
+        "description": "A rule moved the task. ``PATCH /api/tasks/{id}`` with ``from_status`` undoes it.",
+        "properties": {
+          "from_status": {
+            "title": "From Status",
+            "type": "string"
+          },
+          "rule": {
+            "enum": [
+              "pull_request_opened",
+              "pull_requests_merged"
+            ],
+            "title": "Rule",
+            "type": "string"
+          }
+        },
+        "required": [
+          "rule",
+          "from_status"
+        ],
+        "title": "TaskMove",
+        "type": "object"
+      },
       "TaskPullRequest": {
         "description": "A pull request as Nerve read it from GitHub the last time, at ``seen_at``.",
         "properties": {
@@ -10816,6 +10839,17 @@
             ],
             "title": "Event",
             "type": "string"
+          },
+          "move": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TaskMove"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           },
           "session_id": {
             "title": "Session Id",

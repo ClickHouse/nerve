@@ -4,6 +4,12 @@ import { ActorAttribution } from '../Chat/ActorLabel';
 import { StatusBadge } from './StatusControls';
 import { formatTimeAgo } from '../../utils/dateGroups';
 
+/** What a rule of Nerve saw when it moved the task, by the `actor` of the event. */
+const RULE_WORDS: Record<string, string> = {
+  'rule:pull_request_opened': 'A pull request is open',
+  'rule:pull_requests_merged': 'All pull requests are merged',
+};
+
 /** Human duration between two ISO stamps, at the coarsest useful unit. */
 function span(fromIso: string, toIso: string): string {
   const ms = new Date(toIso).getTime() - new Date(fromIso).getTime();
@@ -35,7 +41,7 @@ export function TaskTimeline({ taskId, currentStatus }: {
       .then(({ events }) => { if (!cancelled) setEvents(events); })
       .catch(() => { if (!cancelled) setEvents([]); });
     return () => { cancelled = true; };
-  }, [taskId]);
+  }, [taskId, currentStatus]);
 
   if (events === null) {
     return <p className="text-xs text-text-faint">Loading history...</p>;
@@ -93,6 +99,7 @@ export function TaskTimeline({ taskId, currentStatus }: {
                   // the origin of the change.
                   event.actor && event.actor !== 'system' && <span> · {event.actor}</span>
                 )}
+                {RULE_WORDS[event.actor] && <span> · {RULE_WORDS[event.actor]}</span>}
               </div>
             </div>
           </li>

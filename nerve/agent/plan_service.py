@@ -660,6 +660,17 @@ async def approve_plan(
     }
 
 
+async def started_chats(db: "Database", task_id: str, plans: list[dict]) -> list[str]:
+    """The chats that were started to work on a task: by the approval of one
+    of its ``plans``, or by :func:`start_task`."""
+    # The plans too: a chat that created the task and then did the work of
+    # its plan has the relation "created".
+    return [plan["impl_session_id"] for plan in plans if plan["impl_session_id"]] + [
+        session["id"] for session in await db.list_task_sessions(task_id)
+        if session["relation"] == "implemented"
+    ]
+
+
 async def _startable_task(
     db: "Database", engine: "AgentEngine", task_id: str,
 ) -> dict:
@@ -683,14 +694,8 @@ async def _startable_task(
                 "plan_pending", f"Plan {plan['id']} of the task waits for a decision.",
                 plan_id=plan["id"],
             )
-    # The plans too: a chat that created the task and then did the work of
-    # its plan has the relation "created".
-    chats = [plan["impl_session_id"] for plan in plans] + [
-        session["id"] for session in await db.list_task_sessions(task_id)
-        if session["relation"] == "implemented"
-    ]
-    for session_id in chats:
-        if session_id and engine.sessions.has_running_work(session_id):
+    for session_id in await started_chats(db, task_id, plans):
+        if engine.sessions.has_running_work(session_id):
             raise TaskStartRefused(
                 "working", f"Chat {session_id} works on the task now.",
                 session_id=session_id,

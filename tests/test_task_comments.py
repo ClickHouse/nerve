@@ -107,7 +107,7 @@ def broadcasts(monkeypatch) -> list[tuple[str, str]]:
 
     sent: list[tuple[str, str]] = []
 
-    async def record(task, event):
+    async def record(task, event, move=None):
         sent.append((task["id"], event))
 
     monkeypatch.setattr(broadcaster, "broadcast_task_event", record)

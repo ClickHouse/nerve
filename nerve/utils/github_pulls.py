@@ -79,6 +79,23 @@ def pull_state(pull: dict[str, Any]) -> str:
     return "draft" if pull.get("isDraft") else "open"
 
 
+def record_facts(metadata: dict[str, Any]) -> dict[str, Any] | None:
+    """The state and the review of a pull request in the metadata of a record
+    of the hosted GitHub source, or ``None`` when it names no known state.
+
+    The record is always about a pull request of the own account.
+    """
+    if metadata.get("state") not in ("OPEN", "CLOSED", "MERGED"):
+        return None
+    review = str(metadata.get("review_decision") or "").lower()
+    return {
+        "state": pull_state(metadata),
+        "review": review if review in _REVIEWS else None,
+        "own": 1,
+        "error": None,
+    }
+
+
 async def run_gh(
     *args: str, timeout: float, body: bytes | None = None,
 ) -> tuple[int, bytes, str] | None:

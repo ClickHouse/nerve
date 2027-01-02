@@ -45,10 +45,11 @@ Statuses are configurable (`task_status_list`, `task_status_create`, and the boa
 - `pending`: ready for work. The default of `task_create`. The `task-planner` job and the example work jobs gate on it.
 - `plan_review`: a plan for the task waits for a human decision. `plan_propose` and `plan_update` move a `pending`, `backlog` or `in_progress` task to it ([plans.md](plans.md)).
 - `in_progress`: being worked on. The approval of a plan and the [start of the work](#start-the-work) move the task to it.
+- `pr_open`: only the merge of the [pull requests](#pull-requests) of the task is left. Nerve closes the task after it ([moves by rule](#moves-by-rule)). If work is left after the merge, use another status.
 - `done`: completed. The file moves to `done/`.
 - `deferred`: postponed.
 
-`pending`, `plan_review` and `done` are protected and cannot be deleted. Migration v059 adds `backlog` and `plan_review` to an existing install, before and after `pending`; a status that already has one of these names stays as it is.
+`pending`, `plan_review` and `done` are protected and cannot be deleted. Migration v059 adds `backlog` and `plan_review` to an existing install, before and after `pending`, and v087 adds `pr_open` after `in_progress`; a status that already has one of these names stays as it is.
 
 An install that existed before has the earlier `task-planner` prompt in its `config/cron/system.yaml`, which lists all open tasks. When the scheduler starts, Nerve replaces that prompt with the current one, which lists the `pending` tasks only ([cron.md](cron.md#after-a-nerve-update)). A prompt that was edited stays, and so does a `task-planner` entry in `config/cron/jobs.yaml`: with a prompt that lists all open tasks, the planner can propose a plan for a `backlog` task.
 
@@ -158,7 +159,8 @@ reindex *does* change a status, resetting an orphaned row to match its
 directory, is a real correction and gets a row.
 
 `actor` is the origin of the change, not an identity: the session id for
-agent-driven changes, `web` for the HTTP API, `backfill` on the origin rows
+agent-driven changes, `web` for the HTTP API, `rule:<name>` for a
+[move by rule](#moves-by-rule), `backfill` on the origin rows
 v044 seeded for tasks that predate the table, and `system` otherwise.
 `backfill` is load-bearing rather than cosmetic: a real creation also records
 a NULL `from_status`, so the actor is the only thing distinguishing a
@@ -266,7 +268,7 @@ habit:
 | Where the URL is | `found_by` |
 |---|---|
 | The `note` of `task_update` or `task_done`, or of `PATCH /api/tasks/{id}` | `note` |
-| The text of a task that is created in the status `pr_open`, when the install has a status with this name | `note` |
+| The text of a task that is created in the status `pr_open` | `note` |
 | `source_url` of a new task | `source` |
 | The output of a shell command that runs `gh pr create`, also in a sub-agent, when it names one pull request and the chat was started for exactly one open task (a plan, or [Start the Work](#start-the-work)) | `chat` |
 
@@ -281,18 +283,30 @@ GitHub account of Nerve opened it, and it was not merged or closed before the
 task was created. Until the first answer the role is not known, and the board
 does not show the link. `task_update(pull_requests="+<url>")` sets `closes`, and `-<url>` sets
 `related`; Nerve does not change a role that was set in this way. The result
-of a tool call names the pull requests that it linked.
+of a tool call names the pull requests that it linked. When the call sets the status
+`pr_open`, it also says that Nerve closes the task after the merge.
 
 **State.** Nerve reads the pull requests with `gh api graphql` and the `gh` login
-that the PR cards of the chat use, at most 25 in one request. It only reads. A
-new link is read one time, in the background, so a tool call does not wait for
-GitHub. `POST /api/tasks/{id}/links/refresh` reads the links of a task again.
-There is no timer, and an agent whose tasks have no pull request makes no
-request and runs no `gh`. When a read fails, the last state stays, with
-`error` and the time of that state (`seen_at`):
+that the PR cards of the chat use, at most 25 in one request. It only reads,
+always in the background, so a tool call does not wait for GitHub:
 
-- `gh_unavailable`: `gh` is not installed, has no login, or got no answer. At the
-  next start, Nerve tries again what it has never read.
+- a new link, at once;
+- after each run of the source `github`, `github_repos` or `github_events` by its
+  schedule or from the web UI (`nerve sync` in a shell does not count), and once after
+  the start when one of them is on: the pull requests of the open tasks that it read
+  last more than 14 minutes ago, at most 200. A merged one is not read again;
+- `POST /api/tasks/{id}/links/refresh`: the links of one task.
+
+With [hosted GitHub](sources.md#hosted-github-source), a `github_pr_activity` record
+gives the state and the review of a pull request as soon as it is in the inbox, also
+without `gh`. Without a GitHub source, only a new link and the refresh read. There is
+no timer, and an agent whose tasks have no pull request makes no request and runs no
+`gh`. When a read fails, the last state stays, with `error` and the time of that
+state (`seen_at`):
+
+- `gh_unavailable`: `gh` is not installed, has no login, or got no answer. Nerve tries
+  again after a run of a GitHub source, and what it has never read also at the next
+  start.
 - `no_access`: GitHub says that the pull request does not exist for this login.
 
 A new state sends `task_updated`, and changes neither `updated_at` nor
@@ -300,6 +314,35 @@ A new state sends `task_updated`, and changes neither `updated_at` nor
 the comments, in a block that `task_write` strips. The title of a pull request
 is text of other people. Only the routes that return the detail of a task have
 it, and no tool result, file or log.
+
+#### Moves by rule
+
+Two rules move a task when the state of its pull requests makes its status out of
+date (`nerve/tasks/moves.py`). Only the pull requests with the role `closes` count.
+
+| Rule | From | To | When |
+|---|---|---|---|
+| `pull_request_opened` | `in_progress` | `pr_open` | One is open or a draft |
+| `pull_requests_merged` | `pr_open` | `done` | All are merged. One that was closed without a merge stops the move until `task_update(pull_requests="-<url>")` makes it `related` |
+
+Nerve looks after each read above. The move to `done` waits while a chat that was
+started for the task works, also in the background, or waits for an answer, while a
+plan waits for review, and while a link has no role yet. A pull request with
+`no_access` stops both rules, unless it is merged. A task in another status never
+moves.
+
+**An Undo stays.** A rule acts only on news: a pull request that was linked, or
+merged after it was linked, after the last change of the status. To put the task
+back, set the status it came from, as any change of a status (`PATCH`, or drag the
+card). That is a newer change, so the same pull request does not move the task
+again, also not after a restart. A new pull request does. The links that the
+migration made are no news, only a later merge of them is.
+
+A move is a normal change of the status. Its event in the history has the actor
+`rule:pull_request_opened` or `rule:pull_requests_merged`, the `task_updated` event
+has the field `move`, and the file gets a `DONE` line with the pull requests. There
+is no notification. An install without the status `pr_open` has no moves by rule,
+and [`tasks.pull_request_moves: false`](config.md#tasks) switches them off.
 
 Two tables hold this, added in migration v086: `task_links` (`task_id`, `url`,
 `role`, `found_by`, `created_at`, `actor_id`, `caused_by_actor_id`) and

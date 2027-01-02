@@ -828,9 +828,13 @@ async def lifespan(app: FastAPI):
             logger.warning("Cron service failed to start: %s", e)
 
         # Reads the pull requests that the tasks link to. Without a link it does nothing.
+        # A GitHub source that is on makes it look at all of them once now, as
+        # after each run of the source.
         try:
             startup_cleanups.append(("pull request reader", pull_requests.stop))
-            await pull_requests.start(db)
+            await pull_requests.start(db, _engine)
+            for runner in cron_task._source_runners if cron_task else ():
+                pull_requests.source_ran(runner.source.source_name)
         except Exception:  # a card without a state must never take the gateway down
             logger.exception("The reader of pull requests failed to start")
 

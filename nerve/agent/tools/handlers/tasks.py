@@ -33,19 +33,20 @@ from nerve.agent.tools.schemas import (
     TASK_UPDATE_SCHEMA,
     TASK_WRITE_SCHEMA,
 )
-from nerve.config import ensure_path_not_tracked_config
+from nerve.config import ensure_path_not_tracked_config, get_config
 from nerve.db.plans import CLOSED_WITH_TASK
 from nerve.db.task_links import BY_TOOL, CLOSES, MAX_TASK_LINKS, RELATED
 from nerve.db.tasks import KEEP
 from nerve.db.task_statuses import (
     DEFAULT_STATUS,
+    PR_OPEN_STATUS,
     STATUS_NAME_RE,
     TERMINAL_STATUS,
     normalize_color,
     random_status_color,
 )
 from nerve.tasks.files import move_task_file, write_task_file
-from nerve.tasks.links import PR_OPEN_STATUS, pull_requests
+from nerve.tasks.links import pull_requests
 from nerve.tasks.locks import task_mutation
 from nerve.tasks.similarity import SimilarTask
 from nerve.utils.github_pulls import PULL_URL, find_pull_urls, pull_name
@@ -238,13 +239,16 @@ async def _emit_task_event(ctx: ToolContext, task_id: str, event: str) -> None:
     Re-reads the row rather than assembling a dict from local variables so
     the broadcast always carries what actually landed in the database —
     including the columns the handler never touched (``position``, the
-    refreshed ``updated_at``).
+    refreshed ``updated_at``). A rule that moves a task puts ``move`` into
+    the context (:mod:`nerve.tasks.moves`).
     """
     if not ctx.db:
         return
     from nerve.agent.streaming import emit_task_event
 
-    await emit_task_event(await ctx.db.get_task(task_id), event)
+    await emit_task_event(
+        await ctx.db.get_task(task_id), event, ctx.runtime_metadata.get("move"),
+    )
 
 
 # How many suffixed IDs a single base may spawn before task_create gives up.
@@ -1325,15 +1329,24 @@ async def task_status_create_handler(ctx: ToolContext, args: dict) -> ToolResult
 # another one, and a note that Nerve writes itself, thus finds no link twice.
 
 
+# What an agent learns when it sets the status: it must not use it for work that
+# goes on after the merge.
+_PR_OPEN_WORDS = (
+    "Nerve closes the task when its pull requests are merged. "
+    "If work is left after the merge, use another status."
+)
+
+
 async def _link_found(
     ctx: ToolContext, task_id: str, result: ToolResult, started: str, *,
-    texts: dict[str, str], roles: dict[str, str] | None = None,
+    texts: dict[str, str], roles: dict[str, str] | None = None, status: str = "",
 ) -> ToolResult:
     """Link the pull requests of a call that succeeded, and name them in its result.
 
     ``texts`` has the text for each ``found_by``. ``roles`` are the links that
     the call sets itself. The time of a link is the start of the call, so it is
-    never newer than a status that the same call sets.
+    never newer than a status that the same call sets. For ``status``, the one
+    that the call set, the result says what Nerve does next.
     """
     linked: list[str] = []
     for role in (CLOSES, RELATED):
@@ -1347,18 +1360,22 @@ async def _link_found(
             task_id, find_pull_urls(text), found_by=found_by, linked_at=started,
             attribution=ctx.attribution,
         )
-    if not linked:
+    lines = [result.text_content]
+    if linked:
+        await _emit_task_event(ctx, task_id, "updated")
+        pull_requests.wake(linked)
+        names = ", ".join(
+            pull_name(url) + (" (only related)" if (roles or {}).get(url) == RELATED else "")
+            for url in linked
+        )
+        lines.append(f"Pull requests linked to the task: {names}.")
+    if status == PR_OPEN_STATUS and get_config().tasks.pull_request_moves and any(
+        link["role"] != RELATED for link in await ctx.db.list_task_links(task_id)
+    ):
+        lines.append(_PR_OPEN_WORDS)
+    if len(lines) == 1:
         return result
-    await _emit_task_event(ctx, task_id, "updated")
-    pull_requests.wake(linked)
-    names = ", ".join(
-        pull_name(url) + (" (only related)" if (roles or {}).get(url) == RELATED else "")
-        for url in linked
-    )
-    return ToolResult.text(
-        f"{result.text_content}\nPull requests linked to the task: {names}.",
-        structured=result.structured,
-    )
+    return ToolResult.text("\n".join(lines), structured=result.structured)
 
 
 def _wanted_roles(raw: str) -> dict[str, str]:
@@ -1403,9 +1420,11 @@ async def _task_create_tool(ctx: ToolContext, args: dict) -> ToolResult:
     if not ctx.db or not outcome.get("created"):
         return result
     texts = {"source": args.get("source_url") or ""}
-    if outcome["status"] == PR_OPEN_STATUS:
+    if outcome["status"] == PR_OPEN_STATUS:  # its text names the pull requests it waits for
         texts["note"] = args.get("content") or ""
-    return await _link_found(ctx, outcome["task_id"], result, started, texts=texts)
+    return await _link_found(
+        ctx, outcome["task_id"], result, started, texts=texts, status=outcome["status"],
+    )
 
 
 async def _task_update_tool(ctx: ToolContext, args: dict) -> ToolResult:
@@ -1426,6 +1445,7 @@ async def _task_update_tool(ctx: ToolContext, args: dict) -> ToolResult:
         return await _link_found(
             ctx, args["task_id"], result, started,
             texts={"note": args.get("note") or ""}, roles=roles,
+            status=(args.get("status") or "").strip().lower(),
         )
 
 

@@ -565,4 +565,5 @@ async def test_the_reader_of_pull_requests_runs_for_the_life_of_the_gateway(harn
     async with harness["server"].lifespan(MagicMock()):
         reader.start.assert_awaited_once()
         reader.stop.assert_not_awaited()
+        reader.source_ran.assert_called_once_with("github")  # the source that is on
     reader.stop.assert_awaited_once()

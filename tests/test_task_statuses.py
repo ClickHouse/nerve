@@ -26,9 +26,9 @@ class TestTaskStatusStore:
         statuses = await db.list_task_statuses()
         names = [s["name"] for s in statuses]
         assert names == [
-            "backlog", "pending", "plan_review", "in_progress", "done", "deferred",
+            "backlog", "pending", "plan_review", "in_progress", "pr_open", "done", "deferred",
         ]
-        assert [s["sort_order"] for s in statuses] == list(range(6))
+        assert [s["sort_order"] for s in statuses] == list(range(7))
         by_name = {s["name"]: s for s in statuses}
         # pending, plan_review and done are protected; the others are not.
         assert by_name["pending"]["is_system"] == 1
@@ -36,6 +36,7 @@ class TestTaskStatusStore:
         assert by_name["done"]["is_system"] == 1
         assert by_name["backlog"]["is_system"] == 0
         assert by_name["in_progress"]["is_system"] == 0
+        assert by_name["pr_open"]["is_system"] == 0
         assert by_name["deferred"]["is_system"] == 0
         assert by_name["backlog"]["label"] == "Backlog"
         assert by_name["plan_review"]["label"] == "Plan in review"
@@ -49,7 +50,7 @@ class TestTaskStatusStore:
             description="Waiting on something external.",
         )
         assert created["name"] == "blocked"
-        assert created["sort_order"] == 6  # after the 6 seeded (0..5)
+        assert created["sort_order"] == 7  # after the 7 seeded (0..6)
         assert "blocked" in await db.task_status_names()
 
     async def test_create_normalizes_color(self, db: Database):
@@ -142,6 +143,40 @@ class TestBuiltinStatusMigration:
             ("done", "Done"), ("backlog", "Someday"),
         ]
         assert second == first
+
+    async def test_pr_open_goes_after_in_progress_and_an_own_one_stays(self, tmp_path):
+        from nerve.db.migrations import v087_pr_open_status as v087
+
+        conn = await self._install(tmp_path, [
+            ("done", "Done", 0), ("in_progress", "In Progress", 1), ("blocked", "Blocked", 2),
+        ])
+        try:
+            await v087.up(conn)
+            first = await self._statuses(conn)
+            async with conn.execute(
+                "SELECT description FROM task_statuses WHERE name = 'pr_open'",
+            ) as cursor:
+                (words,) = await cursor.fetchone()
+            await conn.execute("UPDATE task_statuses SET label = 'In review', sort_order = 9 "
+                               "WHERE name = 'pr_open'")
+            await v087.up(conn)
+            second = await self._statuses(conn)
+            await conn.execute("DELETE FROM task_statuses WHERE name IN ('in_progress', 'pr_open')")
+            await v087.up(conn)
+            third = await self._statuses(conn)
+        finally:
+            await conn.close()
+        assert first == [
+            ("done", "Done", 0, 0), ("in_progress", "In Progress", 0, 1),
+            ("pr_open", "PR open", 0, 2), ("blocked", "Blocked", 0, 3),
+        ]
+        # Also true when ``tasks.pull_request_moves`` is off.
+        assert words == (
+            "Only the merge of the pull requests is left. If work is left after it, "
+            "use another status."
+        )
+        assert second[-1] == ("pr_open", "In review", 0, 9)
+        assert [row[0] for row in third] == ["done", "blocked", "pr_open"]
 
 
 class TestColorNormalization:

@@ -2462,10 +2462,11 @@ Response: { "events": [
 
 `limit` is 1 to 500 and counts from the oldest entry. `from_status` is `null`
 when the task was created. `actor` is the origin of the change: a session ID,
-`web` (this API), `system` or `backfill`. `actor_id` is who made the change and
-`caused_by_actor_id` on whose behalf, both for [`GET /api/actors`](#actors), and
-`null` for old entries. A task that does not exist gives an empty list, not
-`404`. See [Status History](tasks.md#status-history).
+`web` (this API), `rule:pull_request_opened` or `rule:pull_requests_merged` (a
+[move by rule](tasks.md#moves-by-rule)), `system` or `backfill`. `actor_id` is who
+made the change and `caused_by_actor_id` on whose behalf, both for
+[`GET /api/actors`](#actors), and `null` for old entries. A task that does not
+exist gives an empty list, not `404`. See [Status History](tasks.md#status-history).
 
 #### `GET /api/tasks/{id}/comments`
 
@@ -2555,6 +2556,16 @@ and from an agent.
 | `done` | The task was closed |
 | `moved` | `POST /api/tasks/{id}/move` |
 | `commented`, `comment_deleted` | A comment was added or deleted |
+
+When a [rule](tasks.md#moves-by-rule) moved the task, the event is `updated` or
+`done` and has one more field. `PATCH /api/tasks/{id}` with `from_status` as the
+`status` undoes the move:
+
+```json
+"move": { "rule": "pull_requests_merged", "from_status": "pr_open" }
+```
+
+`rule` is `pull_request_opened` or `pull_requests_merged`.
 
 One request can send several events, for example `done` and then `updated` for a
 `PATCH` that closes a task. Use the last row that you got. There is no event for
@@ -4309,7 +4320,7 @@ not know.
 { type: "cron_run", session_id: "cron:daily-digest:20260301-080000-0a1b2c3d", job_id: "daily-digest", running: true }
 
 // Task board row changed (global; session_id is null)
-{ type: "task_updated", session_id: null, event: "created" | "updated" | "moved" | "done" | "commented" | "comment_deleted", task: { … } }
+{ type: "task_updated", session_id: null, event: "created" | "updated" | "moved" | "done" | "commented" | "comment_deleted", task: { … }, move?: { rule, from_status } }
 
 // File modified by the agent or a sub-agent (Edit/Write/NotebookEdit succeeded)
 { type: "file_changed", session_id: "main", path: "/home/user/project/foo.py", operation: "edit", tool_use_id: "toolu_..." }
