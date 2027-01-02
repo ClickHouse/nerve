@@ -73,7 +73,9 @@ web/src/
 
 The sidebar is collapsible (toggle in header, persists via localStorage). The side panel holds the Agents roster, one tab per opened agent, plan and workflow tabs, the modified files and the session's tasks; it opens when you open something in it (spawning an agent opens nothing by itself). Panel is resizable via drag handle (width persists in localStorage). Toggle with `Cmd/Ctrl + \`.
 
-On a phone (narrower than 768 px), a bar at the bottom replaces the nav rail: **Inbox**, **Chat**, **Tasks**, **Notifs** (with the count of pending notifications) and **More** (all other pages, Plans included). On the chat page the session list is a drawer over the chat.
+On a phone (narrower than 768 px), a bar at the bottom replaces the nav rail: **Inbox**, **Chat**, **Tasks**, **Notifications** (with the count of pending notifications) and **More** (all other pages, Plans included). On the chat page the session list is a drawer over the chat.
+
+On a desktop, the button at the top of the nav rail collapses it to icons, with each name in a tooltip, and expands it again; the browser remembers the choice. In a window that is too short for the list, the list scrolls. Settings and Logout stay at the bottom. The rail shows nothing about the connection while it is up; an **Offline** badge (a red dot in the collapsed rail) shows after the connection is down for 5 seconds, longer than a routine reconnect.
 
 The top of the nav rail and the avatar beside each assistant message show the icon of the browser tab (`/favicon.ico`). A hosting gateway that answers `/favicon.ico` itself gives the agent's icon there. Without one, they show the instance's [favicon](config.md#favicon), or the letter N when it has none.
 
@@ -83,9 +85,10 @@ The browser tab title is the agent's name, and on the chat page the open session
 
 ### Session Management
 - **Sidebar** — Collapsible sidebar with sessions split into four groups: **Starred** (pinned, any source), **Conversations** (the feed, grouped by date and paginated with a "…" load-more), **Archived** (lazy, collapsed — archived conversations only; cron/hook sessions are excluded), and **System chats** (lazy, collapsed — live cron/hook sessions as one plain list). The Archived and System chats groups fetch on first expand and drop their rows again on collapse. Above System chats, the **Cron jobs** section has one row for each cron job, with what its latest run did and its chats under it (see [cron.md](cron.md#in-the-session-list)). Toggle the sidebar via header button; state persists in localStorage.
-- **Needs you:** the first group of the sidebar holds each session that waits for you, of any source: a pending question or approval, a pending plan that it proposed, a question inside a turn, or a review loop that waits for a decision. Each row tells why in a second line ("Question", "2 approvals", "Plan to review", "Waiting for input", "Review loop"). When the agent is blocked on you (a question, an approval, a review loop on a decision), the row shows a red "!" in place of its status dot; a plan to review does not block the agent and keeps the normal dot. A session in this group is not in Running, Starred or its parent. One line above the list counts the groups, for example "2 need you · 3 running". The list reloads 500 ms after a notification event, after a session starts or stops waiting for input or for a review loop decision, after a plan decision in the tab, and after a `task_updated` event (a plan decision from another tab, Telegram or the API writes the plan's task).
+- **Needs you:** the first group of the sidebar holds each session that waits for you, of any source: a pending question or approval, a pending plan that it proposed, a question inside a turn, or a review loop that waits for a decision. When the agent is blocked on you (a question, an approval, a review loop on a decision), the row shows a still dot in the colour of the group, in search results too, with the reason in its tooltip; a plan to review does not block the agent and keeps the normal dot. A session in this group is not in Running, Starred or its parent. One line above the list counts the groups, for example "2 need you · 3 running". The list reloads 500 ms after a notification event, after a session starts or stops waiting for input or for a review loop decision, after a plan decision in the tab, and after a `task_updated` event (a plan decision from another tab, Telegram or the API writes the plan's task).
 - **Inbox (phone):** `/inbox` shows the session list on the full page, with the Needs you group first, and a composer at the bottom ("Message Nerve...", with the agent name from `IDENTITY.md`). Sending starts a new chat with the message and opens it. When the message cannot be sent, the text stays in the box with "Could not send. Try again.", and the next send goes to the chat that the failed send created. On a phone `/` opens the Inbox. On desktop `/inbox` opens `/chat`, which shows the same list next to the chat.
-- **Origin**: the leading icon of a session row tells where the session comes from: Slack, Telegram, email, the API or an external client (plug), a cron job or "Run later" with a delay (clock), a plan (hammer), a workflow run, a fork (branch), or another session that started it with `session_create` (people). A plain web chat keeps the chat icon. The tooltip is the origin as a sentence, for example "Started from Slack #general". Above the first message, one line names the origin, for example "From Slack #general" or "From cron job daily-digest", and links to the plan, the cron jobs or the workflow runs. A session that another session started says "From another session" and links to that session (see [agent-sessions.md](agent-sessions.md)). It names no person: the header names who started the session. The chat of a cron run has a bar with the job and its runs in place of that line, and the prompt of the job is folded there (see [cron.md](cron.md#the-chat-of-a-run)). A fork keeps its own "Forked from" line under the header. See `trigger` in [api.md](api.md#sessions)
+- **Row marks**: a dot marks a session that changed since you last opened it, and a pencil marks an unsent draft (text or quote cards).
+- **Origin**: above the first message, one line with an icon names where the session comes from, for example "From Slack #general" or "From cron job daily-digest", and links to the plan, the cron jobs or the workflow runs. A session that another session started says "From another session" and links to that session (see [agent-sessions.md](agent-sessions.md)). It names no person: the header names who started the session. The chat of a cron run has a bar with the job and its runs in place of that line, and the prompt of the job is folded there (see [cron.md](cron.md#the-chat-of-a-run)). A fork keeps its own "Forked from" line under the header. See `trigger` in [api.md](api.md#sessions)
 - **Tasks from this session**: when a session created, implemented or updated tasks, the chat header shows a tasks button with their count, next to the modified files button. It opens the **Tasks** tab of the side panel: each task with its title, what the session did ("Created", "Implemented", "Updated") and its status (`GET /api/sessions/{id}/tasks`). Click a task to open it in the task dialog over the chat; closing the dialog goes back to the chat with the panel open. The list loads when the session opens and when the tab opens, and loads again on each `task_updated` event that changes a task, and after a reconnect
 - **Auto-naming** — New sessions get AI-generated titles via Haiku (e.g. "Italy Summer Vacation Planning" instead of the first message text). Unless `agent.outcome_titles` is off, a session is renamed once more when the agent's answer to its first message ends, from what the agent did; a fork too, which otherwise keeps "Fork of …". A session you renamed is never renamed by Nerve. **Regenerate name** in a session's menu makes such a title on demand
 - **Resumable sessions** — Sessions persist across server restarts via SDK `--resume` flag; full conversation context is restored
@@ -645,7 +648,7 @@ session probe, so no login form can appear.
 ### Tour
 
 A tour of the desktop layout for a person who is new to the agent: six stops
-(Chat, Notifs, Tasks, Plans, Skills, Cron) and an end card. A phone has no
+(Chat, Notifications, Tasks, Plans, Skills, Cron) and an end card. A phone has no
 tour.
 
 **The offer** (`TourOffer`) is a small card at the bottom left, in the place
@@ -691,6 +694,9 @@ row says in small text where its changes are saved (`settings.yaml`, or
 `config.yaml` on this machine when that file states the value). A field that
 the environment or the control plane sets shows its reason and no control.
 Under lockdown the section is read-only, with one line that says why.
+
+**Appearance** (`AppearanceSection`), the first section: the theme of this
+browser (System, Light or Dark). It saves in the browser, not through the API.
 
 **Notifications** (`NotificationsSection`):
 
@@ -750,7 +756,7 @@ above the list ("Browser alerts are on" or "off") opens the setting.
   turn, a pending question or approval from any session, or a review loop on
   a decision). The filters on the Notifications page do not change this.
   Otherwise it starts with "(N)", the number of pending notifications that
-  the Notifs badge shows. The favicon gets a red dot for "!" and a blue dot
+  the Notifications badge shows. The favicon gets a red dot for "!" and a blue dot
   for "(N)". A page that sets its own title gets the prefix again. The server
   sends no event for Dismiss All, so a tab that dismisses notifications tells
   the other tabs on the same `BroadcastChannel`, and they read the count

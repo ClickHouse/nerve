@@ -936,7 +936,7 @@ Response: {
 ```
 
 `pending_count` is the number of pending notifications, the number that the
-Notifs badge shows. `pending_answer_count` is the number of pending questions
+Notifications badge shows. `pending_answer_count` is the number of pending questions
 and approvals among them. While it is more than 0, the tab title starts with
 "!" (see [web-ui.md](web-ui.md#browser-alerts)). The filters and the limit do
 not apply to the two counts.

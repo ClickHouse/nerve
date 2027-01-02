@@ -241,7 +241,7 @@ repository.
 
 ## In the web UI
 
-A spawned session shows its own icon in the session list and "From another
-session" above its first message, with a link to the session that started it.
+A spawned session is in the session list and shows "From another session"
+above its first message, with a link to the session that started it.
 The list reads itself again on the `session_created` WebSocket event. A parent
 whose nested session runs stays in the Running group. See [web-ui.md](web-ui.md).
