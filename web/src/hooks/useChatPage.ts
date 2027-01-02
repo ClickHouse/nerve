@@ -194,9 +194,9 @@ export function useChatPage() {
   // then follows to the chat that is open instead. The person can have gone
   // to another chat or page while the delete ran: that address stays.
   const deleteOpenChat = useCallback(async (id: string) => {
-    await deleteSession(id);
+    if (!(await deleteSession(id)) || addressedSession.current !== id) return;
     const next = useChatStore.getState().activeSession;
-    if (next && next !== id && addressedSession.current === id) navigate(`/chat/${next}`, { replace: true });
+    navigate(next && next !== id ? `/chat/${next}` : '/chat', { replace: true });
   }, [deleteSession, navigate]);
 
   // Chat-scoped keyboard shortcuts. Global ones (new chat, search, modal,

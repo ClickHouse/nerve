@@ -381,6 +381,26 @@ describe('a deleted chat', () => {
       expect(address()).toBe('/chat');
     });
 
+    it('names no chat in the address after the last one', async () => {
+      stored = [NEWEST];
+      await open(`/chat/${NEWEST.id}`);
+
+      press();
+      await settled();
+      expect(address()).toBe('/chat');
+    });
+
+    it('keeps the address when the server does not delete the chat', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      vi.mocked(mocks.calls.deleteSession as () => Promise<object>).mockRejectedValue(new Error('500: no'));
+      await open(`/chat/${NEWEST.id}`);
+
+      press();
+      await settled();
+      expect(mocks.calls.deleteSession).toHaveBeenCalledWith(NEWEST.id);
+      expect(address()).toBe(`/chat/${NEWEST.id}`);
+    });
+
     it('leaves the person where they went while it ran', async () => {
       let done!: () => void;
       vi.mocked(mocks.calls.deleteSession as (id: string) => Promise<object>).mockImplementation(async (id) => {
