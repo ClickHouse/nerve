@@ -15,9 +15,9 @@ const socket = vi.hoisted(() => {
     },
   };
 });
-vi.mock('../api/websocket', () => ({ ws: socket }));
+vi.mock('../api/websocket', () => ({ RECONNECT_DELAY_MS: 3_000, ws: socket }));
 
-const { useOffline } = await import('./useOffline');
+const { OFFLINE_AFTER_MS, useOffline } = await import('./useOffline');
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -30,18 +30,19 @@ const wait = (ms: number) => act(() => vi.advanceTimersByTime(ms));
 it('follows the socket without another render', () => {
   const { result } = renderHook(() => useOffline());
   act(() => socket.set(false));
-  wait(2_000);
+  wait(OFFLINE_AFTER_MS);
   expect(result.current).toBe(true);
   act(() => socket.set(true));
   expect(result.current).toBe(false);
 });
 
-it('stays quiet during a short reconnect', () => {
+it('stays quiet when the first retry connects', () => {
   const { result } = renderHook(() => useOffline());
   act(() => socket.set(false));
-  wait(1_500);
+  wait(4_000);
+  expect(result.current).toBe(false);
   act(() => socket.set(true));
   act(() => socket.set(false));
-  wait(1_500);
+  wait(4_000);
   expect(result.current).toBe(false);
 });

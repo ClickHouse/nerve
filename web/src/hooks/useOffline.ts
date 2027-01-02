@@ -1,13 +1,13 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import { ws } from '../api/websocket';
+import { RECONNECT_DELAY_MS, ws } from '../api/websocket';
 
-/** A socket that is down for less than this is a page load or a short reconnect. */
-const OFFLINE_AFTER_MS = 2_000;
+/** Long enough for a page load, and for the first retry after a drop to succeed. */
+export const OFFLINE_AFTER_MS = RECONNECT_DELAY_MS + 2_000;
 
 const subscribe = (notify: () => void) => ws.onConnectionChange(notify);
 const isConnected = () => ws.connected;
 
-/** Whether the live connection to Nerve has been down for longer than a short reconnect. */
+/** Whether the live connection to Nerve has been down for longer than a routine reconnect. */
 export function useOffline(): boolean {
   const connected = useSyncExternalStore(subscribe, isConnected);
   const [offline, setOffline] = useState(false);

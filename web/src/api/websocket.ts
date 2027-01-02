@@ -146,6 +146,9 @@ const PING_DEADLINE_MS = 10_000;
  */
 const WAKE_DEADLINE_MS = 4_000;
 
+/** Wait before the next connect after a socket closed or a session check failed. */
+export const RECONNECT_DELAY_MS = 3_000;
+
 /** A chat message that waits in the queue for an open socket. */
 export interface QueuedMessage {
   session_id: string;
@@ -548,7 +551,7 @@ export class NerveWebSocket {
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       this.connect();
-    }, 3000);
+    }, RECONNECT_DELAY_MS);
   }
 
   /**
