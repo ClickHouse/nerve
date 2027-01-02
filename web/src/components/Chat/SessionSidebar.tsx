@@ -869,7 +869,7 @@ function GroupHeader({ label, count, collapsed, tone, onToggle }: {
       }
       <span className={`text-2xs in-data-[layout=page]:text-xs font-medium ${tone ?? 'text-text-faint'}`}>{label}</span>
       {collapsed && count > 0 && (
-        <span className="text-2xs text-text-faint tabular-nums">{count}</span>
+        <span className="text-2xs in-data-[layout=page]:text-xs text-text-faint tabular-nums">{count}</span>
       )}
     </Button>
   );
@@ -1252,7 +1252,7 @@ function SessionItem({ session, isActive, isRunning, onDelete, onRename, onToggl
       {/* Collapsed parent: badge the hidden direct-child count (mirrors GroupHeader). */}
       {hasChildren && !expanded && childCount > 0 && (
         <span
-          className="shrink-0 text-2xs text-text-faint tabular-nums"
+          className="shrink-0 text-2xs in-data-[layout=page]:text-xs text-text-faint tabular-nums"
           title={`${childCount} nested session${childCount !== 1 ? 's' : ''}`}
         >
           {childCount}
@@ -1278,7 +1278,7 @@ function SessionItem({ session, isActive, isRunning, onDelete, onRename, onToggl
 
       {/* Date label in search results */}
       {showDate && !isRunning && (
-        <span className="shrink-0 text-2xs text-text-faint tabular-nums">
+        <span className="shrink-0 text-2xs in-data-[layout=page]:text-xs text-text-faint tabular-nums">
           {formatShortDate(session.updated_at)}
         </span>
       )}
