@@ -4188,9 +4188,10 @@ those for another session. Events marked *global* go to every socket.
 // has_background_tasks / background_count are live agents
 { type: "session_running", session_id: "abc123", is_running: false, pending_wakeup_at: null, pending_wakeup_created_by_actor_id: null, pending_wakeup_caused_by_actor_id: null, has_background_tasks: true, background_count: 2 }
 
-// The written summary of a chat, or its settled points, changed (global): read
-// GET /api/sessions/{id}/summary again. waits is the number of open points. It
-// also ends the state "writing" after a run that failed or had nothing new.
+// The written summary of a chat, its state or its settled points changed
+// (global): read GET /api/sessions/{id}/summary again. waits is the number of
+// open points. It comes when a run starts after a turn (state "writing") and when
+// the run ends, also when it failed or had nothing new.
 // Sent only while ui.experimental is on.
 { type: "session_summary_updated", session_id: "abc123", work: "Paint the fence", waits: 2 }
 

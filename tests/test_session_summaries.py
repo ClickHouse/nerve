@@ -743,6 +743,7 @@ class TestTheRuns:
         assert (row["through_message_id"], row["through_block"], row["model"]) == (last, 1, DEFAULT_SUMMARY_MODEL)
         assert row["summary"]["parts"][0]["to"] == f"{last}:1"
         assert runs.sent == [
+            {"type": "session_summary_updated", "session_id": SID, "work": "", "waits": 0},
             {"type": "session_summary_updated", "session_id": SID, "work": "Paint the fence", "waits": 1},
         ]
         call = runs.model.calls[0]
@@ -813,7 +814,8 @@ class TestTheRuns:
         async with asyncio.timeout(5):
             while not runs.model.calls:
                 await asyncio.sleep(0.005)
-        assert runs.summaries.writing(SID)
+        # The pages know that it is written.
+        assert runs.summaries.writing(SID) and len(runs.sent) == 1
         last = await add_turn(runs.db, "Now the gate.")
         runs.model.answers = [answer(parts=["p1"])]
         runs.summaries.turn_ended(SID)
@@ -822,7 +824,7 @@ class TestTheRuns:
         await finish(runs)
         assert len(runs.model.calls) == 2
         assert (await runs.db.get_session_summary(SID))["through_message_id"] == last
-        assert len(runs.sent) == 1
+        assert len(runs.sent) == 2
 
     async def test_a_refused_answer_goes_back_with_the_reason(self, runs):
         await add_turn(runs.db)
@@ -861,7 +863,7 @@ class TestTheRuns:
         await finish(runs)
         row = await runs.db.get_session_summary(SID)
         assert row == {**old, "error": reason}
-        assert len(runs.sent) == 2
+        assert len(runs.sent) == 4
         assert "SECRET-ERROR" not in caplog.text
         # The next turn covers what the failed run left.
         runs.model.answers = [answer(parts=["p1"])]
@@ -883,8 +885,8 @@ class TestTheRuns:
         # What the first pieces gave stays. Its open points are of the middle of the chat.
         assert (row["partial"], row["open_waits"], row["error"]) == (True, 0, "The model call failed.")
         assert (row["through_message_id"], row["through_block"]) == (first + 1, 1)
-        # One event for each stored piece, and one for the end of the run.
-        assert [(event["work"], event["waits"]) for event in runs.sent] == [("Paint the fence", 0)] * 3
+        # One event for the start, one for each stored piece, and one for the end of the run.
+        assert [(event["work"], event["waits"]) for event in runs.sent] == [("", 0), *[("Paint the fence", 0)] * 3]
         runs.sent.clear()
         runs.model.answers = [answer(parts=[part(id="p1", links=["#7"])], waits=["w2"]), answer(parts=["p1"], waits=["w2"])]
         runs.summaries.turn_ended(SID)
@@ -893,7 +895,7 @@ class TestTheRuns:
         assert (row["partial"], row["open_waits"], row["error"]) == (False, 1, None)
         assert (row["through_message_id"], row["links"]) == (last, [PULL])
         assert row["summary"]["parts"][0]["links"] == [{"url": PULL, "label": "fence #7"}]
-        assert [event["waits"] for event in runs.sent] == [0, 1]
+        assert [event["waits"] for event in runs.sent] == [0, 0, 1]
 
     async def _hold(self, runs, session_id: str = SID) -> None:
         """Start a run that waits in its first call."""
@@ -907,6 +909,7 @@ class TestTheRuns:
         monkeypatch.setattr(module, "PIECE_CHARS", 30)
         await add_turn(runs.db)
         await self._hold(runs)
+        runs.sent.clear()
         runs.summaries.turn_ended(SID)
         runs.config.ui.experimental = False
         runs.model.gate.set()

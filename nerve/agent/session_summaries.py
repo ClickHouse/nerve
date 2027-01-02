@@ -234,7 +234,9 @@ class SessionSummaries:
             # A person can ask for this summary while the row is read.
             if not await self._is_chat(session_id) and session_id not in self._asked:
                 return
-            self._writing.add(session_id)
+            if session_id not in self._writing:
+                self._writing.add(session_id)
+                await self.announce(session_id)
             with keep_awake(LEASE_SUMMARY):
                 while self.enabled():
                     self._again.pop(session_id, None)

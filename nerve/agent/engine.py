@@ -6525,8 +6525,7 @@ class AgentEngine:
                         broadcaster.clear_turn_open(session_id)
                 broadcaster.stop_buffering(session_id)
                 # The messages of the turn are stored, also of a stopped or
-                # failed one. Before the broadcast, so that a page that reads
-                # the summary on it sees that a new one is written.
+                # failed one.
                 self.summaries.turn_ended(session_id)
                 # Notify all connected clients that this session stopped.
                 # Carries pending work, so a session parked on a wakeup or
