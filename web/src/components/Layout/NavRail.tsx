@@ -8,8 +8,10 @@ import { useOffline } from '../../hooks/useOffline';
 import { Badge, IconButton, Tooltip } from '../ui';
 import { LogOut, Settings, PanelLeftClose, PanelLeftOpen } from '../ui/icons';
 import { useSetupStore } from '../../stores/setupStore';
+import { DEFAULT_TITLE, useTitleStore } from '../../stores/titleStore';
 import { AgentIcon } from '../AgentIcon';
 import { navTarget } from '../Tour/stops';
+import { FitText } from './FitText';
 import { NAV_ITEMS, visibleNavItems } from './navItems';
 
 // The rail remembers collapsed/expanded per browser. Read in a lazy
@@ -23,6 +25,7 @@ export function NavRail() {
   const pendingCount = useNotificationStore(s => s.pendingCount);
   const loadNotifications = useNotificationStore(s => s.loadNotifications);
   const offline = useOffline();
+  const agentName = useTitleStore(s => s.agentName) ?? DEFAULT_TITLE;
   const [ultracodeEnabled, setUltracodeEnabled] = useState(false);
   const hosted = useHostedStore(s => s.mode === 'external');
   // A hook subscription, so the entry appears the moment the checklist is
@@ -41,7 +44,7 @@ export function NavRail() {
 
   // The cards at the bottom left (SetupBanner, TourOffer) stand beside the rail.
   useLayoutEffect(() => {
-    document.documentElement.style.setProperty('--nav-rail-width', collapsed ? '3.5rem' : '13rem');
+    document.documentElement.style.setProperty('--nav-rail-width', collapsed ? '3.5rem' : '10.5rem');
   }, [collapsed]);
 
   // Load notification count + feature flags on mount
@@ -66,18 +69,25 @@ export function NavRail() {
 
   return (
     <div
-      className={`${collapsed ? 'w-14 items-center' : 'w-52 items-stretch'} bg-surface border-r border-border flex flex-col py-3 shrink-0 transition-[width] duration-150`}
+      className={`${collapsed ? 'w-14 items-center' : 'w-42 items-stretch'} bg-surface border-r border-border flex flex-col py-3 shrink-0 transition-[width] duration-150`}
     >
-      {/* Top: the Nerve logo (wordmark when expanded, just the tile when
-          collapsed) and the collapse toggle. */}
-      <div className={`flex shrink-0 mb-3 ${collapsed ? 'flex-col items-center gap-2' : 'items-center justify-between pl-2.5 pr-2'}`}>
-        <div className="flex items-center gap-2 min-w-0">
+      {/* Top: the agent's icon, its name when expanded, and the collapse
+          toggle. */}
+      <div className={`flex shrink-0 mb-3 ${collapsed ? 'flex-col items-center gap-2' : 'items-center justify-between gap-1 pl-2.5 pr-1.5'}`}>
+        <div className={`flex items-center gap-2 min-w-0 ${collapsed ? '' : 'flex-1'}`}>
           {/* rounded-md: the corner radius of the agent icon tile at this size. */}
           <AgentIcon
-            className="w-7 h-7 rounded-md shrink-0"
+            className={`${collapsed ? 'w-7 h-7' : 'w-6 h-6'} rounded-md shrink-0`}
             fallback={<div className="text-accent font-bold text-xs tracking-wider">N</div>}
           />
-          {!collapsed && <span className="font-semibold text-[15px] tracking-tight text-text truncate">Nerve</span>}
+          {!collapsed && (
+            <FitText
+              text={agentName}
+              max={15}
+              min={10}
+              className="flex-1 min-w-0 font-semibold leading-5 tracking-tight text-text"
+            />
+          )}
         </div>
         <IconButton
           label={collapsed ? 'Expand menu' : 'Collapse menu'}
