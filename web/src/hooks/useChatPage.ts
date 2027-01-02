@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useShallow } from 'zustand/react/shallow';
-import { TASKS_PANEL_ID, backendCanFork, useChatStore } from '../stores/chatStore';
+import { PERSISTENT_EFFORT, TASKS_PANEL_ID, backendCanFork, offersPersistent, useChatStore } from '../stores/chatStore';
 import { setSessionTitle } from '../stores/titleStore';
 import { useCronBoardStore } from '../stores/cronBoardStore';
 import { cronJobOfSession } from '../utils/cronBoard';
@@ -362,6 +362,28 @@ export function useChatPage() {
     ? (agentStatus.toolName === 'Sleep' ? 'Resting...' : `Using ${agentStatus.toolName}...`)
     : STATUS_LABELS[agentStatus.state] || null;
 
+  // What the header names: the chat, its agent backend and its model.
+  const chatTitle = sessionMissing
+    ? 'Session not found'
+    : virtualSession?.id === activeSession
+      ? 'New chat'
+      : (activeSessionRow?.title || activeSession);
+  const backend = virtualSession?.id === activeSession
+    ? (newChatBackend ?? backendDefault ?? 'claude')
+    : (activeSessionRow?.backend ?? 'claude');
+  const model = activeSessionRow?.model;
+  // The chat's own effort, when it has one (Default adds nothing). Persistent
+  // mode on a model without it runs at the default effort, so it adds nothing
+  // either.
+  const picked = activeSessionRow?.effort;
+  const effort = picked === PERSISTENT_EFFORT && !offersPersistent(
+    backendOptions, activeSessionRow?.backend, model, activeSessionRow?.source,
+  ) ? null : picked;
+  // The provider can answer with another model than the chat's own (a fallback
+  // under load): `serving`, until the chat's "Model changed" marker.
+  const serving = servingModel || null;
+  const shownModel = serving ?? model;
+
   const fileCount = modifiedFiles.length || modifiedFilesCount;
   const taskCount = sessionTasks?.length ?? 0;
   // SidePanel renders nothing without a tab, so it only covers the column when
@@ -376,7 +398,7 @@ export function useChatPage() {
     // The session list: a column, or a drawer on a phone.
     isMobile, sessionListOpen, toggleSessionList, setMobileSidebarOpen,
     // What the header names.
-    agentStatus, statusLabel, backendOptions, backendDefault, newChatBackend, servingModel, backendStatus, contextUsage,
+    chatTitle, backend, model, effort, serving, shownModel, agentStatus, statusLabel, backendStatus, contextUsage,
     langfuse, setSessionLangfuseTrace,
     // Forks.
     canForkSession, handleFork, handleForkMessage, messageForks,

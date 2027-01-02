@@ -1,4 +1,4 @@
-import { PERSISTENT_EFFORT, offersPersistent, useChatStore } from '../stores/chatStore';
+import { useChatStore } from '../stores/chatStore';
 import { SessionSidebar } from '../components/Chat/SessionSidebar';
 import { ChatComposer, ChatDialogs, ChatMessages, ChatStrips } from '../components/Chat/ChatConversation';
 import { ContextBar } from '../components/Chat/ContextBar';
@@ -37,10 +37,10 @@ export function ChatPage() {
 function ChatPageView() {
   const page = useChatPage();
   const {
-    sessions, activeSession, virtualSession, activeSessionRow, sessionMissing, isStreaming,
+    sessions, activeSession, activeSessionRow, sessionMissing, isStreaming,
     handleCreateSession, handleDeleteSession, handleDiscardNewChat,
     isMobile, sessionListOpen, toggleSessionList, setMobileSidebarOpen,
-    agentStatus, statusLabel, backendOptions, backendDefault, newChatBackend, servingModel, backendStatus, contextUsage,
+    chatTitle, backend, model, effort, serving, shownModel, agentStatus, statusLabel, backendStatus, contextUsage,
     langfuse, setSessionLangfuseTrace,
     canForkSession, handleFork,
     shares, shareSession, canShareChat, setShareTarget,
@@ -81,31 +81,20 @@ function ChatPageView() {
           <div className="h-12 box-border border-b border-border-subtle px-4 lg:px-6 flex items-center justify-between gap-2 bg-bg shrink-0">
             <div className="flex items-center gap-2 min-w-0">
               <PaneToggle open={sessionListOpen} onToggle={toggleSessionList} label="sidebar" />
-              <span className="font-medium text-sm truncate">
-                {sessionMissing
-                  ? 'Session not found'
-                  : virtualSession?.id === activeSession
-                    ? 'New chat'
-                    : (activeSessionRow?.title || activeSession)}
-              </span>
+              <span className="font-medium text-sm truncate">{chatTitle}</span>
               {/* A session that does not exist has no backend to name. */}
-              {!sessionMissing && (() => {
-                const backend = virtualSession?.id === activeSession
-                  ? (newChatBackend ?? backendDefault ?? 'claude')
-                  : (activeSessionRow?.backend ?? 'claude');
-                return (
-                  <span
-                    title={`Agent backend: ${backend}`}
-                    // Which backend is running is identity, not status, so
-                    // this stays on the `hue-*` scale.
-                    className={`hidden md:inline shrink-0 text-2xs uppercase tracking-wide px-1.5 py-0.5 rounded border ${
-                      BACKEND_BADGE[backend] ?? BACKEND_BADGE.claude
-                    }`}
-                  >
-                    {backend}
-                  </span>
-                );
-              })()}
+              {!sessionMissing && (
+                <span
+                  title={`Agent backend: ${backend}`}
+                  // Which backend is running is identity, not status, so
+                  // this stays on the `hue-*` scale.
+                  className={`hidden md:inline shrink-0 text-2xs uppercase tracking-wide px-1.5 py-0.5 rounded border ${
+                    BACKEND_BADGE[backend] ?? BACKEND_BADGE.claude
+                  }`}
+                >
+                  {backend}
+                </span>
+              )}
               {/* Who started this chat. Unlike the labels in the session list
                   and the transcript, this one does not wait for a second
                   person: the header describes one session, so the answer is
@@ -113,34 +102,20 @@ function ChatPageView() {
                   out. A session with no recorded creator — all history, and
                   anything an ingress did not attribute — renders nothing. */}
               <SessionCreator actorId={activeSessionRow?.created_by_actor_id} />
-              {(() => {
-                const model = activeSessionRow?.model;
-                // The chat's own effort, when it has one (Default adds nothing).
-                // Persistent mode on a model without it runs at the default
-                // effort, so it adds nothing either.
-                const picked = activeSessionRow?.effort;
-                const effort = picked === PERSISTENT_EFFORT && !offersPersistent(
-                  backendOptions, activeSessionRow?.backend, model, activeSessionRow?.source,
-                ) ? null : picked;
-                // The provider can answer with another model than the chat's
-                // own (a fallback under load). The badge then names the model
-                // that answers, in the tone of the chat's "Model downgraded"
-                // marker, and goes back with the "Model changed" one.
-                const serving = servingModel || null;
-                const shown = serving ?? model;
-                return shown ? (
-                  <span
-                    title={serving && model
-                      ? `Served by ${serving} in place of this chat's model, ${model}`
-                      : undefined}
-                    className={`hidden md:inline shrink-0 text-xs px-1.5 py-0.5 rounded ${
-                      serving ? 'text-warning bg-warning-bg' : 'text-text-faint bg-surface-raised'
-                    }`}
-                  >
-                    {modelLabel(shown)}{effort ? ` · ${effort}` : ''}
-                  </span>
-                ) : null;
-              })()}
+              {shownModel ? (
+                <span
+                  // While another model answers, the badge names it, in the
+                  // tone of the chat's "Model downgraded" marker.
+                  title={serving && model
+                    ? `Served by ${serving} in place of this chat's model, ${model}`
+                    : undefined}
+                  className={`hidden md:inline shrink-0 text-xs px-1.5 py-0.5 rounded ${
+                    serving ? 'text-warning bg-warning-bg' : 'text-text-faint bg-surface-raised'
+                  }`}
+                >
+                  {modelLabel(shownModel)}{effort ? ` · ${effort}` : ''}
+                </span>
+              ) : null}
               {(() => {
                 // Live review-loop chip for observer sessions (fed by the
                 // global review_loop_update event; rehydrate via reload).
