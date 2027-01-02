@@ -26,7 +26,7 @@ from nerve.agent.engine import AgentEngine, _current_turn_options
 from nerve.cron.service import CronService, _wakeup_text
 from nerve.gateway.routes._deps import init_deps
 from nerve.gateway.routes.agents import router as agents_router
-from nerve.identity import Actor, attribution_for
+from nerve.identity import UNATTRIBUTED, Actor, attribution_for
 
 from tests.actor_rows import ensure_actor_row, ensure_system_principal
 from tests.conftest import TEST_ACTOR, check_event
@@ -124,9 +124,9 @@ class TestWakeupStore:
     @pytest.mark.asyncio
     async def test_claim_is_atomic(self, seeded_db):
         wid = await seeded_db.add_wakeup("s1", prompt="ping", fire_at=_past())
-        assert await seeded_db.claim_wakeup(wid) is True
+        assert await seeded_db.claim_wakeup(wid) == "ping"
         # Second claim of the same row loses — guarantees single fire.
-        assert await seeded_db.claim_wakeup(wid) is False
+        assert await seeded_db.claim_wakeup(wid) is None
         # No longer pending / not returned as due.
         assert await seeded_db.get_due_wakeups(_iso(datetime.now(timezone.utc))) == []
 
@@ -399,7 +399,7 @@ class TestWakeupSweep:
         real_claim = svc.db.claim_wakeup
         calls = {"n": 0}
 
-        async def _first_claim_explodes(wakeup_id: int) -> bool:
+        async def _first_claim_explodes(wakeup_id: int) -> str | None:
             calls["n"] += 1
             if calls["n"] == 1:
                 raise RuntimeError("database hiccup")
@@ -414,6 +414,28 @@ class TestWakeupSweep:
         assert svc.engine.run.await_args.kwargs["user_message"].endswith("]\nsecond")
         # The one that failed is still pending, so the next sweep retries it.
         assert len(await svc.db.list_pending_wakeups("s1")) == 1
+
+    @pytest.mark.asyncio
+    async def test_the_run_gets_the_prompt_of_the_claim(self, svc):
+        """A wait of a second task ends after the sweep has read the rows."""
+        async def wake(prompt: str) -> None:
+            async with svc.db._atomic():
+                assert await svc.db._wake_now("s1", prompt, "waits", UNATTRIBUTED)
+
+        read = svc.db.get_due_wakeups
+
+        async def read_then_grow(now_iso: str) -> list[dict]:
+            rows = await read(now_iso)
+            await wake("second")
+            return rows
+
+        await wake("first")
+        svc.db.get_due_wakeups = read_then_grow
+        await svc._sweep_wakeups()
+        await asyncio.sleep(0.05)
+        svc.engine.run.assert_awaited_once()
+        assert svc.engine.run.await_args.kwargs["user_message"].endswith("]\nfirst\nsecond")
+        assert await svc.db.list_pending_wakeups("s1") == []
 
     @pytest.mark.asyncio
     async def test_no_double_fire_across_sweeps(self, svc):

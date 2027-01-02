@@ -37,6 +37,12 @@ TASK_SEARCH_SCHEMA = {
     "required": ["query"],
 }
 
+_PARENT = "ID of the task that this one is a sub-task of. There is one level of sub-tasks."
+_WAITS_FOR = (
+    "What the task waits for (comma-separated): IDs of tasks, and URLs of GitHub pull "
+    "requests. A wait is over when the task is done or the pull request is merged."
+)
+
 TASK_CREATE_SCHEMA = {
     "type": "object",
     "properties": {
@@ -72,6 +78,8 @@ TASK_CREATE_SCHEMA = {
             "description": "Create even though a task with the same source_url or a nearly identical title exists (the refusal lists them)",
             "default": False,
         },
+        "parent": {"type": "string", "description": _PARENT, "default": ""},
+        "waits_for": {"type": "string", "description": _WAITS_FOR, "default": ""},
     },
     "required": ["title", "content"],
 }
@@ -140,6 +148,14 @@ TASK_UPDATE_SCHEMA = {
         "pull_requests": {
             "type": "string",
             "description": "Correct the GitHub pull requests of the task (comma-separated). '+url': the task ends with this one. '-url': it is only related. Nerve finds the ones in your notes itself, so this is rarely needed.",
+        },
+        "parent": {
+            "type": "string",
+            "description": f"{_PARENT} Send an empty string to remove it.",
+        },
+        "waits_for": {
+            "type": "string",
+            "description": f"{_WAITS_FOR} Use '+x' to add, '-x' to remove, or 'x,y' to set. Send an empty string to remove all.",
         },
         "expect_revision": _EXPECT_REVISION,
     },

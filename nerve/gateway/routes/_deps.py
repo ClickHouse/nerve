@@ -136,4 +136,5 @@ def build_route_tool_context(
         notification_service=deps.notification_service,
         actor=actor,
         cause=actor,
+        is_session=False,
     )

@@ -278,11 +278,11 @@ class TestWriteResultPlumbing:
         assert isinstance(first, int) and isinstance(second, int)
         assert second > first
 
-    async def test_rowcount_via_claim_wakeup(self, db: Database):
+    async def test_claim_wakeup_answers_one_caller(self, db: Database):
         await db.create_session("s2", actor=None)
         wid = await db.add_wakeup("s2", "wake", "2999-01-01T00:00:00+00:00")
-        assert await db.claim_wakeup(wid) is True
-        assert await db.claim_wakeup(wid) is False  # already fired
+        assert await db.claim_wakeup(wid) == "wake"
+        assert await db.claim_wakeup(wid) is None  # already fired
 
     async def test_rowcount_via_cancel_wakeups(self, db: Database):
         await db.create_session("s3", actor=None)

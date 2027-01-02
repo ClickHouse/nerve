@@ -13,8 +13,14 @@ session, so it has the session's cause.
 
 from __future__ import annotations
 
-from nerve.db.sessions import _SESSION_EVENT_SQL, _session_event_params
+from datetime import datetime, timezone
+
+from nerve.db.sessions import _SESSION_EVENT_SQL, SPAWNED_SOURCE, _session_event_params
 from nerve.identity import UNATTRIBUTED, Attribution
+
+# Sessions that no wakeup runs: those of an external client, and those whose
+# turns somebody else limits. ``schedule_wakeup`` refuses them too.
+_NEVER_WOKEN = ("external", "workflow", SPAWNED_SOURCE)
 
 
 class WakeupStore:
@@ -59,6 +65,36 @@ class WakeupStore:
             await cursor.close()
         return wakeup_id
 
+    async def _wake_now(
+        self, session_id: str, prompt: str, reason: str, attribution: Attribution,
+    ) -> bool:
+        """Record a wakeup that is due now, if the session can take one.
+
+        A pending wakeup with the same ``reason`` gets the ``prompt`` as one
+        more line. Another pending one stays as it is, and the answer is
+        ``False``. So it is for a session that does not exist (any more), is
+        archived, or is a retired cron generation. Caller must hold ``_atomic()``.
+        """
+        cursor = await self.db.execute(
+            "UPDATE session_wakeups SET prompt = prompt || char(10) || ? "
+            "WHERE session_id = ? AND status = 'pending' AND reason = ?",
+            (prompt, session_id, reason),
+        )
+        if not cursor.rowcount:
+            cursor = await self.db.execute(
+                f"""INSERT INTO session_wakeups (session_id, prompt, reason, fire_at,
+                        created_by_actor_id, caused_by_actor_id)
+                    SELECT s.id, ?, ?, ?, ?, ? FROM sessions s
+                    WHERE s.id = ? AND s.status != 'archived' AND s.source NOT IN {_NEVER_WOKEN}
+                        AND CASE WHEN json_valid(s.metadata)
+                            THEN json_extract(s.metadata, '$.rotated_at') END IS NULL
+                        AND NOT EXISTS (SELECT 1 FROM session_wakeups w
+                                        WHERE w.session_id = s.id AND w.status = 'pending')""",
+                (prompt, reason, datetime.now(timezone.utc).isoformat(), attribution.actor_id,
+                 attribution.caused_by_actor_id, session_id),
+            )
+        return cursor.rowcount == 1
+
     async def get_due_wakeups(self, now_iso: str, limit: int = 50) -> list[dict]:
         """Return pending wakeups whose ``fire_at`` is at or before ``now_iso``.
 
@@ -73,18 +109,21 @@ class WakeupStore:
         ) as cursor:
             return [dict(row) async for row in cursor]
 
-    async def claim_wakeup(self, wakeup_id: int) -> bool:
+    async def claim_wakeup(self, wakeup_id: int) -> str | None:
         """Atomically transition a wakeup pending -> fired.
 
-        Returns ``True`` only for the caller that actually flipped the row,
-        so overlapping sweeps can never fire the same wakeup twice.
+        Returns the prompt only to the caller that actually flipped the row,
+        so overlapping sweeps can never fire the same wakeup twice. It can be
+        longer than in an earlier read: see :meth:`_wake_now`.
         """
-        result = await self._write(
-            "UPDATE session_wakeups SET status = 'fired' "
-            "WHERE id = ? AND status = 'pending'",
-            (wakeup_id,),
-        )
-        return (result.rowcount or 0) == 1
+        async with self._atomic():
+            async with self.db.execute(
+                "UPDATE session_wakeups SET status = 'fired' "
+                "WHERE id = ? AND status = 'pending' RETURNING prompt",
+                (wakeup_id,),
+            ) as cursor:
+                row = await cursor.fetchone()
+        return row["prompt"] if row else None
 
     async def cancel_wakeup(
         self, session_id: str, wakeup_id: int,

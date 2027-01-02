@@ -331,6 +331,7 @@ These columns store actor IDs:
 | `cron_logs.actor_id`, `cron_logs.caused_by_actor_id` | Who started a cron or source run, and on whose behalf |
 | `task_comments.actor_id`, `task_comments.caused_by_actor_id` | Who wrote a task comment, and on whose behalf |
 | `task_links.actor_id`, `task_links.caused_by_actor_id` | Who linked a pull request to a task, and on whose behalf. `NULL` for the links that migration v086 made |
+| `task_waits.actor_id`, `task_waits.caused_by_actor_id` | Who set what a task waits for, and on whose behalf |
 
 `nerve/db/actor_columns.py` lists every attribution column. Clients resolve
 names through `GET /api/actors`, which returns every actor that these columns

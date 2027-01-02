@@ -66,7 +66,7 @@ A task that is `done` is refused, and so is a task with a plan that waits for a 
 | `task_create` | Create task with duplicate detection (writes .md + inserts SQLite row) |
 | `task_search` | Full-text search on title + content (FTS5) |
 | `task_list` | List tasks with status filter (queries SQLite) |
-| `task_update` | Update status/deadline/notes (updates both), and correct the [pull requests](#pull-requests) of the task |
+| `task_update` | Update status/deadline/notes (updates both), correct the [pull requests](#pull-requests) of the task, and set its [parent](#sub-tasks) and [what it waits for](#what-a-task-waits-for) |
 | `task_read` | Read full task content |
 | `task_done` | Mark complete, move to `done/` |
 | `task_comment` | Add a comment to a task, signed as the agent (see [Comments](#comments)) |
@@ -327,9 +327,10 @@ date (`nerve/tasks/moves.py`). Only the pull requests with the role `closes` cou
 
 Nerve looks after each read above. The move to `done` waits while a chat that was
 started for the task works, also in the background, or waits for an answer, while a
-plan waits for review, and while a link has no role yet. A pull request with
-`no_access` stops both rules, unless it is merged. A task in another status never
-moves.
+plan waits for review, while a [sub-task](#sub-tasks) is open, while the task
+[waits for something](#what-a-task-waits-for), and while a link has no role yet. A
+pull request with `no_access` stops both rules, unless it is merged. A task in another
+status never moves.
 
 **An Undo stays.** A rule acts only on news: a pull request that was linked, or
 merged after it was linked, after the last change of the status. To put the task
@@ -349,6 +350,57 @@ Two tables hold this, added in migration v086: `task_links` (`task_id`, `url`,
 `pull_requests`, with one row for each pull request, also when two tasks link to
 it. The migration links the pull requests below `## Updates` of the open tasks
 (`found_by` is `old`). The first start after it reads them.
+
+### Sub-tasks
+
+A task can be a sub-task of another one. There is one level: a sub-task has no
+sub-tasks. `task_create` and `task_update` take `parent`, the ID of a task, and
+`""` removes it. So do `POST /api/tasks` and `PATCH /api/tasks/{id}`. A task that
+is done gets no new sub-task.
+
+Each row has `parent_id`, `subtasks_done` and `subtasks_total`, and
+`GET /api/tasks/{id}` has `parent` and `subtasks` with their titles and statuses.
+Each change of a sub-task also sends `task_updated` for its parent. The end of all
+sub-tasks does not move the parent, but an open one stops a
+[move to `done` by rule](#moves-by-rule).
+
+### What a task waits for
+
+A task can wait for other tasks and for GitHub pull requests, also for those of other
+people: `waits_for` of `task_create` and `task_update`, with IDs and URLs, at most 20.
+It works like `tags`: `+x` adds, `-x` removes, and `x,y` sets all. In the API it is
+the full list. A wait does not stop a person or an agent. `task_list` adds
+"(waits for ...)" to the line of the task, so that a planner leaves it alone, and it
+stops a [move to `done` by rule](#moves-by-rule).
+
+Nerve refuses a wait that can never end: for the task itself, for a task that already
+waits for it, through any number of other tasks, and for its own parent. A task also
+waits for its sub-tasks. The check is in the transaction of the write.
+
+**The end.** A wait is over when the task is done or the pull request is merged. Nerve
+looks after each task that is done, after each read of the [pull requests](#pull-requests)
+(a pull request that an open task waits for is read at the same times as a linked one),
+and after the start. Once Nerve has ended a wait, it does not come back when the other task
+is opened again. When the task then waits for nothing more:
+
+- The chat that set the wait wakes up one time, with the IDs of what ended. No title is in
+  this text. The wakeup goes through `session_wakeups`, so it runs after the turn that the
+  chat is in. One chat that waits with several tasks gets one turn for all that end together.
+- When no chat can be woken, there is one notification with a link to the task. That is so
+  when a person set the wait, when the chat is archived or deleted, when it has a wakeup of
+  its own, which stays, and when it is a chat that Nerve does not wake (a workflow run, an
+  external client, a session of another session, a retired cron context).
+
+A task that is done itself waits for nothing, and nobody is told, also when a
+[rule](#moves-by-rule) closes it at the end of its last wait. To remove a wait also tells
+nobody. A wait for a pull request that Nerve cannot read does not end by itself: its `error`
+is `no_access`.
+
+`task_read` shows the parent, the sub-tasks and the waits in a block that `task_write`
+strips. A change of them through a tool or the API raises `revision`. The end of a wait
+does not. `tasks.parent_id` and the table `task_waits` (`task_id`, `on_task_id` or
+`on_url`, `session_id`, `created_at`, `over_at`, `actor_id`, `caused_by_actor_id`) came
+with migration v088.
 
 ### Sessions (`created_session_id`)
 

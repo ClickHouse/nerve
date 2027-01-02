@@ -34,9 +34,17 @@ _PULL_COLUMNS = (
     "p.url, p.repo, p.number, p.state, p.review, p.checks_failed, p.checks_running, "
     "p.seen_at, p.error"
 )
+# An open task links to the pull request, or waits for it.
 _OF_AN_OPEN_TASK = (
-    "EXISTS (SELECT 1 FROM task_links l JOIN tasks t ON t.id = l.task_id "
-    "WHERE l.url = p.url AND t.status != 'done')"
+    "(EXISTS (SELECT 1 FROM task_links l JOIN tasks t ON t.id = l.task_id "
+    "WHERE l.url = p.url AND t.status != 'done') "
+    "OR EXISTS (SELECT 1 FROM task_waits w JOIN tasks t ON t.id = w.task_id "
+    "WHERE w.on_url = p.url AND w.over_at IS NULL AND t.status != 'done'))"
+)
+# The tasks that show the state of a pull request.
+_TASKS_OF_PULL = (
+    "SELECT task_id FROM task_links WHERE url = :url "
+    "UNION SELECT task_id FROM task_waits WHERE on_url = :url AND over_at IS NULL"
 )
 # A change of one of these is news for somebody who looks at the task.
 _VISIBLE = ("state", "title", "review", "checks_failed", "checks_running", "error")
@@ -80,13 +88,7 @@ class TaskLinkStore:
                 if len(roles) >= MAX_TASK_LINKS:
                     left_out += 1
                     continue
-                match = PULL_URL.fullmatch(url)
-                if match is None:
-                    raise ValueError("not the URL of a pull request")
-                await self.db.execute(
-                    "INSERT OR IGNORE INTO pull_requests (url, repo, number) VALUES (?, ?, ?)",
-                    (url, f"{match['owner']}/{match['repo']}", int(match["number"])),
-                )
+                await self._add_pull_request(url)
                 await self.db.execute(
                     "INSERT INTO task_links (task_id, url, role, found_by, created_at, "
                     "actor_id, caused_by_actor_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -103,6 +105,21 @@ class TaskLinkStore:
                 task_id, MAX_TASK_LINKS, left_out,
             )
         return changed
+
+    async def _add_pull_request(self, url: str) -> str | None:
+        """Make sure that a pull request has its row, and return its last state.
+        Caller must hold ``_atomic()``."""
+        match = PULL_URL.fullmatch(url)
+        if match is None:
+            raise ValueError("not the URL of a pull request")
+        await self.db.execute(
+            "INSERT OR IGNORE INTO pull_requests (url, repo, number) VALUES (?, ?, ?)",
+            (url, f"{match['owner']}/{match['repo']}", int(match["number"])),
+        )
+        async with self.db.execute(
+            "SELECT state FROM pull_requests WHERE url = ?", (url,),
+        ) as cursor:
+            return (await cursor.fetchone())[0]
 
     async def _give_roles(self, url: str) -> None:
         """Give the links to ``url`` their role, when GitHub has told about the
@@ -202,14 +219,16 @@ class TaskLinkStore:
         return found
 
     async def list_stale_pull_requests(self, task_id: str, tried_before: str) -> list[str]:
-        """The pull requests of a task that can have changed since the last
-        attempt to read them, when that was before ``tried_before``. A merged
-        one cannot change any more."""
+        """The pull requests of a task, also those it waits for, that can have
+        changed since the last attempt to read them, when that was before
+        ``tried_before``. A merged one cannot change any more."""
         async with self.db.execute(
-            "SELECT p.url FROM task_links l JOIN pull_requests p ON p.url = l.url "
-            "WHERE l.task_id = ? AND p.state IS NOT 'merged' "
-            "AND (p.tried_at IS NULL OR p.tried_at < ?) ORDER BY p.number",
-            (task_id, tried_before),
+            "SELECT p.url FROM pull_requests p WHERE p.url IN ("
+            "SELECT url FROM task_links WHERE task_id = :task "
+            "UNION SELECT on_url FROM task_waits WHERE task_id = :task AND over_at IS NULL) "
+            "AND p.state IS NOT 'merged' "
+            "AND (p.tried_at IS NULL OR p.tried_at < :before) ORDER BY p.number",
+            {"task": task_id, "before": tried_before},
         ) as cursor:
             return [row[0] async for row in cursor]
 
@@ -251,9 +270,7 @@ class TaskLinkStore:
                 if "own" in new:
                     await self._give_roles(url)
                 if any(row[name] != new[name] for name in _VISIBLE if name in new):
-                    async with self.db.execute(
-                        "SELECT task_id FROM task_links WHERE url = ?", (url,),
-                    ) as cursor:
+                    async with self.db.execute(_TASKS_OF_PULL, {"url": url}) as cursor:
                         tasks.update({link[0]: None async for link in cursor})
         return list(tasks)
 

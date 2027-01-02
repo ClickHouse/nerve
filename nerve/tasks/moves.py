@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING
 
 from nerve.config import get_config
 from nerve.db.task_links import CLOSES
+from nerve.db.task_relations import wait_name
 from nerve.db.task_statuses import PR_OPEN_STATUS, TERMINAL_STATUS
 from nerve.tasks.locks import task_mutation
 from nerve.utils.github_pulls import NO_ACCESS, pull_name
@@ -90,6 +91,11 @@ async def _why_not_done(db: Database, engine: AgentEngine, task_id: str) -> str 
     look at the pull requests asks again."""
     from nerve.agent.plan_service import started_chats
 
+    task = await db.get_committed_task(task_id)
+    if task["subtasks_done"] < task["subtasks_total"]:
+        return "a sub-task is open"
+    if task["waits_for"]:
+        return f"it waits for {', '.join(map(wait_name, task['waits_for']))}"
     plans = await db.get_plans_for_task(task_id)
     if any(plan["status"] == "pending" for plan in plans):
         return "a plan waits for review"
