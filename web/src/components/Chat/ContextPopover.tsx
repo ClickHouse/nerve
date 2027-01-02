@@ -53,9 +53,11 @@ export type CompactState =
  */
 export function ContextPopover({
   id, used, exact, max, context, loadFailed, usage, backend, busy, sessionCostUsd,
-  windowPick, onPickWindow, compact, onCompact, onConfirm, onCancel,
+  windowPick, onPickWindow, compact, onCompact, onConfirm, onCancel, place = 'right-0',
 }: {
   id: string;
+  /** The classes of its place from the right edge of the meter. */
+  place?: string;
   used: number;
   exact: boolean;
   max: number;
@@ -97,7 +99,7 @@ export function ContextPopover({
       id={id}
       role="dialog"
       aria-label="Context window"
-      className="absolute right-0 top-full mt-2 z-50 w-[min(20rem,calc(100vw-1.5rem))] max-h-[calc(100dvh-7rem)] overflow-y-auto bg-surface-raised border border-border-subtle rounded-lg shadow-xl p-3 text-xs"
+      className={`absolute ${place} top-full mt-2 z-50 w-[min(20rem,calc(100vw-1.5rem))] max-h-[calc(100dvh-7rem)] overflow-y-auto bg-surface-raised border border-border-subtle rounded-lg shadow-xl p-3 text-xs`}
     >
       <SectionTitle>Context window</SectionTitle>
       <div className="flex items-baseline justify-between gap-2">
