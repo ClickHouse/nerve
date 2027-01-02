@@ -4,6 +4,7 @@ import {
   RELOAD_STORAGE_KEY,
   createStaleChunkHandler,
   installStaleChunkReload,
+  keepPageAfter,
   type StaleChunkReloadOptions,
 } from './staleChunkReload'
 
@@ -123,6 +124,34 @@ describe('stale chunk reload', () => {
     expect(options.reload).toHaveBeenCalledOnce()
   })
 
+  it('does not reload for a chunk that the page on screen does not need', async () => {
+    const { handle, options } = setup()
+    const error = new TypeError('Failed to fetch dynamically imported module')
+
+    const result = handle(error)
+    keepPageAfter(error)
+
+    expect(await result).toBe(false)
+    expect(options.onFailure).toHaveBeenCalledOnce()
+    expect(options.reload).not.toHaveBeenCalled()
+    // The page that needs the chunk later can still reload.
+    expect(sessionStorage.getItem(RELOAD_STORAGE_KEY)).toBeNull()
+    expect(await handle(new TypeError('Failed to fetch dynamically imported module'))).toBe(true)
+  })
+
+  it('reloads when a chunk that the page needs fails at the same time', async () => {
+    const { handle, options } = setup()
+    const notNeeded = new TypeError('the early page')
+
+    const first = handle(notNeeded)
+    keepPageAfter(notNeeded)
+    const second = handle(new TypeError('the page on screen'))
+
+    expect(await first).toBe(true)
+    expect(await second).toBe(true)
+    expect(options.reload).toHaveBeenCalledOnce()
+  })
+
   it('still reloads when saving the unsent work throws', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     const { handle, options } = setup({
@@ -156,6 +185,21 @@ describe('stale chunk reload', () => {
     // Not cancelled: Vite rethrows the import error, which shows until the page goes away.
     expect(event.defaultPrevented).toBe(false)
     await vi.waitFor(() => expect(reload).toHaveBeenCalledOnce())
+  })
+
+  it('knows the import error of the event', async () => {
+    const target = new EventTarget() as unknown as Window
+    const reload = vi.fn()
+    const serverReachable = vi.fn(async () => true)
+    installStaleChunkReload({ reload, serverReachable }, target)
+
+    const error = new TypeError('Failed to fetch dynamically imported module')
+    target.dispatchEvent(Object.assign(new Event('vite:preloadError'), { payload: error }))
+    keepPageAfter(error)
+
+    await vi.waitFor(() => expect(serverReachable).toHaveBeenCalled())
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(reload).not.toHaveBeenCalled()
   })
 
   it('checks that the page itself answers, bypassing the cache', async () => {
