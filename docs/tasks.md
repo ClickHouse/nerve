@@ -65,7 +65,7 @@ A task that is `done` is refused, and so is a task with a plan that waits for a 
 | `task_create` | Create task with duplicate detection (writes .md + inserts SQLite row) |
 | `task_search` | Full-text search on title + content (FTS5) |
 | `task_list` | List tasks with status filter (queries SQLite) |
-| `task_update` | Update status/deadline/notes (updates both) |
+| `task_update` | Update status/deadline/notes (updates both), and correct the [pull requests](#pull-requests) of the task |
 | `task_read` | Read full task content |
 | `task_done` | Mark complete, move to `done/` |
 | `task_comment` | Add a comment to a task, signed as the agent (see [Comments](#comments)) |
@@ -257,6 +257,56 @@ Only the author of a comment can delete it, through
 `DELETE /api/tasks/{id}/comments/{comment_id}`. Accounts have no roles, so
 no person can delete the words of another. Comments cannot be edited.
 
+### Pull requests
+
+A task has links to the GitHub pull requests that it is about, and each task
+row tells their state. Nerve finds the links itself, so an agent needs no new
+habit:
+
+| Where the URL is | `found_by` |
+|---|---|
+| The `note` of `task_update` or `task_done`, or of `PATCH /api/tasks/{id}` | `note` |
+| The text of a task that is created in the status `pr_open`, when the install has a status with this name | `note` |
+| `source_url` of a new task | `source` |
+| The output of a shell command that runs `gh pr create`, also in a sub-agent, when it names one pull request and the chat was started for exactly one open task (a plan, or [Start the Work](#start-the-work)) | `chat` |
+
+A URL in another text of a task, in a comment or in a chat makes no link. Only
+`https://github.com/<owner>/<repo>/pull/<number>` counts, with at most 9 digits, and
+what follows the number is cut off. A task has at most 50 links. Nerve leaves out what it finds
+after that, with a line in the log.
+
+**Role.** `closes`: the task ends with this pull request. `related`: it is only
+mentioned. What GitHub says about the pull request decides. It is `closes` when the
+GitHub account of Nerve opened it, and it was not merged or closed before the
+task was created. Until the first answer the role is not known, and the board
+does not show the link. `task_update(pull_requests="+<url>")` sets `closes`, and `-<url>` sets
+`related`; Nerve does not change a role that was set in this way. The result
+of a tool call names the pull requests that it linked.
+
+**State.** Nerve reads the pull requests with `gh api graphql` and the `gh` login
+that the PR cards of the chat use, at most 25 in one request. It only reads. A
+new link is read one time, in the background, so a tool call does not wait for
+GitHub. `POST /api/tasks/{id}/links/refresh` reads the links of a task again.
+There is no timer, and an agent whose tasks have no pull request makes no
+request and runs no `gh`. When a read fails, the last state stays, with
+`error` and the time of that state (`seen_at`):
+
+- `gh_unavailable`: `gh` is not installed, has no login, or got no answer. At the
+  next start, Nerve tries again what it has never read.
+- `no_access`: GitHub says that the pull request does not exist for this login.
+
+A new state sends `task_updated`, and changes neither `updated_at` nor
+`revision` of the task. `task_read` shows the links between the file content and
+the comments, in a block that `task_write` strips. The title of a pull request
+is text of other people. Only the routes that return the detail of a task have
+it, and no tool result, file or log.
+
+Two tables hold this, added in migration v086: `task_links` (`task_id`, `url`,
+`role`, `found_by`, `created_at`, `actor_id`, `caused_by_actor_id`) and
+`pull_requests`, with one row for each pull request, also when two tasks link to
+it. The migration links the pull requests below `## Updates` of the open tasks
+(`found_by` is `old`). The first start after it reads them.
+
 ### Sessions (`created_session_id`)
 
 `tasks.created_session_id` (migration v066) is the session that created the
@@ -334,6 +384,7 @@ Full-page markdown editor for task content:
 - **Sessions**: below the content in preview mode, the sessions that created, implemented or updated the task, each with a link to its chat
 - **Plan**: the latest plan of the task (`GET /api/tasks/{id}/plans`), with its version, its status and **Open plan**. A pending plan with no revision request shows one row, "Plan vN waits for your review", with **Review**; the full row opens the plan. The section reads the plans again when the task changes, for example when `plan_propose` writes its note
 - **Comments**: below the content in preview mode. Each comment shows its author ("Nerve for <person>" for an agent comment), its age and its markdown text. **Comment** (or Ctrl+Enter / Cmd+Enter) adds one; the delete button shows on your own comments only. The list reads the comments again when the task changes, so a comment by another person or by the agent shows without a reload. Board cards show the comment count
+- **Pull requests**: a card shows one short text for the [pull requests](#pull-requests) that the task ends with, for example "#12 in review", "#12, 2 checks failed" or "3 PRs, 1 merged"
 - **Back button** — returns to the task list
 
 Saving writes the full markdown file to disk and re-syncs the title and deadline to SQLite.

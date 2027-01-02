@@ -279,7 +279,7 @@ class TaskStore:
             f"SELECT {_TASK_COLUMNS} FROM tasks t WHERE t.id = ?", (task_id,),
         ) as cursor:
             row = await cursor.fetchone()
-            return dict(row) if row else None
+        return (await self._with_pull_requests([dict(row)]))[0] if row else None
 
     # ── Sessions of a task (created, implemented, updated) ───────────────
 
@@ -346,7 +346,7 @@ class TaskStore:
             rows = [dict(row) async for row in cursor]
         for row in rows:
             row["relation"] = SESSION_RELATIONS[row.pop("rank")]
-        return rows
+        return await self._with_pull_requests(rows)
 
     # ── Status history (task_events) ─────────────────────────────────────
 
@@ -698,7 +698,7 @@ class TaskStore:
                 f"SELECT {_TASK_COLUMNS} FROM tasks t WHERE t.id = ?", (task_id,),
             ) as cursor:
                 moved = await cursor.fetchone()
-            return dict(moved) if moved else None
+            return (await self._with_pull_requests([dict(moved)]))[0] if moved else None
 
     # Supported sort keys → ORDER BY clause. Keep deterministic with a
     # secondary key so equal timestamps don't flicker between pages.
@@ -743,7 +743,8 @@ class TaskStore:
             f"SELECT {_TASK_COLUMNS} FROM tasks t{where} ORDER BY {order_clause} LIMIT ? OFFSET ?",
             tuple(params),
         ) as cursor:
-            return [dict(row) async for row in cursor]
+            rows = [dict(row) async for row in cursor]
+        return await self._with_pull_requests(rows)
 
     async def count_tasks(
         self,
@@ -993,7 +994,7 @@ class TaskStore:
             ) as cursor:
                 _add([dict(row) async for row in cursor])
 
-        return results[:limit]
+        return await self._with_pull_requests(results[:limit])
 
     @staticmethod
     def _row_matches_filters(row: dict, status: str | None, tag: str | None) -> bool:

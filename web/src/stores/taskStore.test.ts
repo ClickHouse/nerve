@@ -202,6 +202,17 @@ describe('handleTaskEvent', () => {
     expect(laneTotal('pending')).toBe(3);
   });
 
+  it('gives a row of the list only the new state of its pull requests', () => {
+    useTaskStore.setState({ tasks: [task('a'), task('b')], lanes: [] });
+    const pull_requests = [{
+      url: 'https://github.com/acme/widgets/pull/12', repo: 'acme/widgets', number: 12,
+      state: 'merged' as const, review: null, checks_failed: 0, checks_running: 0,
+      seen_at: null, error: null,
+    }];
+    useTaskStore.getState().handleTaskEvent({ ...task('b', 'done'), pull_requests });
+    expect(useTaskStore.getState().tasks).toEqual([task('a'), { ...task('b'), pull_requests }]);
+  });
+
   it('re-slots a card that changed status elsewhere', () => {
     useTaskStore.getState().handleTaskEvent(task('a', 'in_progress', 2048));
 
@@ -258,6 +269,29 @@ describe('handleTaskEvent', () => {
     expect(api.getTaskBoard).toHaveBeenCalled();
     expect(laneOrder('pending')).toEqual(['a']);
     expect(laneTotal('pending')).toBe(40);
+  });
+
+  it('loads the board two times for many events that come together', async () => {
+    useTaskStore.setState({ tagFilter: 'urgent' });
+    const answers: (() => void)[] = [];
+    const lanes = useTaskStore.getState().lanes;
+    vi.mocked(api.getTaskBoard).mockImplementation(() => new Promise((resolve) => {
+      answers.push(() => resolve({ statuses: [], lanes, status_since: {} }));
+    }));
+
+    for (const id of ['k', 'l', 'm']) useTaskStore.getState().handleTaskEvent(task(id));
+    expect(answers).toHaveLength(1);
+    answers[0]();
+    // The events that came during the first load need one more.
+    await vi.waitFor(() => expect(answers).toHaveLength(2));
+    answers[1]();
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(answers).toHaveLength(2);
+
+    useTaskStore.getState().handleTaskEvent(task('n'));
+    expect(answers).toHaveLength(3);
+    answers[2]();
+    await new Promise((resolve) => setTimeout(resolve));
   });
 
   it('reloads instead of showing a card the tag filter excludes', () => {

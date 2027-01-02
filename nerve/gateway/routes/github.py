@@ -13,7 +13,6 @@ number has only digits.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import logging
 import re
@@ -25,6 +24,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from nerve.gateway.auth import require_auth
+from nerve.utils.github_pulls import GH_UNAVAILABLE, NO_ACCESS, PULL_URL, pull_state, run_gh
 
 logger = logging.getLogger(__name__)
 
@@ -35,17 +35,7 @@ CACHE_SECONDS = 60.0
 GH_TIMEOUT_SECONDS = 15.0
 MAX_CONCURRENT_GH = 4
 
-PULL_URL = re.compile(
-    r"https://github\.com/"
-    r"(?P<owner>[A-Za-z0-9][A-Za-z0-9-]{0,38})/"
-    r"(?P<repo>(?!\.+/)[A-Za-z0-9._-]{1,100})/"
-    r"pull/(?P<number>[1-9][0-9]{0,9})"
-)
-
 GH_FIELDS = "number,title,state,isDraft,reviewDecision,statusCheckRollup,headRefName,baseRefName"
-
-NO_ACCESS = "no_access"
-GH_UNAVAILABLE = "gh_unavailable"
 
 # A check run that ends with one of these conclusions counts as passed.
 _PASSED_CONCLUSIONS = {"SUCCESS", "NEUTRAL", "SKIPPED"}
@@ -153,20 +143,11 @@ def _check_counts(rollup: list[dict[str, Any]] | None) -> dict[str, int]:
 
 def _summary(owner: str, repo: str, data: dict[str, Any]) -> dict[str, Any]:
     """The card fields of one ``gh pr view --json`` answer."""
-    state = data.get("state")
-    if state == "MERGED":
-        card_state = "merged"
-    elif state == "CLOSED":
-        card_state = "closed"
-    elif data.get("isDraft"):
-        card_state = "draft"
-    else:
-        card_state = "open"
     return {
         "repo": f"{owner}/{repo}",
         "number": data.get("number"),
         "title": data.get("title") or "",
-        "state": card_state,
+        "state": pull_state(data),
         "review": (data.get("reviewDecision") or "").lower() or None,
         "checks": _check_counts(data.get("statusCheckRollup")),
         "head_ref": data.get("headRefName") or None,
@@ -181,34 +162,15 @@ async def _gh_pr_view(owner: str, repo: str, number: str) -> dict[str, Any] | st
     cannot send the call to a different server.
     """
     async with _gh_slots:
-        try:
-            proc = await asyncio.create_subprocess_exec(
-                "gh", "pr", "view", number,
-                "--repo", f"github.com/{owner}/{repo}",
-                "--json", GH_FIELDS,
-                stdin=asyncio.subprocess.DEVNULL,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-        except OSError as error:
-            logger.debug("gh is not available: %s", error)
-            return GH_UNAVAILABLE
-        try:
-            stdout, stderr = await asyncio.wait_for(
-                proc.communicate(), timeout=GH_TIMEOUT_SECONDS
-            )
-        except TimeoutError:
-            with contextlib.suppress(ProcessLookupError):
-                proc.kill()
-            with contextlib.suppress(Exception):
-                await asyncio.wait_for(proc.wait(), timeout=5)
-            logger.debug("gh pr view %s/%s#%s timed out", owner, repo, number)
-            return GH_UNAVAILABLE
-    if proc.returncode != 0:
-        logger.debug(
-            "gh pr view %s/%s#%s failed: %s",
-            owner, repo, number, stderr.decode(errors="replace")[:200],
+        done = await run_gh(
+            "pr", "view", number, "--repo", f"github.com/{owner}/{repo}", "--json", GH_FIELDS,
+            timeout=GH_TIMEOUT_SECONDS,
         )
+    if done is None:
+        return GH_UNAVAILABLE
+    code, stdout, stderr = done
+    if code != 0:
+        logger.debug("gh pr view %s/%s#%s failed: %s", owner, repo, number, stderr[:200])
         return NO_ACCESS
     try:
         data = json.loads(stdout.decode(errors="replace"))

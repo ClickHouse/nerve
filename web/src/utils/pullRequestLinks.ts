@@ -9,7 +9,7 @@ export const MAX_PR_CARDS = 10;
  * punctuation. A letter, a digit or a hyphen after it is not a pull request URL.
  */
 const PULL_URL =
-  /https:\/\/github\.com\/([A-Za-z0-9][A-Za-z0-9-]{0,38})\/((?!\.+\/)[A-Za-z0-9._-]{1,100})\/pull\/([1-9]\d{0,9})(?![A-Za-z0-9-])/g;
+  /https:\/\/github\.com\/([A-Za-z0-9][A-Za-z0-9-]{0,38})\/((?!\.+\/)[A-Za-z0-9._-]{1,100})\/pull\/([1-9]\d{0,8})(?![A-Za-z0-9-])/g;
 
 export interface PullRequestRef {
   /** `https://github.com/<owner>/<repo>/pull/<number>`, nothing after it. */

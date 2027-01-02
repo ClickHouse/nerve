@@ -48,6 +48,7 @@ from nerve.db.review_loops import ReviewLoopStore
 from nerve.db.sessions import SessionStore
 from nerve.db.skills import SkillStore
 from nerve.db.sources import SourceStore
+from nerve.db.task_links import TaskLinkStore
 from nerve.db.task_statuses import TaskStatusStore
 from nerve.db.tasks import TaskStore
 from nerve.db.tour import TourStore
@@ -383,6 +384,7 @@ class Database(
     SessionStore,
     MessageStore,
     TaskStore,
+    TaskLinkStore,
     TaskStatusStore,
     PlanStore,
     NotificationStore,

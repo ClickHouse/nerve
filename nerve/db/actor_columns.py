@@ -50,6 +50,8 @@ ACTOR_COLUMNS: tuple[tuple[str, str], ...] = (
     ("onboarding", "actor_id"),
     ("task_comments", "actor_id"),
     ("task_comments", "caused_by_actor_id"),
+    ("task_links", "actor_id"),
+    ("task_links", "caused_by_actor_id"),
     ("push_subscriptions", "actor_id"),
     ("chat_shares", "shared_by"),
     ("tour_seen", "actor_id"),

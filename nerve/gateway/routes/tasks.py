@@ -22,6 +22,7 @@ from nerve.gateway.routes._deps import (
 )
 from nerve.identity import Actor, attribution_for
 from nerve.tasks.files import write_task_file
+from nerve.tasks.links import pull_requests
 from nerve.tasks.locks import task_mutation
 
 router = APIRouter(dependencies=[Depends(require_auth)])
@@ -109,8 +110,31 @@ class TaskStatusUpdateRequest(BaseModel):
 # is. tests/conftest.py checks that each answer fits its model.
 
 
+class TaskPullRequest(BaseModel):
+    """A pull request as Nerve read it from GitHub the last time, at ``seen_at``."""
+
+    url: str
+    repo: str
+    number: int
+    state: Literal["draft", "open", "merged", "closed"] | None
+    review: Literal["approved", "changes_requested", "review_required"] | None
+    checks_failed: int
+    checks_running: int
+    seen_at: str | None
+    error: Literal["no_access", "gh_unavailable"] | None
+
+
+class TaskLink(TaskPullRequest):
+    title: str | None
+    role: Literal["closes", "related"] | None
+    found_by: Literal["note", "source", "chat", "tool", "old"]
+
+
 class Task(BaseModel):
-    """The row of a task. The text is only in ``TaskDetail``."""
+    """The row of a task. The text is only in ``TaskDetail``.
+
+    ``pull_requests`` are the ones that the task ends with, by number.
+    """
 
     id: str
     file_path: str
@@ -129,6 +153,7 @@ class Task(BaseModel):
     comment_count: int
     created_session_id: str | None
     created_session_title: str | None
+    pull_requests: list[TaskPullRequest]
 
 
 class TaskSession(BaseModel):
@@ -140,6 +165,7 @@ class TaskSession(BaseModel):
 class TaskDetail(Task):
     content: str
     sessions: list[TaskSession]
+    links: list[TaskLink]
     created_by_actor_id: str | None
 
 
@@ -611,8 +637,16 @@ async def get_task(task_id: str):
     creator = await deps.db.get_task_creator(task_id)
     return {
         **dict(task), "content": content, "sessions": sessions,
+        "links": await deps.db.list_task_links(task_id),
         "created_by_actor_id": creator,
     }
+
+
+@router.post("/api/tasks/{task_id}/links/refresh", responses={200: {"model": TaskDetail}})
+async def refresh_task_links(task_id: str):
+    """Read the pull requests of the task from GitHub now, and return the task."""
+    await pull_requests.refresh(get_deps().db, task_id)
+    return await get_task(task_id)
 
 
 @router.patch("/api/tasks/{task_id}", responses={

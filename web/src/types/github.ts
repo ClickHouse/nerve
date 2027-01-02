@@ -34,3 +34,28 @@ export interface PullRequestResult {
   pull: PullRequestSummary | null;
   error: PullRequestError | null;
 }
+
+/** A pull request that a task ends with, in each task row. */
+export interface TaskPullRequest {
+  url: string;
+  /** `owner/repo` */
+  repo: string;
+  number: number;
+  /** null until Nerve has read the pull request from GitHub. */
+  state: PullRequestState | null;
+  review: PullRequestReview | null;
+  checks_failed: number;
+  checks_running: number;
+  /** When GitHub gave this state. */
+  seen_at: string | null;
+  /** Why the last read failed. The state is then the one from `seen_at`. */
+  error: PullRequestError | null;
+}
+
+/** A pull request in the detail of a task, also one that is only related. */
+export interface TaskLink extends TaskPullRequest {
+  title: string | null;
+  /** null until Nerve has read the pull request from GitHub. */
+  role: 'closes' | 'related' | null;
+  found_by: 'note' | 'source' | 'chat' | 'tool' | 'old';
+}
