@@ -96,7 +96,8 @@ describe('SkillsPage library', () => {
         <Routes><Route path="*" element={<><SkillsPage /><LocationProbe /></>} /></Routes>
       </MemoryRouter>,
     );
-    await userEvent.click(await screen.findByRole('button', { name: 'Browse library' }));
+    // `PageHeader` renders its actions twice, one copy for each width.
+    await userEvent.click((await screen.findAllByRole('button', { name: 'Browse library' }))[0]);
     expect(screen.getByTestId('location')).toHaveTextContent(/^\/library$/);
   });
 
