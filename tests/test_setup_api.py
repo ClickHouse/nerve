@@ -34,6 +34,7 @@ from nerve.config import (
     DEFAULT_CRON_MODEL,
     DEFAULT_EFFORT,
     DEFAULT_MODEL,
+    DEFAULT_SUMMARY_MODEL,
     DEFAULT_TITLE_MODEL,
     NerveConfig,
     get_config,
@@ -3701,6 +3702,16 @@ class TestTheOperatorsDefaults:
         assert settings["memory"]["recall_model"].startswith("eu.anthropic.")
         # The file's Bedrock id and its provider stay the file's.
         assert "cron_model" not in settings["agent"] and "provider" not in settings
+
+    async def test_the_summary_model_follows_the_provider(self, claimed):
+        async with claimed.client() as http:
+            entered = await http.put("/api/setup/provider", json={"type": "bedrock", "aws_region": "eu-central-1"})
+            assert entered.status_code == 200, entered.text
+            assert claimed.config.agent.summary_model == f"eu.anthropic.{DEFAULT_BEDROCK_SONNET_MODEL}"
+            left = await http.put("/api/setup/provider", json={"type": "anthropic", "anthropic_api_key": _API_KEY})
+            assert left.status_code == 200, left.text
+        assert "summary_model" not in claimed.settings_yaml()["agent"]
+        assert claimed.config.agent.summary_model == DEFAULT_SUMMARY_MODEL
 
     async def test_leaving_bedrock_writes_a_title_model_over_the_files(self, claimed):
         """A switch of the provider writes the model ids of the new one, also

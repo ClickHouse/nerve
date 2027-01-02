@@ -807,6 +807,7 @@ def build_config_layers(
             ("agent", "model", f"{geo}.anthropic.{DEFAULT_BEDROCK_MODEL}"),
             ("agent", "cron_model", f"{geo}.anthropic.{DEFAULT_BEDROCK_SONNET_MODEL}"),
             ("agent", "title_model", f"{geo}.anthropic.{DEFAULT_TITLE_MODEL}"),
+            ("agent", "summary_model", f"{geo}.anthropic.{DEFAULT_BEDROCK_SONNET_MODEL}"),
             ("memory", "recall_model", f"{geo}.anthropic.{DEFAULT_BEDROCK_SONNET_MODEL}"),
             ("memory", "memorize_model", f"{geo}.anthropic.{DEFAULT_BEDROCK_SONNET_MODEL}"),
             ("memory", "fast_model", f"{geo}.anthropic.{DEFAULT_FAST_MODEL}"),
@@ -982,7 +983,7 @@ def _unasked_defaults(portable: dict[str, Any]) -> dict[str, Any]:
 # model ``<geo>.anthropic.<id>`` (``anthropic.<id>`` without an inference
 # profile), every other provider by its catalogue id (``claude-...``).
 BEDROCK_MODEL_PATHS = (
-    "agent.model", "agent.cron_model", "agent.title_model",
+    "agent.model", "agent.cron_model", "agent.title_model", "agent.summary_model",
     "memory.recall_model", "memory.memorize_model", "memory.fast_model",
 )
 _BEDROCK_MODEL_ID = re.compile(r"^(?:([a-z][a-z0-9-]*)\.)?anthropic\.")

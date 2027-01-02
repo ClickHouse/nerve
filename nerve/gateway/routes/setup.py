@@ -48,7 +48,14 @@ from nerve import (
     setup_state,
     setup_telegram_login,
 )
-from nerve.config import DEFAULT_MODEL, DEFAULT_TITLE_MODEL, NerveConfig, default_timezone, get_config
+from nerve.config import (
+    DEFAULT_MODEL,
+    DEFAULT_SUMMARY_MODEL,
+    DEFAULT_TITLE_MODEL,
+    NerveConfig,
+    default_timezone,
+    get_config,
+)
 from nerve.config_reload import reload_all, reload_failures
 from nerve.db.accounts import AccountError, NotClaimableError, UsernameTakenError
 from nerve.gateway.auth import (
@@ -1297,6 +1304,11 @@ def _validate_provider_fields(req: ProviderRequest) -> _ProviderFields:
         kind=kind, key=key, token=token, region=region, profile=profile, effort=effort, model=model,
     )
 _BEDROCK_MODEL_PATHS = BEDROCK_MODEL_PATHS
+# The models that the settings builders write only for Bedrock.
+_BEDROCK_ONLY_MODELS = {
+    "agent.title_model": DEFAULT_TITLE_MODEL,
+    "agent.summary_model": DEFAULT_SUMMARY_MODEL,
+}
 
 
 def _models_in_force(config: NerveConfig) -> dict[str, str]:
@@ -1305,6 +1317,7 @@ def _models_in_force(config: NerveConfig) -> dict[str, str]:
         "agent.model": config.agent.model,
         "agent.cron_model": config.agent.cron_model,
         "agent.title_model": config.agent.title_model,
+        "agent.summary_model": config.agent.summary_model,
         "memory.recall_model": config.memory.recall_model,
         "memory.memorize_model": config.memory.memorize_model,
         "memory.fast_model": config.memory.fast_model,
@@ -1429,15 +1442,16 @@ async def set_provider(req: ProviderRequest, actor: Actor = Depends(require_pers
             if was_bedrock:
                 # Leaving Bedrock: the geo-prefixed ids go back to the bare
                 # catalogue (a model the person picks in the same request wins).
-                portable_paths += [p for p in _BEDROCK_MODEL_PATHS if p != "agent.title_model"]
+                portable_paths += [p for p in _BEDROCK_MODEL_PATHS if p not in _BEDROCK_ONLY_MODELS]
                 shadowed.append("provider.aws_region")
-                # The builders have a title model only for Bedrock: elsewhere
+                # The builders have these models only for Bedrock: elsewhere
                 # the built-in one answers once the key is gone, unless the
                 # defaults file names one, which may be Bedrock's.
-                if "agent.title_model" in ctx.facts.defaults_paths:
-                    portable["agent.title_model"] = DEFAULT_TITLE_MODEL
-                else:
-                    shadowed.append("agent.title_model")
+                for path, default in _BEDROCK_ONLY_MODELS.items():
+                    if path in ctx.facts.defaults_paths:
+                        portable[path] = default
+                    else:
+                        shadowed.append(path)
                 if model is None:
                     choices = replace_choices(choices, agent_model="")
                 if fields.profile is None:

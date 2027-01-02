@@ -20,6 +20,7 @@ agent:
   effort: xhigh
   context_1m: true
   title_model: eu.anthropic.claude-haiku-5-5
+  summary_model: eu.anthropic.claude-sonnet-5-5
 quiet_start: ''
 quiet_end: ''
 memory:

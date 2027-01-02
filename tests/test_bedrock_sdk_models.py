@@ -84,9 +84,11 @@ def test_the_sdk_models_follow_the_settings():
         "agent": {"prompt_rewrite": {"model": "rewrite-model"}},
         "memory": {"backend": "loom"},
         "sync": {"imap": {"enabled": True, "vision": {"enabled": True, "model": "vision-model"}}},
+        "ui": {"experimental": True},
     })
     assert config.anthropic_sdk_models() == [
         ("agent.title_model", config.agent.title_model),
+        ("agent.summary_model", config.agent.summary_model),
         ("memory.fast_model", config.memory.fast_model),
         ("agent.prompt_rewrite.model", "rewrite-model"),
         ("sync.imap.vision.model", "vision-model"),
