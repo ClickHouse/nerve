@@ -1172,6 +1172,8 @@ class TestTheRoutes:
         }
         assert (first["version"], first["title"], first["new_artifact"]) == (1, "Q3 chart", False)
         assert first["viewer_url"] == f"{VIEWER}/t/{TENANT}/a/{first['artifact_id']}"
+        # A shared chat is not a publish of a workspace path.
+        assert (await api.http.get("/api/artifacts")).json() == {"artifacts": []}
         begin = api.platform.args("begin_artifact_version")[0]
         assert begin["entry"] == "index.html" and begin["on_behalf_of"] == ALICE.actor_id
         files = _uploaded(api.platform)
@@ -1205,6 +1207,14 @@ class TestTheRoutes:
         data = _data_of(_uploaded(api.platform, 2)["index.html"])
         assert data["messages"][-1]["blocks"] == [{"type": "text", "content": "One more"}]
         assert data["actors"] == {"p1": "Alice", "p2": "Bob"}
+
+        # The platform removed the pending version: the share keeps its artifact.
+        api.platform.hooks["complete_artifact_version"] = lambda args: {"reason": "not_found", "message": "m"}
+        r = await api.http.post(api.shares(), json={"message_id": None, "title": "Q3 chart"})
+        assert (r.status_code, r.json()["detail"]["code"]) == (422, "version_not_pending")
+        (kept,) = (await api.http.get(api.shares())).json()["shares"]
+        assert (kept["artifact_id"], kept["version"]) == (first["artifact_id"], 2)
+        del api.platform.hooks["complete_artifact_version"]
 
         # The artifact was unpublished: a new artifact takes the place of the record.
         api.platform.hooks["begin_artifact_version"] = lambda args: (

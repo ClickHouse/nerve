@@ -210,6 +210,8 @@ class PublishError(Exception):
 class Published:
     """A complete version of an artifact."""
 
+    # The path of the bundle (``Bundle.path``).
+    path: str
     artifact_id: str
     version: int
     viewer_url: str
@@ -411,7 +413,11 @@ async def _call(
             "The platform did not answer the publish. Try again in a minute.",
         ) from None
     if result.is_error:
-        raise _refusal(result.text, known_paths)
+        refusal = _refusal(result.text, known_paths)
+        # These calls name the pending version: the artifact can still exist.
+        if refusal.code == "not_found" and name != TOOL_BEGIN:
+            refusal = PublishError("version_not_pending", REFUSAL_SENTENCES["version_not_pending"])
+        raise refusal
     try:
         data = json.loads(result.text)
     except ValueError:
@@ -788,6 +794,7 @@ async def publish_bundle(
     if _uuid(done, "artifact_id", TOOL_COMPLETE) != begun_artifact:
         raise _invalid_answer(TOOL_COMPLETE)
     return Published(
+        path=bundle.path,
         artifact_id=begun_artifact,
         version=_number(done, "version", TOOL_COMPLETE),
         viewer_url=_http_url(_string(done, "viewer_url", TOOL_COMPLETE), TOOL_COMPLETE),

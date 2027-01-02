@@ -22,6 +22,7 @@ import pytest_asyncio
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from nerve.artifacts.bundle import KIT_FILES
 from nerve.config import ArtifactsConfig, NerveConfig, load_config, validate_config_keys
 from nerve.gateway.mcp_apps_sandbox import (
     SANDBOX_DOCUMENT,
@@ -293,6 +294,21 @@ class TestRoutes:
         assert body["size"] == sum(sizes.values())
         assert len(body["fingerprint"]) == 64
         assert isinstance(body["modified"], int)
+
+    @pytest.mark.parametrize("name,kind", [
+        ("decks/demo", "folder"), ("page.html", "page"), ("chart.svg", "image"),
+        ("notes.md", "markdown"), ("data.csv", "csv"),
+    ])
+    async def test_each_kind_of_bundle(self, api, monkeypatch, name, kind):
+        kit = api.workspace.parent / "kit"
+        kit.mkdir()
+        for kit_file in KIT_FILES:
+            (kit / kit_file).write_text("x")
+        monkeypatch.setattr("nerve.artifacts.bundle.KIT_DIR", kit)
+        if not (api.workspace / name).exists():
+            (api.workspace / name).write_text("a,b")
+        r = await api.http.get(BUNDLE, params={"path": name})
+        assert (r.status_code, r.json().get("kind")) == (200, kind)
 
     async def test_a_refusal_has_a_code_and_a_message(self, api):
         r = await api.http.get(BUNDLE, params={"path": "notes.txt"})

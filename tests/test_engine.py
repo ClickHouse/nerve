@@ -1901,6 +1901,31 @@ async def test_sidechain_edit_result_emits_file_changed(tmp_path, db):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("tool,key", [
+    ("Edit", "file_path"), ("Write", "file_path"), ("NotebookEdit", "notebook_path"),
+])
+async def test_each_file_tool_sends_file_changed(tmp_path, db, tool, key):
+    """The broadcaster is the real one, so the event is compared with its model."""
+    from nerve.agent.streaming import broadcaster
+
+    sent = []
+
+    async def listener(_channel, event):
+        sent.append(event)
+
+    await broadcaster.register("s-fc3", "test", listener)
+    try:
+        await _sub_tool(_sidechain_engine(tmp_path, db), "s-fc3", tool, {key: "/tmp/app"})
+        await asyncio.sleep(0)
+    finally:
+        await broadcaster.unregister("s-fc3", "test")
+    assert [event for event in sent if event["type"] == "file_changed"] == [{
+        "type": "file_changed", "session_id": "s-fc3", "path": "/tmp/app",
+        "operation": tool.lower(), "tool_use_id": f"toolu_{tool}",
+    }]
+
+
+@pytest.mark.asyncio
 async def test_sidechain_failed_edit_emits_nothing(tmp_path, db):
     engine = _sidechain_engine(tmp_path, db)
     with patch("nerve.agent.engine.broadcaster") as bc:

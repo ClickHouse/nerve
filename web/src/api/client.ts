@@ -10,7 +10,7 @@ import type { FileDiff } from '../types/chat';
 import type { PullRequestResult, TaskLink, TaskPullRequest } from '../types/github';
 import type { McpAppResource, McpAppTool, McpAppsConfig, McpCallToolResult } from '../types/mcpApps';
 import type { PreviewBundle, ViewerPreview } from '../types/preview';
-import type { PublishedArtifact, ViewerArtifacts } from '../types/artifacts';
+import type { Artifact, PublishedArtifact, ViewerArtifacts } from '../types/artifacts';
 import type {
   ChatShareList, ChatSharePreparation, ChatShareRequest, ChatShareResult,
 } from '../types/chatShares';
@@ -2284,6 +2284,9 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ path, title, ...(artifactId ? { artifact_id: artifactId } : {}) }),
     }),
+  /** The artifacts that this agent published from `path`, the last publish first. */
+  listArtifacts: (path: string) =>
+    request<{ artifacts: Artifact[] }>(`/artifacts?path=${encodeURIComponent(path)}`),
   /** The shares of a chat, with the last version of each (hosted mode with `artifacts.publish`). */
   listChatShares: (sessionId: string) =>
     request<ChatShareList>(`/sessions/${encodeURIComponent(sessionId)}/shares`),

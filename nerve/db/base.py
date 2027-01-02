@@ -42,6 +42,7 @@ from nerve.db.notifications import NotificationStore
 from nerve.db.observations import ObservationStore
 from nerve.db.onboarding import OnboardingStore
 from nerve.db.plans import PlanStore
+from nerve.db.published_artifacts import PublishedArtifactStore
 from nerve.db.push_subscriptions import PushSubscriptionStore
 from nerve.db.reply_routes import ReplyRouteStore
 from nerve.db.review_loops import ReviewLoopStore
@@ -411,6 +412,7 @@ class Database(
     WidgetStateStore,
     LibraryProposalStore,
     ChatShareStore,
+    PublishedArtifactStore,
     TourStore,
 ):
     """Async SQLite database wrapper.

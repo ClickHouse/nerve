@@ -737,6 +737,13 @@ def _source_bundle(
     return _bundle_path(parts[:-1]), files
 
 
+def bundle_path(workspace: Path | str, path: str) -> str:
+    """``Bundle.path`` of the bundle of ``path``, also when nothing is there
+    any more. Raises :class:`BundleError` for a path that can have no bundle."""
+    workspace = Path(os.path.abspath(workspace))
+    return _bundle_path(_relative_parts(workspace, workspace.resolve(), path))
+
+
 def describe_bundle(workspace: Path | str, path: str, *, kit_dir: Path | None = None) -> Bundle:
     """The description of the bundle of ``path``, by the rules of this
     module. ``path`` is relative to ``workspace`` or an absolute path below

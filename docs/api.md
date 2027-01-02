@@ -10,7 +10,9 @@ types. It has only the routes that have a model for their answer, and only the
 answers that have one: most of the routes for [tasks](#tasks),
 [notifications](#notifications), [plans](#plans) and cron jobs, the
 [models](#models), the [actors](#actors), the [accounts](#accounts), the list of
-the [skills](#skills), and some others. Of a [session](#sessions) it has the
+the [skills](#skills), the [preview](#preview), the [artifacts](#artifacts), and
+some others. The description of a preview or artifact route says with which
+setting the route exists. Of a [session](#sessions) it has the
 list, the search, the detail, the messages with their blocks, create and
 change, the stop, the cancel of a queued message, the context, the compact and
 the side question. A route gets into the file with a `response_model`, or with
@@ -3517,7 +3519,8 @@ read the session token. `?download=1` makes an image an attachment too.
 What the Preview tab of the web UI reads (see
 [Preview](web-ui.md#preview)). `path` is the path of a bundle: relative to
 the workspace, or an absolute path below it. Errors are
-`{"detail": {"code": "<code>", "message": "<sentence>"}}`. The routes exist
+`{"detail": {"code": "<code>", "message": "<sentence>"}}`, and a text as
+`detail` for a refusal of the sign-in. The routes exist
 only with `artifacts.preview` on; the web UI learns of them from
 [`GET /api/auth/me`](#get-apiauthme).
 
@@ -3573,7 +3576,9 @@ described one (its size, modification time, status change time, inode or
 device differ, or it changes during the read): read the bundle again. Each
 read opens the file below the workspace without following a link on any
 name, and refuses a file that is not a regular file. A file
-above the limit of one preview is 413 `too_large`. The answer has the type
+above the limit of one preview is 413 `too_large`. A file that cannot be
+opened any more is 404 `not_found`, or 422 with a code of the bundle route.
+The answer has the type
 of the description and these headers, so that it is never a page of this
 address:
 
@@ -3614,7 +3619,8 @@ sends the newer one.
 
 Errors are `{"detail": {"code": "<code>", "message": "<sentence>"}}`. The
 `message` is a sentence for a person. 400 `invalid_arguments`; 404
-`not_found` (no artifact `artifact_id` of this agent); 409 `server_missing`
+`not_found` (no artifact `artifact_id` of this agent: publish without
+`artifact_id` to make a new artifact); 409 `server_missing`
 (the catalog of the MCP gateway has no `nerve-artifacts` server for this agent),
 `server_refused` (the gateway did not let the agent use the server: the
 policy of the tenant, or no working credential) and
@@ -3632,8 +3638,51 @@ other code: a refusal of the bundle (the codes of
 `not_found` for a path that does not exist, and `changed` for a file that
 is not the described file when it is opened for the upload) or a refusal
 reason of the platform (for example
-`restricted_egress` or `limit_tenant_storage`). No answer holds an upload
-link.
+`restricted_egress` or `limit_tenant_storage`). With `version_not_pending`, the
+platform removed the version before the publish ended, and the artifact stays.
+With `limit_version_count`, the artifact takes no more versions: publish without
+`artifact_id`. No answer holds an upload link.
+
+Some errors have another `detail`. It is the list of the validation errors for
+a 422 of a body that is not JSON or does not have the fields of the request. It
+is a text for a 400 of a body that cannot be decoded, and for a refusal of the
+sign-in (401, 403 or 503).
+
+#### `GET /api/artifacts?path=<path>`
+The artifacts that this agent published with `POST /api/artifacts/publish` or
+with the tool `publish_artifact`, the last publish first. This is a list of what
+this agent published, not of what the platform still has: an artifact that was
+removed there stays in the list until the next publish of it is refused with
+`not_found`. The route exists only where `POST /api/artifacts/publish` exists.
+
+```json
+Response: { "artifacts": [{
+  "artifact_id": "7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+  "path": "decks/q3/index.html",
+  "title": "Q3 review",
+  "version": 2,
+  "viewer_url": "https://artifacts.example.test/t/<tenant>/a/7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+  "expires_at": "2026-12-25T10:00:00Z",
+  "published_at": "2026-12-11T10:00:00.123456+00:00",
+  "session_id": "3f2a9c1e"
+}] }
+```
+
+With `path` (relative to the workspace, or an absolute path below it), only the
+artifacts of that bundle. A folder and its `index.html` are the same bundle. A
+path that can have no bundle gives an empty list. To publish a new version of a
+file, take the first artifact of its path.
+
+- Each artifact has the values of its highest version. `path` is the `path` of
+  the bundle of that version (see
+  [`GET /api/preview/bundle`](#get-apipreviewbundlepathpath)), so a new version
+  from another path moves the artifact to that path.
+- `session_id` is the session in which the tool published the version, and
+  `null` for the **Publish** button. The session can be deleted.
+- An artifact past `expires_at` is not in the list: the platform does not know
+  it any more.
+- The [shares of chats](#chat-shares) are not in the list, and neither are the
+  artifacts from before Nerve kept it, until their next version.
 
 ### Chat shares
 
@@ -4339,7 +4388,9 @@ not know.
 // Task board row changed (global; session_id is null)
 { type: "task_updated", session_id: null, event: "created" | "updated" | "moved" | "done" | "commented" | "comment_deleted", task: { … }, move?: { rule, from_status } }
 
-// File modified by the agent or a sub-agent (Edit/Write/NotebookEdit succeeded)
+// File modified by the agent or a sub-agent (Edit/Write/NotebookEdit succeeded).
+// operation is "edit", "write" or "notebookedit". path is the path of the tool
+// call. A shell command that writes a file sends no event.
 { type: "file_changed", session_id: "main", path: "/home/user/project/foo.py", operation: "edit", tool_use_id: "toolu_..." }
 
 // Interactive tool waiting for user input (AskUserQuestion, ExitPlanMode,

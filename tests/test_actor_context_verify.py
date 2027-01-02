@@ -820,6 +820,7 @@ def ws_instance(tmp_path, monkeypatch, wire_identity_store):
     _external(monkeypatch)
     key_file = _vector_key_file(tmp_path)
     config = _config(tmp_path, gateway_jwks_file=str(key_file))
+    config.artifacts.preview = True  # the preview routes exist only with it
     set_config(config)
     clock = Clock(VECTORS["now"])
     monkeypatch.setattr(auth, "_actor_verifier", verifier(key_file, clock))
