@@ -1,4 +1,6 @@
-"""The written summaries of chats."""
+"""The written summaries of chats: the table (migration v090), the store, the
+module that writes them (``nerve/agent/session_summaries.py``) and the routes
+(``nerve/gateway/routes/session_summaries.py``)."""
 
 from __future__ import annotations
 
@@ -9,14 +11,17 @@ import subprocess
 import sys
 from types import SimpleNamespace
 
+import httpx
 import pytest
 import pytest_asyncio
 from anthropic.types import Usage
+from fastapi import FastAPI
 
 from nerve.agent import session_summaries as module
 from nerve.agent.session_summaries import (
     BEDROCK_MODEL_TEXT,
     INSTRUCTIONS,
+    NO_CREDENTIAL_TEXT,
     SessionSummaries,
     unavailable_reason,
 )
@@ -24,7 +29,8 @@ from nerve.agent.backends.events import TurnCompleted
 from nerve.agent.streaming import broadcaster
 from nerve.agent.summary_answer import MAX_NOTES, MAX_PARTS, MAX_WAITS, Refused, next_summary
 from nerve.agent.summary_log import Event, pieces, read_log, render
-from nerve.config import DEFAULT_SUMMARY_MODEL, NerveConfig
+from nerve.config import DEFAULT_SUMMARY_MODEL, NerveConfig, set_config
+from nerve.gateway.routes import session_summaries as routes
 from nerve.identity import Actor
 from tests import test_turn_outcomes as turns
 from tests.actor_rows import ensure_actor_row, ensure_system_principal
@@ -1219,3 +1225,294 @@ class TestAvailability:
         assert unavailable_reason(config) == BEDROCK_MODEL_TEXT
         config.agent.summary_model = f"us.anthropic.{DEFAULT_SUMMARY_MODEL}"
         assert unavailable_reason(config) is None
+
+
+@pytest_asyncio.fixture
+async def api(runs, bypass_auth, monkeypatch):
+    from nerve.gateway.auth import require_auth
+    from nerve.gateway.routes import _deps as deps_module
+
+    set_config(runs.config)
+    monkeypatch.setattr(deps_module, "_deps", deps_module.RouteDeps(engine=runs.engine, db=runs.db))
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def _through(request, call_next):  # as the gateway's token middleware
+        return await call_next(request)
+
+    app.include_router(routes.router)
+    bypass_auth(app)
+    app.dependency_overrides[require_auth] = lambda: ALICE
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://nerve-test",
+    ) as client:
+        yield SimpleNamespace(**vars(runs), client=client)
+    set_config(None)
+
+
+async def read(api, session_id: str = SID) -> dict:
+    response = await api.client.get(f"/api/sessions/{session_id}/summary")
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+@pytest.mark.asyncio
+class TestTheRead:
+    async def test_no_summary(self, api):
+        assert await read(api) == {
+            "state": "none", "available": True, "reason": None, "through": None, "updated_at": None,
+            "work": "", "now": "", "waits": [], "parts": [], "notes": [],
+        }
+        assert (await api.client.get("/api/sessions/no-such-chat/summary")).status_code == 404
+
+    async def test_a_summary(self, api):
+        value = summary(
+            waits=[wait(
+                advice={"label": "Green", "reply": "Paint it green."},
+                links=[{"url": "/plans/plan-1", "label": "plan-1"}], settled={"how": "approved", "at": None},
+            )],
+            notes=[{"id": "n1", "kind": "chose", "text": "Took oil paint.", "ref": "2:0", "checked": False}],
+        )
+        await save(api.db, value=value)
+        body = await read(api)
+        assert {name: body[name] for name in value} == value
+        assert (body["state"], body["through"], body["reason"]) == ("ready", "2:0", None)
+        assert body["updated_at"]
+
+    async def test_a_failed_run_keeps_the_old_summary(self, api):
+        await api.db.set_session_summary_error(SID, "No answer in time.")
+        assert (await read(api))["state"] == "failed"
+        await save(api.db)
+        await api.db.set_session_summary_error(SID, "No answer in time.")
+        body = await read(api)
+        assert (body["state"], body["reason"], body["work"]) == ("failed", "No answer in time.", "Paint the fence")
+
+    async def test_a_summary_of_the_first_piece_has_no_open_points(self, api):
+        await save(api.db, value=summary(waits=[wait()]), partial=True)
+        body = await read(api)
+        assert (body["now"], body["waits"], len(body["parts"])) == ("", [], 1)
+        # Without a run that goes on, the page has to say so.
+        assert (body["state"], body["reason"]) == ("failed", routes.PARTIAL_TEXT)
+        await api.db.set_session_summary_error(SID, "No answer in time.")
+        body = await read(api)
+        assert (body["state"], body["reason"]) == ("failed", f"No answer in time. {routes.PARTIAL_TEXT}")
+        api.summaries._writing.add(SID)
+        body = await read(api)
+        assert (body["state"], body["reason"]) == ("writing", None)
+
+    async def test_without_a_credential(self, api):
+        api.config.anthropic_api_key = ""
+        body = await read(api)
+        assert (body["available"], body["reason"], body["state"]) == (False, NO_CREDENTIAL_TEXT, "none")
+
+
+@pytest.mark.asyncio
+class TestTheWrite:
+    async def _write(self, api, session_id: str = SID) -> httpx.Response:
+        return await api.client.post(f"/api/sessions/{session_id}/summary")
+
+    async def test_a_run_that_a_person_starts(self, api):
+        await add_turn(api.db)
+        api.model.gate = asyncio.Event()
+        response = await self._write(api)
+        assert (response.status_code, response.json()["state"]) == (202, "writing")
+        assert (await read(api))["state"] == "writing"
+        assert (await self._write(api)).status_code == 202
+        api.model.gate.set()
+        await finish(api)
+        assert (await read(api))["state"] == "ready"
+        assert len(api.model.calls) == 1
+        assert api.model.principals == [ALICE.actor_id]
+
+    async def test_refusals(self, api):
+        assert (await self._write(api, "no-such-chat")).status_code == 404
+        api.config.anthropic_api_key = ""
+        response = await self._write(api)
+        assert (response.status_code, response.json()["detail"]) == (409, NO_CREDENTIAL_TEXT)
+        api.config.ui.experimental = False
+        response = await self._write(api)
+        assert (response.status_code, response.json()["detail"]) == (409, routes.OFF_TEXT)
+        assert api.model.calls == []
+
+    async def test_the_switch_is_read_after_the_session(self, api, monkeypatch):
+        off = NerveConfig.from_dict({"anthropic_api_key": "made-up"})
+        real = api.db.get_session
+
+        async def get_session(session_id):
+            set_config(off)
+            return await real(session_id)
+
+        monkeypatch.setattr(api.db, "get_session", get_session)
+        assert (await self._write(api)).status_code == 409
+
+
+@pytest.mark.asyncio
+class TestSettledPoints:
+    async def _read(self, api, monkeypatch, states: dict[str, str], *points: dict) -> list:
+        """Read the summary with these points, and give how each is settled after the check."""
+        asked = []
+
+        async def pull_state(url, _since):
+            asked.append(url)
+            return states.get(url)
+
+        monkeypatch.setattr(api.summaries, "pull_state", pull_state)
+        await save(api.db, value=summary(waits=list(points)))
+        assert [w["settled"] for w in (await read(api))["waits"]] == [p["settled"] for p in points]
+        async with asyncio.timeout(5):
+            while api.summaries._others:
+                await asyncio.sleep(0.005)
+        self.asked = asked
+        return [w["settled"] and w["settled"]["how"] for w in (await api.db.get_session_summary(SID))["summary"]["waits"]]
+
+    @staticmethod
+    def _links(*urls: str) -> list[dict]:
+        return [{"url": url, "label": "x"} for url in urls]
+
+    async def test_pull_requests(self, api, monkeypatch):
+        states = {PULL: "merged", GATE_PULL: "open"}
+        assert await self._read(
+            api, monkeypatch, states, wait("w1", links=self._links(PULL)), wait("w2", links=self._links(PULL, GATE_PULL)),
+            wait("w3"), wait("w4", links=self._links("https://example.com/")),
+        ) == ["merged", None, None, None]
+        assert api.sent == [
+            {"type": "session_summary_updated", "session_id": SID, "work": "Paint the fence", "waits": 3},
+        ]
+        # A second read finds nothing new, and sends nothing.
+        await read(api)
+        async with asyncio.timeout(5):
+            while api.summaries._others:
+                await asyncio.sleep(0.005)
+        assert len(api.sent) == 1
+
+    async def test_a_list_of_chats(self, api, monkeypatch):
+        asked = []
+
+        async def pull_state(url, _since):
+            asked.append(url)
+            return "merged" if url == PULL else "open"
+
+        async def look(**given):
+            routes.check_settled(
+                SimpleNamespace(db=api.db, engine=api.engine),
+                [await api.db.get_session_summary(sid) for sid in (SID, OTHER)], **given,
+            )
+            async with asyncio.timeout(5):
+                while api.summaries._others:
+                    await asyncio.sleep(0.005)
+
+        monkeypatch.setattr(api.summaries, "pull_state", pull_state)
+        routes._checked.clear()
+        await save(api.db, value=summary(waits=[wait(links=self._links(PULL))]))
+        await save(api.db, OTHER, value=summary(waits=[wait(links=self._links(GATE_PULL))]))
+        await look(at_most_every=60)
+        assert asked == [PULL, GATE_PULL]
+        assert await api.db.session_summary_heads([SID, OTHER]) == {
+            SID: {"work": "Paint the fence", "waits": 0}, OTHER: {"work": "Paint the fence", "waits": 1},
+        }
+        # Not again so soon, and never for a chat without an open point.
+        await look(at_most_every=60)
+        assert len(asked) == 2
+        await look()
+        assert asked == [PULL, GATE_PULL, GATE_PULL]
+
+    async def test_a_closed_one_counts_before_a_merged_one(self, api, monkeypatch):
+        states = {PULL: "merged", GATE_PULL: "closed"}
+        assert await self._read(api, monkeypatch, states, wait(links=self._links(PULL, GATE_PULL))) == ["closed"]
+
+    @pytest.mark.parametrize("status, how", [
+        ("pending", None), ("superseded", None), ("closed", None), ("approved", "approved"),
+        ("implementing", "approved"), ("done", "approved"), ("declined", "declined"),
+    ])
+    async def test_plans(self, api, monkeypatch, status, how):
+        async def get_plan(plan_id):
+            return {"id": plan_id, "status": status} if plan_id == "plan-0a1b2c3d" else None
+
+        monkeypatch.setattr(api.db, "get_plan", get_plan)
+        assert await self._read(
+            api, monkeypatch, {}, wait(links=self._links("/plans/plan-0a1b2c3d")),
+            wait("w2", links=self._links("/plans/plan-ffffffff")),
+        ) == [how, None]
+
+    async def test_one_chat_reads_twelve_addresses_at_most(self, api, monkeypatch):
+        urls = [f"https://github.com/example/fence/pull/{number}" for number in range(1, 15)]
+        points = [
+            wait("w1", links=self._links(*urls[:3])),
+            *(wait(f"w{number}", links=self._links(url)) for number, url in enumerate(urls[3:], 2)),
+        ]
+        found = await self._read(api, monkeypatch, dict.fromkeys(urls, "merged"), *points)
+        assert self.asked == urls[:12]
+        assert found == ["merged"] * 10 + [None] * 2
+
+    async def test_the_switch_stops_a_check(self, api, monkeypatch):
+        states = {PULL: "merged"}
+        states_of = states.get
+
+        class Off(dict):
+            def get(self, url):
+                api.config.ui.experimental = False
+                return states_of(url)
+
+        found = await self._read(
+            api, monkeypatch, Off(), wait("w1", links=self._links(PULL)), wait("w2", links=self._links(GATE_PULL)),
+        )
+        assert (self.asked, found, api.sent) == ([PULL], [None, None], [])
+
+    async def test_a_slow_check_ends(self, api, monkeypatch):
+        async def pull_state(_url, _since):
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(api.summaries, "pull_state", pull_state)
+        monkeypatch.setattr(routes, "CHECK_SECONDS", 0.05)
+        await save(api.db, value=summary(waits=[wait(links=self._links(PULL))]))
+        await read(api)
+        async with asyncio.timeout(5):
+            while api.summaries._others:
+                await asyncio.sleep(0.005)
+        assert routes._checking == set()
+
+    async def test_the_shutdown_stops_a_check(self, api, monkeypatch):
+        started = asyncio.Event()
+
+        async def pull_state(_url, _since):
+            started.set()
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(api.summaries, "pull_state", pull_state)
+        await save(api.db, value=summary(waits=[wait(links=self._links(PULL))]))
+        await read(api)
+        async with asyncio.timeout(5):
+            await started.wait()
+            await api.summaries.close()
+        assert (api.summaries._others, routes._checking) == (set(), set())
+
+    async def test_no_check_while_the_switch_is_off(self, api, monkeypatch):
+        api.config.ui.experimental = False
+        assert await self._read(api, monkeypatch, {PULL: "merged"}, wait(links=self._links(PULL))) == [None]
+        assert (self.asked, api.sent) == ([], [])
+
+    async def test_a_failed_check_leaves_the_point_open(self, api, monkeypatch):
+        async def get_plan(_plan_id):
+            raise RuntimeError("down")
+
+        monkeypatch.setattr(api.db, "get_plan", get_plan)
+        assert await self._read(api, monkeypatch, {}, wait(links=self._links("/plans/plan-0a1b2c3d"))) == [None]
+        assert (await read(api))["state"] == "ready"
+
+
+@pytest.mark.asyncio
+class TestTheSessionRows:
+    async def _rows(self, api) -> dict:
+        from nerve.gateway.routes import sessions
+
+        api.engine.has_live_background_tasks = lambda _sid: False
+        api.engine.sessions = SimpleNamespace(get_running_ids=set)
+        deps = SimpleNamespace(db=api.db, engine=api.engine)
+        rows = await sessions._decorate(deps, [{"id": SID, "metadata": "{}"}, {"id": OTHER, "metadata": "{}"}])
+        return {row["id"]: row.get("summary", "absent") for row in rows}
+
+    async def test_only_while_the_switch_is_on(self, api):
+        await save(api.db, value=summary(waits=[wait()]))
+        assert await self._rows(api) == {SID: {"work": "Paint the fence", "waits": 1}, OTHER: None}
+        api.config.ui.experimental = False
+        assert await self._rows(api) == {SID: "absent", OTHER: "absent"}
