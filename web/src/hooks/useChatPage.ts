@@ -184,6 +184,21 @@ export function useChatPage() {
     if (session) setShareTarget({ session, messageId });
   }, []);
 
+  // The chat that the address of the page names, and none once the page is closed.
+  const addressedSession = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    addressedSession.current = sessionId;
+    return () => { addressedSession.current = undefined; };
+  }, [sessionId]);
+  // Delete the open chat with the shortcut. An address that still names it
+  // then follows to the chat that is open instead. The person can have gone
+  // to another chat or page while the delete ran: that address stays.
+  const deleteOpenChat = useCallback(async (id: string) => {
+    await deleteSession(id);
+    const next = useChatStore.getState().activeSession;
+    if (next && next !== id && addressedSession.current === id) navigate(`/chat/${next}`, { replace: true });
+  }, [deleteSession, navigate]);
+
   // Chat-scoped keyboard shortcuts. Global ones (new chat, search, modal,
   // Esc cascade) live in <GlobalShortcuts /> in App.tsx.
   const chatShortcuts = useMemo<ShortcutDef[]>(() => [
@@ -248,11 +263,11 @@ export function useChatPage() {
         const id = useChatStore.getState().activeSession;
         if (!id) return;
         if (window.confirm('Delete this conversation?')) {
-          void useChatStore.getState().deleteSession(id);
+          void deleteOpenChat(id);
         }
       },
     },
-  ], [handleFork, canForkSession]);
+  ], [handleFork, canForkSession, deleteOpenChat]);
 
   useKeyboardShortcuts(chatShortcuts);
 
