@@ -72,7 +72,7 @@ describe('the Needs you group', () => {
     expect(screen.queryByRole('button', { name: 'Starred' })).toBeNull();
   });
 
-  it('gives each row a short reason', () => {
+  it('holds every kind of wait', () => {
     renderSidebar([
       session('q', {}, { questions: 1 }),
       session('a', {}, { approvals: 2 }),
@@ -82,9 +82,7 @@ describe('the Needs you group', () => {
       session('two', {}, { questions: 2, plans: 3 }),
     ]);
 
-    for (const text of ['Question', '2 approvals', 'Plan to review', 'Waiting for input', 'Review loop', '2 questions · 3 plans to review']) {
-      expect(screen.getByText(text)).toBeInTheDocument();
-    }
+    expect(groupTitles('Needs you').sort()).toEqual(['a', 'p', 'q', 'r', 'two', 'w']);
   });
 
   it('follows the live session fields over the fetched booleans', () => {
@@ -112,7 +110,7 @@ describe('the Needs you group', () => {
 describe('the status mark of a session that is blocked on you', () => {
   const loop = (status: string) => ({ review_loop: { id: 'rvl-1', status, iteration: 1, max_iterations: 3 } });
 
-  it('is a red "!" with the reason as its tooltip', () => {
+  it('is a still dot with the reason as its tooltip', () => {
     renderSidebar([
       session('turn', { awaiting_input: true, is_running: true }),
       session('asks', {}, { questions: 1 }),
@@ -132,9 +130,8 @@ describe('the status mark of a session that is blocked on you', () => {
       session('busy', { is_running: true }, { questions: 1 }),
     ]);
 
+    expect(groupTitles('Needs you').sort()).toEqual(['busy', 'plan']);
     expect(screen.queryByRole('img', { name: 'Waiting for you' })).toBeNull();
-    expect(screen.getByText('Plan to review')).toBeInTheDocument();
-    expect(screen.getByText('Question')).toBeInTheDocument();
   });
 });
 

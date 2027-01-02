@@ -107,6 +107,7 @@
    `text-on-accent` is Click UI's primary-button text colour (#1f1f1c dark /
    #ffffff light) and stays legible in both themes. Same for `bg-accent-hover`.
    `text-accent` on a page/`bg-accent/10` surface is fine as-is.
+   The primary `Button` is `bg-brand text-on-brand`: yellow in both themes.
 
    ───────────────────────────────────────────────────────────────────────────
    4. FONTS. Inter (sans) and Inconsolata (mono) are self-hosted via
@@ -151,6 +152,9 @@
   --color-accent-muted: var(--theme-accent-muted);
   --color-accent-text: var(--theme-accent-text);
   --color-on-accent: var(--theme-on-accent);
+  /* Brand — ClickHouse yellow with dark text on it, the same in both themes */
+  --color-brand: var(--palette-brand-300);
+  --color-on-brand: var(--palette-neutral-750);
   /* Links */
   --color-link: var(--theme-link);
   --color-link-hover: var(--theme-link-hover);

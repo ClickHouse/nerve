@@ -32,7 +32,7 @@ import type { ReactNode } from 'react';
  * takes a `TextField`, and `actions` takes `Button`/`IconButton` — the
  * primitives beside this file.
  */
-export function PageHeader({ leading, icon, title, titleAs: Title = 'h1', filters, search, actions }: {
+export function PageHeader({ leading, title, titleAs: Title = 'h1', filters, search, actions }: {
   /**
    * Sits ahead of the icon. For pages whose side pane collapses into a
    * drawer on mobile, this is where its toggle goes — mirroring the chat
@@ -53,19 +53,17 @@ export function PageHeader({ leading, icon, title, titleAs: Title = 'h1', filter
   actions?: ReactNode;
 }) {
   return (
-    <div className="border-b border-border-subtle bg-bg shrink-0 px-4 lg:px-6 py-2.5 lg:py-3
+    <div className="border-b border-border-subtle bg-bg shrink-0 box-border px-4 lg:px-6 py-2.5 lg:py-0 lg:h-12
       flex flex-wrap lg:flex-nowrap items-center gap-x-4 gap-y-2">
       {/* Row one below `lg`: the title, with the page's primary buttons pinned
           opposite it. `w-full` is what guarantees the filters and search a line
           of their own — leaving that to the other items overflowing the line is
           how the break silently collapsed on the page with no visible actions.
-          With an icon, desktop keeps the 16px icon-to-title gap and the 24px
-          run-out to the filters that the per-page headers already had. */}
-      <div className={`flex items-center gap-2 min-w-0 w-full lg:w-auto lg:flex-none
-        ${icon ? 'lg:gap-4 lg:mr-2' : ''}`}>
+          Titles carry no icon: the label alone identifies the page, matching
+          the rest of the app's chrome. */}
+      <div className="flex items-center gap-2 min-w-0 w-full lg:w-auto lg:flex-none lg:mr-2">
         {leading}
-        {icon}
-        <Title className="text-lg font-semibold truncate">{title}</Title>
+        <Title className="text-sm font-medium truncate">{title}</Title>
         {actions && (
           <div className="ml-auto flex shrink-0 items-center gap-2 lg:hidden">{actions}</div>
         )}

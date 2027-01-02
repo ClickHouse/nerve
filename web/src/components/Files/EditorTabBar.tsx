@@ -16,7 +16,7 @@ export function EditorTabBar({ files, activePath, onSelect, onClose }: {
   if (files.length === 0) return null;
 
   return (
-    <div className="flex border-b border-border-subtle bg-surface overflow-x-auto">
+    <div className="flex h-12 box-border border-b border-border-subtle bg-surface overflow-x-auto">
       {files.map(f => (
         <div
           key={f.path}

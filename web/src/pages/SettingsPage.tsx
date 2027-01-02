@@ -2,12 +2,14 @@ import type { ComponentType } from 'react';
 import { Link, Navigate, useParams } from 'react-router-dom';
 import { useIsMobile } from '../hooks/useMediaQuery';
 import { NotificationsSection } from '../components/Settings/NotificationsSection';
+import { AppearanceSection } from '../components/Settings/AppearanceSection';
 import { SETTINGS_SECTIONS, type SettingsSection } from '../components/Settings/sections';
 import { PageHeader } from '../components/ui';
 import { ArrowLeft, ChevronRight, Compass, RotateCcw, Settings } from '../components/ui/icons';
 import { useTourStore } from '../stores/tourStore';
 
 const SECTION_BODIES: Record<string, ComponentType> = {
+  appearance: AppearanceSection,
   notifications: NotificationsSection,
 };
 

@@ -2,9 +2,9 @@ import { useEffect, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useAuthStore } from '../../stores/authStore';
 import { useNotificationStore } from '../../stores/notificationStore';
-import { ws } from '../../api/websocket';
 import { api } from '../../api/client';
 import { useHostedStore } from '../../api/hosted';
+import { useOffline } from '../../hooks/useOffline';
 import { Drawer, IconButton } from '../ui';
 import { MoreHorizontal, LogOut, Settings, X } from '../ui/icons';
 import { useSetupStore } from '../../stores/setupStore';
@@ -34,6 +34,7 @@ export function BottomNav() {
   // Subscribed, like NavRail: the Setup entry has to appear when the
   // checklist read answers, without waiting for another re-render.
   const setupKnown = useSetupStore(s => s.state !== null);
+  const offline = useOffline();
   const [moreOpen, setMoreOpen] = useState(false);
 
   useEffect(() => {
@@ -128,8 +129,8 @@ export function BottomNav() {
           <span className="text-sm font-medium">More</span>
           <div className="flex items-center gap-3">
             <span
-              className={`h-2 w-2 rounded-full ${ws.connected ? 'bg-success' : 'bg-error'}`}
-              title={ws.connected ? 'Connected' : 'Disconnected'}
+              className={`h-2 w-2 rounded-full ${offline ? 'bg-error' : 'bg-success'}`}
+              title={offline ? 'Disconnected' : 'Connected'}
             />
             <ThemeToggle />
             {/* Escape closes it too, but only this is discoverable. */}

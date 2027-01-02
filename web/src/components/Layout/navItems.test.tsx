@@ -13,7 +13,7 @@ vi.mock('../../api/client', () => ({
   clearToken: vi.fn(),
   setUnauthorizedHandler: vi.fn(),
 }));
-vi.mock('../../api/websocket', () => ({ ws: { connected: false } }));
+vi.mock('../../api/websocket', () => ({ RECONNECT_DELAY_MS: 3_000, ws: { connected: false, onConnectionChange: () => () => {} } }));
 
 const { NavRail } = await import('./NavRail');
 const { BottomNav } = await import('./BottomNav');
@@ -150,12 +150,12 @@ describe('the Setup entry', () => {
 });
 
 describe('the phone bottom bar', () => {
-  it('holds Inbox, Chat, Tasks, Notifs and More, in this order', async () => {
+  it('holds Inbox, Chat, Tasks, Notifications and More, in this order', async () => {
     await renderNav('bottom');
 
     const bar = screen.getByRole('navigation', { name: 'Main' });
     expect(within(bar).getAllByRole('button').map(b => b.textContent))
-      .toEqual(['Inbox', 'Chat', 'Tasks', 'Notifs', 'More']);
+      .toEqual(['Inbox', 'Chat', 'Tasks', 'Notifications', 'More']);
     await userEvent.click(within(bar).getByRole('button', { name: 'Inbox' }));
     expect(location()).toHaveTextContent('/inbox');
   });
@@ -167,13 +167,13 @@ describe('the phone bottom bar', () => {
     expect(location()).toHaveTextContent('/plans');
   });
 
-  it('keeps the pending count on Notifs', async () => {
+  it('keeps the pending count on Notifications', async () => {
     vi.mocked(api.listNotifications).mockResolvedValueOnce({ notifications: [], pending_count: 3 } as never);
 
     await renderNav('bottom');
 
-    expect(within(screen.getByRole('navigation', { name: 'Main' })).getByRole('button', { name: /^Notifs/ }))
-      .toHaveTextContent('Notifs3');
+    expect(within(screen.getByRole('navigation', { name: 'Main' })).getByRole('button', { name: /^Notifications/ }))
+      .toHaveTextContent('Notifications3');
   });
 
   it('is not in the desktop nav rail', async () => {

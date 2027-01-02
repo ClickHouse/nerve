@@ -436,11 +436,13 @@ function ChatPageView() {
           className="flex-1 flex flex-col min-w-0"
           inert={panelCoversColumn ? true : undefined}
         >
-          {/* Header */}
-          <div className="border-b border-border-subtle px-3 md:px-5 py-2.5 flex items-center justify-between gap-2 bg-bg shrink-0">
+          {/* Header — fixed 48px so its bottom border lines up with the
+              session list's search header (SessionSidebar) and matches the
+              PageHeader bar on every other page. */}
+          <div className="h-12 box-border border-b border-border-subtle px-4 lg:px-6 flex items-center justify-between gap-2 bg-bg shrink-0">
             <div className="flex items-center gap-2 min-w-0">
               <PaneToggle open={sessionListOpen} onToggle={toggleSessionList} label="sidebar" />
-              <span className="font-medium text-base truncate">
+              <span className="font-medium text-sm truncate">
                 {sessionMissing
                   ? 'Session not found'
                   : virtualSession?.id === activeSession

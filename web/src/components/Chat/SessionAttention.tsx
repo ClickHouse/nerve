@@ -1,31 +1,15 @@
 import type { Session } from '../../types/chat';
 import { ATTENTION_TONE, attentionReasons, needsYouLabel } from '../../utils/sessionAttention';
 
-/**
- * Second line of a session row: why the session needs the user. One step
- * larger in the page layout of the session list (`data-layout="page"`).
- */
-export function AttentionReason({ session }: { session: Session }) {
-  const text = attentionReasons(session).join(' · ');
-  if (!text) return null;
-  return (
-    <div className={`truncate text-2xs in-data-[layout=page]:text-xs leading-tight mt-0.5 ${ATTENTION_TONE}`} title={text}>
-      {text}
-    </div>
-  );
-}
-
-/** Status mark of a session that is blocked on the user: a red "!", no pulse. */
+/** Status mark of a session that is blocked on the user: a dot in the colour of the Needs you group, no pulse. */
 export function WaitingMark({ session }: { session: Session }) {
   return (
     <span
       role="img"
       aria-label="Waiting for you"
       title={attentionReasons(session).join(' · ')}
-      className="inline-flex w-2 shrink-0 justify-center text-sm font-extrabold leading-none text-error"
-    >
-      !
-    </span>
+      className="inline-flex h-2 w-2 shrink-0 rounded-full bg-warning"
+    />
   );
 }
 

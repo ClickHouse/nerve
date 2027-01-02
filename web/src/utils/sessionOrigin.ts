@@ -4,7 +4,7 @@ import {
 } from '../components/ui/icons';
 import type { Session, SessionTrigger } from '../types/chat';
 
-/** The leading icon of a session row and its colour classes. */
+/** The icon of a session's origin and its colour classes. */
 export interface OriginIcon {
   icon: Icon;
   tone: string;

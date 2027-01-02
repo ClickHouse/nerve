@@ -9,7 +9,7 @@ import { Button } from '../ui';
 const SKIP_NOTICE_MS = 8000;
 
 /** The place of `SetupBanner`, which never shows at the same time. */
-const BOX_CLASS = 'fixed bottom-4 left-[4.5rem] z-40 rounded-xl border border-text-faint/40 bg-surface-raised p-4 text-sm shadow-xl w-[216px]';
+const BOX_CLASS = 'fixed bottom-4 left-[calc(var(--nav-rail-width)+1rem)] z-40 rounded-xl border border-text-faint/40 bg-surface-raised p-4 text-sm shadow-xl w-[216px]';
 
 /**
  * Offers the tour to a person who has not seen it on this agent, when the

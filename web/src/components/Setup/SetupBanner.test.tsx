@@ -98,12 +98,12 @@ describe('SetupBanner', () => {
   it('sits clear of the nav rail on a desktop and under the header on a phone', () => {
     // Position is a layout fact that only the class can express; jsdom drops
     // the `env()` safe-area inline styles, so the anchor class is the signal.
-    // Desktop: bottom-left, but offset past the 56 px rail whose bottom holds
-    // the theme toggle and Logout — never `left-4`, which lies on top of them.
+    // Desktop: bottom-left, but offset past the rail, whose bottom holds
+    // Settings and Logout — never `left-4`, which lies on top of them.
     const { unmount } = renderAt();
     const desktop = screen.getByRole('status').parentElement!;
     expect(desktop.className).toMatch(/\bbottom-4\b/);
-    expect(desktop.className).toMatch(/\bleft-\[4\.5rem\]/);
+    expect(desktop.className).toMatch(/\bleft-\[calc\(var\(--nav-rail-width\)\+1rem\)\]/);
     expect(desktop.className).not.toMatch(/\bleft-4\b/);
     unmount();
 

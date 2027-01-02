@@ -182,7 +182,7 @@ export function SkillDetailPage() {
           {showsReleasePanel(selectedSkill) && <LibraryReleasePanel skill={selectedSkill} />}
           {/* Stats */}
           <div className="p-4 border-b border-border">
-            <h3 className="text-xs font-medium text-text-muted mb-3">Usage Statistics</h3>
+            <h3 className="text-xs font-medium text-text-muted mb-3">Usage statistics</h3>
             <div className="space-y-2">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-1 text-xs text-text-muted">
@@ -196,7 +196,7 @@ export function SkillDetailPage() {
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-1 text-xs text-text-muted">
                       <CheckCircle size={10} />
-                      <span>Success Rate</span>
+                      <span>Success rate</span>
                     </div>
                     <span className={`text-xs font-mono ${successRate >= 90 ? 'text-hue-emerald' : 'text-hue-amber'}`}>
                       {successRate}%
@@ -209,14 +209,14 @@ export function SkillDetailPage() {
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-1 text-xs text-text-muted">
                     <Clock size={10} />
-                    <span>Avg Duration</span>
+                    <span>Avg duration</span>
                   </div>
                   <span className="text-xs text-text font-mono">{stats.avg_duration_ms}ms</span>
                 </div>
               )}
               {stats.last_used && (
                 <div className="flex items-center justify-between">
-                  <span className="text-xs text-text-muted">Last Used</span>
+                  <span className="text-xs text-text-muted">Last used</span>
                   <span className="text-xs text-text">{new Date(stats.last_used).toLocaleString()}</span>
                 </div>
               )}
@@ -228,20 +228,20 @@ export function SkillDetailPage() {
             <h3 className="text-xs font-medium text-text-muted mb-3">Metadata</h3>
             <div className="space-y-2 text-xs">
               <div className="flex justify-between">
-                <span className="text-text-dim">User Invocable</span>
+                <span className="text-text-dim">User invocable</span>
                 <span className={selectedSkill.user_invocable ? 'text-hue-emerald' : 'text-text-dim'}>
                   {selectedSkill.user_invocable ? 'Yes' : 'No'}
                 </span>
               </div>
               <div className="flex justify-between">
-                <span className="text-text-dim">Model Invocable</span>
+                <span className="text-text-dim">Model invocable</span>
                 <span className={selectedSkill.model_invocable ? 'text-hue-emerald' : 'text-text-dim'}>
                   {selectedSkill.model_invocable ? 'Yes' : 'No'}
                 </span>
               </div>
               {selectedSkill.allowed_tools && (
                 <div>
-                  <span className="text-text-dim">Allowed Tools</span>
+                  <span className="text-text-dim">Allowed tools</span>
                   <div className="flex flex-wrap gap-1 mt-1">
                     {selectedSkill.allowed_tools.map(t => (
                       <Badge key={t}>{t}</Badge>
@@ -267,7 +267,7 @@ export function SkillDetailPage() {
           {/* Recent Usage */}
           {selectedSkill.recent_usage.length > 0 && (
             <div className="p-4">
-              <h3 className="text-xs font-medium text-text-muted mb-2">Recent Usage</h3>
+              <h3 className="text-xs font-medium text-text-muted mb-2">Recent usage</h3>
               <div className="space-y-2">
                 {selectedSkill.recent_usage.map(u => (
                   <div key={u.id} className="flex items-center justify-between text-2xs">
@@ -295,7 +295,7 @@ export function SkillDetailPage() {
       <Modal
         open={showDeleteConfirm}
         onClose={() => setShowDeleteConfirm(false)}
-        title="Delete Skill"
+        title="Delete skill"
         size="sm"
         footer={
           <>

@@ -1,6 +1,6 @@
 import { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Plus, X, MessageSquare, ChevronRight, ChevronDown, Bot, Loader2, Search, MoreHorizontal, Star, StarFilled, Pencil, Trash2, Archive, ArchiveRestore, Repeat, Unlink, GitBranch, Sparkles } from '../ui/icons';
+import { Plus, X, ChevronRight, ChevronDown, Loader2, MoreHorizontal, Star, StarFilled, Pencil, Trash2, Archive, ArchiveRestore, Unlink, GitBranch, Sparkles } from '../ui/icons';
 import { Button, IconButton, TextField } from '../ui';
 import type { Session, AgentStatus } from '../../types/chat';
 import { groupByDate, parseTimestamp, loadCollapsedGroups, saveCollapsedGroups, loadExpandedParents, saveExpandedParents } from '../../utils/dateGroups';
@@ -9,13 +9,12 @@ import { backendCanFork, hasUnsentDraft, useChatStore } from '../../stores/chatS
 import { useVisibleActorIds } from '../../stores/actorStore';
 import { useAuthStore } from '../../stores/authStore';
 import { SessionCreatorMarker } from './ActorLabel';
-import { SessionOriginIcon } from './SessionOrigin';
 import { useActorAttributionLabel } from '../../hooks/useActorAttribution';
 import { useModalSurface } from '../../hooks/useModalSurface';
 import { safeAreaInsets } from '../../utils/safeArea';
 import { forkChat } from '../../utils/forkChat';
 import { ATTENTION_TONE, blockedOnYou, needsYou } from '../../utils/sessionAttention';
-import { AttentionReason, SessionListSummary, WaitingMark } from './SessionAttention';
+import { SessionListSummary, WaitingMark } from './SessionAttention';
 import { CronSection } from './CronSection';
 
 /** Strip leading '#' and 'Implement: ' prefixes from generated titles. */
@@ -106,14 +105,6 @@ export function SessionSidebar({ sessions, activeSession, agentStatus, onCreate,
   const [dragOverId, setDragOverId] = useState<string | null>(null);
   const [rootDropActive, setRootDropActive] = useState(false);
   const [localQuery, setLocalQuery] = useState('');
-  const [searchHovered, setSearchHovered] = useState(false);
-  const [searchFocused, setSearchFocused] = useState(false);
-  const [searchMounted, setSearchMounted] = useState(false);
-  const [searchVisible, setSearchVisible] = useState(false);
-  // Programmatic mount trigger — set true when something (e.g. Cmd+K) wants
-  // the search input visible without a mouse hover or focus event.
-  const [searchPinned, setSearchPinned] = useState(false);
-  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -196,62 +187,16 @@ export function SessionSidebar({ sessions, activeSession, agentStatus, onCreate,
   }, [sidebarWidth, setSidebarWidth]);
 
   const isSearching = localQuery.trim().length > 0;
-  const shouldShowSearch = searchHovered || searchFocused || isSearching || searchPinned;
 
-  // Mount/unmount the search input with a fade transition (200ms).
+  // The search field is a fixed, always-visible part of the header now, so
+  // there is no hover/mount/fade machinery. An external "focus the search"
+  // request (e.g. Cmd+K bumps searchFocusNonce) just moves focus into it.
   useEffect(() => {
-    if (shouldShowSearch) {
-      if (closeTimerRef.current) {
-        clearTimeout(closeTimerRef.current);
-        closeTimerRef.current = null;
-      }
-      setSearchMounted(true);
-    } else if (searchMounted) {
-      setSearchVisible(false);
-      closeTimerRef.current = setTimeout(() => {
-        setSearchMounted(false);
-        closeTimerRef.current = null;
-      }, 200);
+    if (searchFocusNonce > 0) {
+      inputRef.current?.focus();
+      inputRef.current?.select();
     }
-  }, [shouldShowSearch, searchMounted]);
-
-  // After mount, flip to visible on next frame so the CSS transition runs.
-  useEffect(() => {
-    if (searchMounted && !searchVisible) {
-      const id = requestAnimationFrame(() => setSearchVisible(true));
-      return () => cancelAnimationFrame(id);
-    }
-  }, [searchMounted, searchVisible]);
-
-  // External "focus the search" request (e.g. Cmd+K). Pin the input so it
-  // mounts; the focus effect below takes over once it's in the DOM.
-  useEffect(() => {
-    if (searchFocusNonce > 0) setSearchPinned(true);
   }, [searchFocusNonce]);
-
-  // Once the pinned input is in the DOM, focus + select it. We focus as soon
-  // as it's mounted (not after the fade-in) so the browser's focus event
-  // races less; the CSS transition still runs for the visual fade.
-  useEffect(() => {
-    if (searchPinned && searchMounted && inputRef.current) {
-      inputRef.current.focus();
-      inputRef.current.select();
-    }
-  }, [searchPinned, searchMounted]);
-
-  // Release the pin only after onFocus has confirmed the focus landed —
-  // dropping it earlier risks a brief render with pinned=false AND
-  // focused=false, which collapses shouldShowSearch and fades the input out.
-  useEffect(() => {
-    if (searchPinned && searchFocused) setSearchPinned(false);
-  }, [searchPinned, searchFocused]);
-
-  // Clean up pending close timer on unmount.
-  useEffect(() => {
-    return () => {
-      if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
-    };
-  }, []);
 
   // Debounced search
   const handleSearchChange = useCallback((value: string) => {
@@ -553,65 +498,39 @@ export function SessionSidebar({ sessions, activeSession, agentStatus, onCreate,
         </div>
       )}
 
-      {/* Search + New chat */}
-      <div className="px-2 py-1.5 border-b border-border-subtle">
-        <div className="relative h-7">
-          {/* Search pill (always visible, hover-zone trigger) */}
-          <Button
-            variant="pill"
-            size="xs"
-            onMouseEnter={() => setSearchHovered(true)}
-            onMouseLeave={() => setSearchHovered(false)}
-            className="absolute left-0 top-1/2 -translate-y-1/2 h-6 pl-1.5 pr-2.5 z-10 border-border-subtle hover:bg-surface-hover"
-          >
-            <Search size={11} className="pointer-events-none" />
-            <span>Search sessions</span>
-          </Button>
-
-          {/* New chat pill (hidden under input when open) */}
-          <Button
-            variant="pill"
-            size="xs"
-            onClick={() => { onCreate(); handleSelect?.(); }}
-            title="New chat"
-            className="absolute right-0 top-1/2 -translate-y-1/2 h-6 pl-1.5 pr-2.5 border-border-subtle hover:bg-surface-hover"
-          >
-            <Plus size={11} />
-            <span>New chat</span>
-          </Button>
-
-          {searchMounted && (
-            <>
-              <TextField
-                id="nerve-sidebar-search"
-                fieldSize="sm"
-                ref={inputRef}
-                value={localQuery}
-                onChange={e => handleSearchChange(e.target.value)}
-                onFocus={() => setSearchFocused(true)}
-                onBlur={() => setSearchFocused(false)}
-                onMouseEnter={() => setSearchHovered(true)}
-                onMouseLeave={() => setSearchHovered(false)}
-                placeholder="Search sessions..."
-                className={`absolute inset-0 h-full pl-7 pr-7 z-20 transition-all duration-200 ease-out ${
-                  searchVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
-                }`}
-              />
-              {isSearching && (
-                <IconButton
-                  label="Clear the search"
-                  size="xs"
-                  onClick={() => { setLocalQuery(''); clearSearch(); }}
-                  className={`absolute right-1.5 top-1/2 -translate-y-1/2 z-30 transition-opacity duration-200 ${
-                    searchVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
-                  }`}
-                >
-                  <X size={12} />
-                </IconButton>
-              )}
-            </>
+      {/* Search + New chat. Height matches the chat header on the right
+          (ChatPage) so their bottom borders line up. */}
+      <div className="h-12 box-border px-2 flex items-center gap-2 border-b border-border-subtle">
+        <div className="relative flex-1 min-w-0">
+          <TextField
+            id="nerve-sidebar-search"
+            fieldSize="sm"
+            ref={inputRef}
+            value={localQuery}
+            onChange={e => handleSearchChange(e.target.value)}
+            placeholder="Search sessions"
+            className={`h-7 ${isSearching ? 'pr-8' : ''}`}
+          />
+          {isSearching && (
+            <IconButton
+              label="Clear the search"
+              size="xs"
+              onClick={() => { setLocalQuery(''); clearSearch(); }}
+              className="absolute right-1 top-1/2 -translate-y-1/2 z-10"
+            >
+              <X size={12} />
+            </IconButton>
           )}
         </div>
+        <Button
+          variant="primary"
+          size="sm"
+          onClick={() => { onCreate(); handleSelect?.(); }}
+          title="New chat"
+          className="shrink-0 whitespace-nowrap"
+        >
+          <Plus size={14} /> New chat
+        </Button>
       </div>
 
       {/* overflow-x-hidden: this list only ever scrolls vertically. Rows
@@ -674,9 +593,8 @@ export function SessionSidebar({ sessions, activeSession, agentStatus, onCreate,
                   }`}
               >
                 <ExpandSlot />
-                <MessageSquare size={13} className="shrink-0 opacity-50" />
                 <div className="flex-1 min-w-0">
-                  <div className="truncate text-xs in-data-[layout=page]:text-sm leading-tight italic">New chat</div>
+                  <div className="truncate text-sm leading-tight italic">New chat</div>
                 </div>
                 {virtualSession.id === activeSession && activeIsRunning && (
                   <Loader2 size={12} className="shrink-0 text-accent animate-spin" />
@@ -797,8 +715,7 @@ export function SessionSidebar({ sessions, activeSession, agentStatus, onCreate,
                     ? <ChevronDown size={10} className="text-text-faint" />
                     : <ChevronRight size={10} className="text-text-faint" />
                   }
-                  <Bot size={10} className="text-text-faint" />
-                  <span className="text-2xs uppercase tracking-wider text-text-faint font-medium">
+                  <span className="text-xs text-text-faint font-medium">
                     System chats ({systemCount})
                   </span>
                 </Button>
@@ -819,14 +736,13 @@ export function SessionSidebar({ sessions, activeSession, agentStatus, onCreate,
                         key={s.id}
                         to={`/chat/${s.id}`}
                         onClick={handleSelect}
-                        className={`group flex items-center gap-2 px-3 py-1.5 in-data-[layout=page]:py-3 mx-1 rounded-md cursor-pointer text-xs in-data-[layout=page]:text-sm leading-tight transition-colors no-underline
+                        className={`group flex items-center gap-2 px-3 py-1.5 in-data-[layout=page]:py-3 mx-1 rounded-md cursor-pointer text-sm leading-tight transition-colors no-underline
                           ${s.id === activeSession
                             ? 'bg-accent/10 text-text-muted'
                             : 'text-text-faint hover:bg-surface-raised hover:text-text-muted'
                           }`}
                       >
                         <ExpandSlot />
-                        <SessionOriginIcon session={s} />
                         <div className="flex-1 min-w-0">
                           <div className="truncate">{cleanTitle(s)}</div>
                         </div>
@@ -863,8 +779,7 @@ export function SessionSidebar({ sessions, activeSession, agentStatus, onCreate,
                     ? <ChevronDown size={10} className="text-text-faint" />
                     : <ChevronRight size={10} className="text-text-faint" />
                   }
-                  <Archive size={10} className="text-text-faint" />
-                  <span className="text-2xs uppercase tracking-wider text-text-faint font-medium">
+                  <span className="text-xs text-text-faint font-medium">
                     Archived ({archivedCount})
                   </span>
                 </Button>
@@ -952,9 +867,9 @@ function GroupHeader({ label, count, collapsed, tone, onToggle }: {
         ? <ChevronRight size={10} className="shrink-0 text-text-faint" />
         : <ChevronDown size={10} className="shrink-0 text-text-faint" />
       }
-      <span className={`text-2xs in-data-[layout=page]:text-xs font-medium ${tone ?? 'text-text-faint'}`}>{label}</span>
+      <span className={`text-xs font-medium ${tone ?? 'text-text-faint'}`}>{label}</span>
       {collapsed && count > 0 && (
-        <span className="text-2xs text-text-faint tabular-nums">{count}</span>
+        <span className="text-xs text-text-faint tabular-nums">{count}</span>
       )}
     </Button>
   );
@@ -965,18 +880,6 @@ function GroupHeader({ label, count, collapsed, tone, onToggle }: {
 function ExpandSlot() {
   return <span aria-hidden="true" className="shrink-0 -ml-0.5 -mr-1 w-[17px]" />;
 }
-
-/** Sidebar icon tint for review-loop observer sessions, by loop status. */
-function reviewLoopIconTone(status: string): string {
-  switch (status) {
-    case 'passed': return 'text-success/80';
-    case 'awaiting_user': return 'text-warning/90';
-    case 'failed':
-    case 'killed': return 'text-error/70';
-    default: return 'text-success/80';  // pending / implementing / verifying
-  }
-}
-
 
 /** "1 agent running", "3 agents running". */
 function agentsRunning(agents: number): string {
@@ -1059,8 +962,8 @@ function StatusIndicator({ session, isActive, isRunning }: {
   isRunning: boolean;
 }) {
   // Blocked on the user (a question, an approval, a review loop on a
-  // decision): a red "!" in place of the dot. A running turn keeps its dot,
-  // except when the turn itself waits (AskUserQuestion / plan mode).
+  // decision): a still dot. A running turn keeps its own mark, except when
+  // the turn itself waits (AskUserQuestion / plan mode).
   if (session.awaiting_input || (!isRunning && blockedOnYou(session))) {
     return <WaitingMark session={session} />;
   }
@@ -1279,7 +1182,6 @@ function SessionItem({ session, isActive, isRunning, onDelete, onRename, onToggl
         className="flex items-center gap-2 px-3 py-1.5 mx-1 rounded-md bg-surface-raised"
       >
         <ExpandSlot />
-        <MessageSquare size={13} className="shrink-0 opacity-50" />
         <TextField
           bare
           fullWidth={false}
@@ -1339,13 +1241,8 @@ function SessionItem({ session, isActive, isRunning, onDelete, onRename, onToggl
           {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
         </button>
       ) : <ExpandSlot />}
-      <SessionOriginIcon session={session} />
-      {session.review_loop && (
-        <Repeat size={13} className={`shrink-0 ${reviewLoopIconTone(session.review_loop.status)}`} />
-      )}
       <div className="flex-1 min-w-0">
-        <div className={`truncate text-xs in-data-[layout=page]:text-sm leading-tight${isUnread ? ' font-semibold text-text' : ''}`}>{cleanTitle(session)}</div>
-        <AttentionReason session={session} />
+        <div className={`truncate text-sm leading-tight${isUnread ? ' font-medium text-text' : ''}`}>{cleanTitle(session)}</div>
       </div>
 
       {session.created_by_actor_id && namedCreators?.has(session.created_by_actor_id) && (
@@ -1355,7 +1252,7 @@ function SessionItem({ session, isActive, isRunning, onDelete, onRename, onToggl
       {/* Collapsed parent: badge the hidden direct-child count (mirrors GroupHeader). */}
       {hasChildren && !expanded && childCount > 0 && (
         <span
-          className="shrink-0 text-2xs text-text-faint tabular-nums"
+          className="shrink-0 text-xs text-text-faint tabular-nums"
           title={`${childCount} nested session${childCount !== 1 ? 's' : ''}`}
         >
           {childCount}
@@ -1381,7 +1278,7 @@ function SessionItem({ session, isActive, isRunning, onDelete, onRename, onToggl
 
       {/* Date label in search results */}
       {showDate && !isRunning && (
-        <span className="shrink-0 text-2xs text-text-faint tabular-nums">
+        <span className="shrink-0 text-xs text-text-faint tabular-nums">
           {formatShortDate(session.updated_at)}
         </span>
       )}
@@ -1400,8 +1297,8 @@ function SessionItem({ session, isActive, isRunning, onDelete, onRename, onToggl
           // (a 13px star swapping to 14px dots used to shift the whole list).
           className={`h-[18px] w-[18px] grid place-items-center cursor-pointer transition-opacity ${
             session.starred
-              ? 'text-hue-yellow opacity-100 [&>*:first-child]:block [&>*:last-child]:hidden hover:[&>*:first-child]:hidden hover:[&>*:last-child]:block hover:text-text-muted'
-              : 'text-border-subtle opacity-0 group-hover:opacity-100 hover:text-text-muted'
+              ? 'text-hue-yellow opacity-100 [&>*:first-child]:block [&>*:last-child]:hidden hover:[&>*:first-child]:hidden hover:[&>*:last-child]:block hover:text-text'
+              : 'text-text-muted opacity-0 group-hover:opacity-100 hover:text-text'
           }`}
         >
           {session.starred ? (

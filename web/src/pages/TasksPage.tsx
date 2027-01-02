@@ -212,7 +212,7 @@ export function TasksPage() {
             </Button>
             <Button
               variant="primary"
-              size="md"
+              size="sm"
               onClick={() => setShowCreateDialog(true)}
               data-tour="new-task"
               // The label collapses to an icon on narrow screens, so the
@@ -222,7 +222,7 @@ export function TasksPage() {
               aria-label="New task"
               className="whitespace-nowrap"
             >
-              <Plus size={14} /> <span className="hidden sm:inline">New Task</span>
+              <Plus size={14} /> <span className="hidden sm:inline">New task</span>
             </Button>
           </>
         }

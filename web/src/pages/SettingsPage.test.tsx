@@ -36,11 +36,11 @@ const location = () => screen.getByRole('status', { name: 'Location' });
 describe('SettingsPage on a desktop', () => {
   it('opens the first section, beside the section list', () => {
     renderAt('/settings');
-    expect(location()).toHaveTextContent('/settings/notifications');
+    expect(location()).toHaveTextContent('/settings/appearance');
     const nav = screen.getByRole('navigation', { name: 'Settings sections' });
-    expect(screen.getByRole('link', { name: /Notifications/ })).toHaveAttribute('aria-current', 'page');
+    expect(screen.getByRole('link', { name: /Appearance/ })).toHaveAttribute('aria-current', 'page');
     expect(nav).toContainElement(screen.getByRole('link', { name: 'Run setup again' }));
-    expect(screen.getByRole('heading', { name: 'Notifications' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Appearance' })).toBeInTheDocument();
   });
 
   it('starts the tour again', async () => {
@@ -52,7 +52,7 @@ describe('SettingsPage on a desktop', () => {
 
   it('goes back to the list for a section that does not exist', () => {
     renderAt('/settings/nothing');
-    expect(location()).toHaveTextContent('/settings/notifications');
+    expect(location()).toHaveTextContent('/settings/appearance');
   });
 });
 
