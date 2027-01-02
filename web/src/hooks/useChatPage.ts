@@ -346,7 +346,10 @@ export function useChatPage() {
   const setSessionLangfuseTrace = useChatStore(s => s.setSessionLangfuseTrace);
 
   useEffect(() => {
+    let left = false;
     loadSessions().then(() => {
+      // The person is at another address by now, and that one opens its own chat.
+      if (left) return;
       if (sessionId) {
         // URL has explicit session — switch to it
         if (sessionId !== activeSession || messages.length === 0) {
@@ -370,6 +373,7 @@ export function useChatPage() {
         // Otherwise, the server's session_switched WS message will set it
       }
     });
+    return () => { left = true; };
   }, [sessionId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const statusLabel = agentStatus.state === 'tool'

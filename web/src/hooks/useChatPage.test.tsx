@@ -167,6 +167,24 @@ describe('the address and the chat', () => {
     expect(useChatStore.getState().mobileSidebarOpen).toBe(false);
   });
 
+  it('stays with the last address when the list of an earlier one comes late', async () => {
+    const { page } = await open('/chat/c3d4e5f6');
+    const list = vi.mocked(mocks.calls.listSessions as () => Promise<object>);
+    const answer = await list();
+    let late!: () => void;
+    list.mockImplementationOnce(() => new Promise(resolve => { late = () => resolve(answer); }));
+
+    fireEvent.click(screen.getByText('older'));
+    goBack();
+    await settled();
+    expect(page().activeSession).toBe('c3d4e5f6');
+
+    await act(async () => { late(); });
+    await settled();
+    expect(address()).toBe('/chat/c3d4e5f6');
+    expect(page().activeSession).toBe('c3d4e5f6');
+  });
+
   it('closes the drawer when the page leaves the phone layout', async () => {
     let phone = true;
     let changed = () => {};
