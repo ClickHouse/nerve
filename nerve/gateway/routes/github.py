@@ -228,12 +228,20 @@ async def _read_pull(url: str, owner: str, repo: str, number: str) -> dict[str, 
     return {"url": url, "pull": _summary(owner, repo, data), "error": None}
 
 
-async def _cached_pull(url: str, match: re.Match[str]) -> dict[str, Any]:
+def _is_merged(task: asyncio.Task[dict[str, Any]]) -> bool:
+    """Whether a read has found a merged pull request, which stays merged."""
+    if not task.done() or task.cancelled():
+        return False
+    pull = task.result()["pull"]
+    return pull is not None and pull["state"] == "merged"
+
+
+async def _cached_pull(url: str, match: re.Match[str], since: float = 0.0) -> dict[str, Any]:
     now = time.monotonic()
     for key in [k for k, (started, _) in _cache.items() if now - started >= CACHE_SECONDS]:
         del _cache[key]
     entry = _cache.get(url)
-    if entry is None:
+    if entry is None or entry[0] < since and not _is_merged(entry[1]):
         task = asyncio.ensure_future(
             _read_pull(url, match["owner"], match["repo"], match["number"])
         )
@@ -242,6 +250,19 @@ async def _cached_pull(url: str, match: re.Match[str]) -> dict[str, Any]:
         task = entry[1]
     # A request that ends early must not cancel the task that others share.
     return await asyncio.shield(task)
+
+
+async def pull_state(url: str, since: float = 0.0) -> str | None:
+    """The state of a pull request as its card shows it (``merged``,
+    ``closed``, ``draft`` or ``open``), from the same cache. A read that
+    started before ``since`` (monotonic) is made again, unless it found a
+    merged pull request. ``None`` when the address is not one of a pull
+    request or the read failed."""
+    match = PULL_URL.fullmatch(url)
+    if match is None:
+        return None
+    pull = (await _cached_pull(url, match, since))["pull"]
+    return pull["state"] if pull else None
 
 
 @router.get("/api/github/pulls")

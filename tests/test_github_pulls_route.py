@@ -364,6 +364,18 @@ class TestCacheAndLimits:
         assert len(fake_gh.calls) == 2
         assert res.json()["pulls"][0]["pull"]["state"] == "merged"
 
+    async def test_an_older_read_is_made_again_unless_it_is_merged(self, fake_gh, monkeypatch):
+        clock = [1000.0]
+        monkeypatch.setattr(github.time, "monotonic", lambda: clock[0])
+        assert await github.pull_state(URL) == await github.pull_state(URL, 1000.0) == "open"
+        assert len(fake_gh.calls) == 1
+        fake_gh.answers["12"] = {**GH_ANSWER, "state": "MERGED"}
+        clock[0] += 5
+        assert await github.pull_state(URL, 1005.0) == "merged"
+        clock[0] += 5
+        assert await github.pull_state(URL, 1010.0) == "merged"
+        assert len(fake_gh.calls) == 2
+
     async def test_errors_are_cached_too(self, client, fake_gh):
         fake_gh.returncode = 1
         await _pulls(client, URL)
