@@ -31,6 +31,8 @@ Context and details here...
 - 2026-02-27: DONE — Fixed in PR #123
 ```
 
+The `**Key:** value` lines directly below the title are the header, with or without one blank line between. Only the header sets the deadline and the tags. A line of this form in the text below it is text.
+
 ## Task ID
 
 Generated from date + slugified title: `2026-02-25-fix-auth-token-expiry`

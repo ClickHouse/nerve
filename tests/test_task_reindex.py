@@ -251,7 +251,7 @@ async def test_reindex_clears_tags_for_present_but_empty_field(db: Database, tmp
     one distinguishes a line-bounded parse from a crossing one.
     """
     task_id = "2026-08-04-reindex-tags-empty-field"
-    content = "# Empty field\n\nBody.\n\n**Tags:**   \n"
+    content = "# Empty field\n\n**Tags:**   \n"
     rel = _write(tmp_path, task_id, content)
     await _seed(db, task_id, rel, content, tags="a,b")
 

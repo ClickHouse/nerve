@@ -114,17 +114,42 @@ def tags_to_string(tags: list[str] | str) -> str:
     return ",".join(sorted({t.strip().lower() for t in tags if t.strip()}))
 
 
-def parse_task_frontmatter(content: str) -> dict[str, str]:
-    """Parse frontmatter fields from a task markdown file.
+# The header of a task file: the title, and the ``**Key:** value`` lines below
+# it. task_create writes one empty line between them. Fields can be on both
+# sides of that line, because task_update also puts one directly below a title.
+_FIELDS = r"(?:\*\*\w+:\*\*.*(?:\n|\Z))"
+_HEADER_RE = re.compile(
+    rf"(?:#[ \t]+.*(?:\n|\Z))?{_FIELDS}*(?:[ \t\r]*\n{_FIELDS}+)?",
+)
 
-    Looks for **Key:** Value patterns.
+
+def set_task_field(content: str, key: str, value: str) -> str:
+    """Set the field ``key`` in the header of a task file. An empty ``value``
+    removes it. The text below the header stays as it is."""
+    header = _HEADER_RE.match(content)[0]
+    text = content[len(header):]
+    old = re.compile(rf"^\*\*{key}:\*\*.*(?:\n|\Z)", re.IGNORECASE | re.MULTILINE)
+    first = old.search(header)
+    at = first.start() if first else len(header)
+    header = old.sub("", header)
+    before, after = header[:at], header[at:]
+    if value:
+        if before and not before.endswith("\n"):
+            before += "\n"
+        before += f"**{key}:** {value}\n"
+    return before + after + text
+
+
+def parse_task_frontmatter(content: str) -> dict[str, str]:
+    """Parse the ``**Key:** value`` fields in the header of a task markdown file.
 
     The value is line-bounded and may be empty. ``[ \\t]*`` cannot cross a
     newline, so a field written with no value registers its key with ``''``
     rather than swallowing the blank line and capturing the next non-empty one.
     """
     fields = {}
-    for match in re.finditer(r"\*\*(\w+):\*\*[ \t]*(.*)", content):
+    header = _HEADER_RE.match(content)[0]
+    for match in re.finditer(r"^\*\*(\w+):\*\*[ \t]*(.*)", header, re.MULTILINE):
         key = match.group(1).lower()
         value = match.group(2).strip()
         fields[key] = value
@@ -132,6 +157,6 @@ def parse_task_frontmatter(content: str) -> dict[str, str]:
 
 
 def parse_task_title(content: str) -> str:
-    """Extract the title from a task markdown file (first H1)."""
-    match = re.match(r"#\s+(.+)", content)
+    """Extract the title from a task markdown file (an H1 in the first line)."""
+    match = re.match(r"#[ \t]+(.+)", content)
     return match.group(1).strip() if match else "Untitled"
