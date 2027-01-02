@@ -1,0 +1,16 @@
+{
+  "version": "1",
+  "kind": "operation_result",
+  "correlation_id": "n-35",
+  "connection_id": "2ddc77d6-2244-4fd9-baa4-e1de2ca9e220",
+  "payload": {
+    "operation_result": {
+      "kind": "platform_attention",
+      "outcome": "succeeded",
+      "attention": {
+        "outcome": "stored",
+        "generation": 42
+      }
+    }
+  }
+}

@@ -545,6 +545,10 @@ class FakeChannelGateway:
             body["target"] = self.new_target(operation["send"]["destination"])
         if body["outcome"] == "succeeded" and kind == "notify" and "target" not in body:
             body["target"] = self.new_target({"conversation": {"id": self.notification_conversation}})
+        if body["outcome"] == "succeeded" and kind == "platform_attention":
+            body.setdefault("attention", {
+                "outcome": "stored", "generation": operation[kind]["generation"],
+            })
         if body["outcome"] == "succeeded" and kind == "file_read":
             read = operation["file_read"]
             if data is None:

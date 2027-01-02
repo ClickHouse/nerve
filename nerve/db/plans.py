@@ -13,6 +13,10 @@ from nerve.identity import UNATTRIBUTED, Attribution
 CLOSED_WITH_TASK = "closed"
 
 
+#: The pending plans that a session proposed.
+_PENDING_PLANS = "FROM plans WHERE status = 'pending' AND session_id IS NOT NULL"
+
+
 class PlanStore:
     """Mixin providing plan CRUD operations."""
 
@@ -154,8 +158,7 @@ class PlanStore:
         With ``created_since`` (an ISO timestamp in UTC, the format that
         ``created_at`` has), only plans proposed at or after it count.
         """
-        sql = """SELECT session_id, COUNT(*) FROM plans
-                 WHERE status = 'pending' AND session_id IS NOT NULL"""
+        sql = f"SELECT session_id, COUNT(*) {_PENDING_PLANS}"
         params: tuple = ()
         if created_since is not None:
             sql += " AND created_at >= ?"
@@ -163,3 +166,8 @@ class PlanStore:
         sql += " GROUP BY session_id"
         async with self.db.execute(sql, params) as cursor:
             return {session_id: count async for session_id, count in cursor}
+
+    async def list_pending_plan_times(self) -> list[tuple]:
+        """``(session_id, created_at)`` of each pending plan that a session proposed."""
+        async with self.db.execute(f"SELECT session_id, created_at {_PENDING_PLANS}") as cursor:
+            return [tuple(row) async for row in cursor]

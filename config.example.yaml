@@ -525,11 +525,14 @@ memory:
 # gateway reports running turns, client connections and the next scheduled
 # task to it, and holds keep-awake leases for background work (memorization,
 # workspace sync, backups, background agents). Elsewhere it does nothing.
+# With hosted channels it also tells the platform which chats wait for a person,
+# when the platform offers to take that (docs/config.md names what is sent).
 # Restart to apply changes. See docs/platform-activity.md.
 # platform:
 #   activity_socket: /run/nerve/guestd.sock  # "" switches reporting off
 #   activity_interval_seconds: 30            # report at least this often (5-300)
 #   lease_ttl_seconds: 120                   # keep-awake lease lifetime (10-3600)
+#   report_attention: true                   # which chats wait for a person
 
 # External MCP server (optional) — expose Nerve's tool registry to
 # external MCP clients (Codex, Claude Code, Cursor) over Streamable HTTP.

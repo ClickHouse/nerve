@@ -192,6 +192,17 @@ class ReviewLoopStore:
         ) as cursor:
             return [_parse_loop(dict(row)) async for row in cursor]
 
+    async def list_waiting_review_loops(self) -> list[tuple]:
+        """``(session_id, updated_at)`` of each session whose newest loop
+        waits for a person."""
+        async with self._read(
+            """SELECT session_id, updated_at FROM review_loops AS loop
+               WHERE status = 'awaiting_user' AND session_id IS NOT NULL AND NOT EXISTS (
+                   SELECT 1 FROM review_loops AS newer WHERE newer.session_id = loop.session_id
+                   AND (newer.created_at, newer.id) > (loop.created_at, loop.id))"""
+        ) as cursor:
+            return [tuple(row) async for row in cursor]
+
     async def update_review_loop(self, loop_id: str, fields: dict) -> bool:
         cols = _encode({k: v for k, v in fields.items() if k in _RL_UPDATABLE})
         if not cols:

@@ -927,6 +927,20 @@ async def lifespan(app: FastAPI):
                 except Exception:
                     pass
 
+        # Tell the platform which chats wait for a person, over the hosted
+        # channel streams (nerve/platform/attention.py). After the review
+        # loops, so that the first list has them.
+        attention_reporter = None
+        if _hosted_channels is not None and config.platform.report_attention:
+            try:
+                from nerve.platform.attention import AttentionReporter
+
+                attention_reporter = AttentionReporter(_hosted_channels.operations, db)
+                await attention_reporter.start()
+                startup_cleanups.append(("attention reporter", attention_reporter.stop))
+            except Exception:  # reporting must never stop the gateway
+                logger.exception("Attention reporter failed to start")
+
         # One-shot cleanup of retired houseofagents artifacts. Gated on the
         # NERVE-MANAGED binary existing (our own bin/ is ours): a standalone
         # houseofagents install the user runs outside Nerve keeps its
@@ -1196,6 +1210,10 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             logger.warning("External-agents sync shutdown raised: %s", e)
         _external_agents_sync = None
+
+    # Before the streams that it reports on.
+    if attention_reporter is not None:
+        await attention_reporter.stop()
 
     # Shutdown: stop the chat channels FIRST, before cancelling background
     # tasks. Background task cancellation propagates through anyio cancel

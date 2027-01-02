@@ -1135,6 +1135,8 @@ function SessionItem({ session, isActive, isRunning, onDelete, onRename, onToggl
   const [menuOpen, setMenuOpen] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [renameValue, setRenameValue] = useState('');
+  // The text that the rename field opened with.
+  const renameFrom = useRef('');
   const menuRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const navigate = useNavigate();
@@ -1169,7 +1171,9 @@ function SessionItem({ session, isActive, isRunning, onDelete, onRename, onToggl
 
   const handleRenameSubmit = () => {
     const trimmed = renameValue.trim();
-    if (trimmed && trimmed !== cleanTitle(session)) {
+    // Not compared with the title of now: a new one can arrive while the field
+    // is open, and a field that nobody edited must not put the old one back.
+    if (trimmed && trimmed !== renameFrom.current.trim()) {
       onRename(session.id, trimmed);
     }
     setRenaming(false);
@@ -1338,7 +1342,8 @@ function SessionItem({ session, isActive, isRunning, onDelete, onRename, onToggl
               onClick={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
-                setRenameValue(cleanTitle(session));
+                renameFrom.current = cleanTitle(session);
+                setRenameValue(renameFrom.current);
                 setRenaming(true);
                 setMenuOpen(false);
               }}

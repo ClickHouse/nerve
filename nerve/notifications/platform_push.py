@@ -46,7 +46,7 @@ def _utf8(text: str) -> str:
     return text.encode("utf-8", "replace").decode("utf-8")
 
 
-def _cut_bytes(text: str, maximum: int) -> str:
+def cut_bytes(text: str, maximum: int) -> str:
     """*text* cut to at most *maximum* UTF-8 bytes, on a character boundary."""
     return _utf8(text).encode("utf-8")[:maximum].decode("utf-8", "ignore")
 
@@ -69,7 +69,7 @@ def payload(
         body=_utf8(short_body(body)),
         priority=priority if valid_platform_token(priority) else DEFAULT_PRIORITY,
         silent=silent,
-        agent_name=_cut_bytes(agent_name, MAX_PLATFORM_AGENT_NAME_BYTES),
+        agent_name=cut_bytes(agent_name, MAX_PLATFORM_AGENT_NAME_BYTES),
     )
 
 
@@ -126,4 +126,4 @@ async def hand_over(
     return True
 
 
-__all__ = ["DEFAULT_PRIORITY", "hand_over", "payload"]
+__all__ = ["DEFAULT_PRIORITY", "cut_bytes", "hand_over", "payload"]

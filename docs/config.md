@@ -2323,6 +2323,33 @@ Push for the agent, and Nerve hands each notification over on that
 connection (see [Web Push](#web-push)). This connection serves no chat
 channel and does not change the choice of the `notify` connection.
 
+On the same connection the gateway can advertise `platform_attention`. Nerve
+then tells the platform which chats wait for a person, so that the platform
+can show this while the machine is parked. It sends the complete list at the
+start, when the list changes, and every 10 minutes. These fields leave the
+machine:
+
+- of the list: `generation` (a number that is higher after each change),
+  `reported_at` (the time of the report), and `more` (whether more items wait
+  than the list has);
+- of each of at most 20 `items`: `chat_id` (the session ID), `title` (the
+  title of the chat, at most 240 bytes, see below), `kind` (`input` for a
+  question inside a running turn, `question`, `approval`, `review` for a review
+  loop, or `plan`), `count` (how many of this kind wait in the chat), `since`
+  (the time of the oldest), and `expires_at` (when the last one stops waiting,
+  left out when one never does).
+
+Besides the title, the list has no text of a chat: no question, no plan, no
+notification and no message. A title is sent only when a person wrote it, or
+when a model made it as a title for the chat, from the first message or from
+what the chat did. Every other title is left out, because it can hold words of
+a message: the title of a new chat, of a fork, of a workflow or review loop
+step, and of a chat that Nerve started, such as a cron job. The chats are those
+that the session list shows in "Needs you", without the items that have
+expired. While the gateway does not advertise the operation, Nerve reads and
+sends nothing for it. `platform.report_attention: false` switches it off (see
+[Platform](#platform)). The platform then keeps the last list that it got.
+
 A button press answers the notification only in the conversation where it
 was delivered, and the card then shows the answer without buttons. A press
 that answers nothing, for example a second press, gets a short notice and
@@ -4794,13 +4821,17 @@ active runs `failed` and notifies. See [workflow-runs.md](workflow-runs.md).
 
 ## Platform
 
-Activity reporting to the platform's local activity socket, for a machine that
-a platform parks while it is idle. Reporting is on only when the socket exists
-when the gateway starts, so elsewhere these keys do nothing. All of them need a
-restart. See [Platform activity reporting](platform-activity.md).
+What Nerve reports to a platform that parks the machine while it is idle. The
+activity goes to the platform's local activity socket, and only when the socket
+exists when the gateway starts. See
+[Platform activity reporting](platform-activity.md). The list of the chats that
+wait for a person goes over the stream of the hosted channels, and only when
+the gateway offers to take it. See [Hosted mode](#hosted-mode). Elsewhere
+these keys do nothing. All of them need a restart.
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | `platform.activity_socket` | path | `/run/nerve/guestd.sock` | The platform's local activity socket. `""` switches reporting off |
 | `platform.activity_interval_seconds` | int | `30` | Seconds between reports when nothing changes (held to 5–300) |
 | `platform.lease_ttl_seconds` | int | `120` | Lifetime of a keep-awake lease, renewed every half lifetime (held to 10–3600) |
+| `platform.report_attention` | bool | `true` | Tell the platform which chats wait for a person. [Hosted mode](#hosted-mode) names what is sent. `false` sends nothing |

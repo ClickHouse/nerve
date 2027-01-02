@@ -19,6 +19,11 @@ def _loads_object(raw: object) -> dict:
     return parsed if isinstance(parsed, dict) else {}
 
 
+#: The pending questions and approvals that wait for a person in a session.
+_PENDING_ASKS = """FROM notifications
+    WHERE status = 'pending' AND type IN ('question', 'approval') AND session_id IS NOT NULL"""
+
+
 class NotificationStore:
     """Mixin providing notification CRUD operations."""
 
@@ -584,14 +589,17 @@ class NotificationStore:
         """
         counts: dict[str, dict[str, int]] = {}
         async with self._read(
-            """SELECT session_id, type, COUNT(*) FROM notifications
-               WHERE status = 'pending' AND type IN ('question', 'approval')
-                 AND session_id IS NOT NULL
-               GROUP BY session_id, type"""
+            f"SELECT session_id, type, COUNT(*) {_PENDING_ASKS} GROUP BY session_id, type"
         ) as cursor:
             async for session_id, kind, count in cursor:
                 counts.setdefault(session_id, {})[kind] = count
         return counts
+
+    async def list_pending_asks(self) -> list[tuple]:
+        """``(session_id, type, created_at, expires_at)`` of each row that
+        :meth:`count_pending_by_session` counts."""
+        async with self._read(f"SELECT session_id, type, created_at, expires_at {_PENDING_ASKS}") as cursor:
+            return [tuple(row) async for row in cursor]
 
     async def count_pending_notifications(
         self, channel: str | None = None, types: tuple[str, ...] = (),

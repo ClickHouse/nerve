@@ -1,0 +1,33 @@
+{
+  "version": "1",
+  "kind": "operation",
+  "request_id": "n-35",
+  "connection_id": "2ddc77d6-2244-4fd9-baa4-e1de2ca9e220",
+  "payload": {
+    "operation": {
+      "kind": "platform_attention",
+      "deadline_millis": 10000,
+      "platform_attention": {
+        "generation": 42,
+        "reported_at": "2026-12-31T19:50:00Z",
+        "more": false,
+        "items": [
+          {
+            "chat_id": "1f3a9c20",
+            "title": "Release checklist",
+            "kind": "question",
+            "count": 1,
+            "since": "2026-12-31T17:40:00Z",
+            "expires_at": "2027-01-02T17:40:00Z"
+          },
+          {
+            "chat_id": "cron:weekly-report:20261230-060000-0a1b2c3d",
+            "kind": "plan",
+            "count": 3,
+            "since": "2026-12-30T06:04:00Z"
+          }
+        ]
+      }
+    }
+  }
+}

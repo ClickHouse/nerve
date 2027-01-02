@@ -459,6 +459,12 @@ backups, background agents) holds keep-awake leases through `keep_awake()`.
 Without the socket nothing is sent. See
 [platform-activity.md](platform-activity.md).
 
+`AttentionReporter` (`attention.py`) tells the platform which chats wait for a
+person, with the `platform_attention` operation of a hosted channel connection.
+It reads the rows that the session list counts, compares them after an event
+and each minute, and holds a lease only while a change has no answer. See
+[config.md](config.md#hosted-mode).
+
 ### Tasks (`nerve/tasks/`)
 Markdown + SQLite task system:
 - Task files in `workspace/memory/tasks/`

@@ -260,8 +260,9 @@ class StreamManager:
             stream.ready and stream.accepts(connection_id, options) for stream in self.streams
         )
 
-    async def wait_for_change(self, timeout: float) -> None:
-        """Wait up to *timeout* seconds for a stream, request, or capability change."""
+    async def wait_for_change(self, timeout: float | None) -> None:
+        """Wait up to *timeout* seconds, or without a limit for ``None``, for a
+        stream, request, or capability change."""
         changed = self._changed
         try:
             await asyncio.wait_for(changed.wait(), timeout)
