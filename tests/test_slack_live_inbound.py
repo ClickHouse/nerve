@@ -218,8 +218,8 @@ class TestInboundLoop:
         msg = await router.wait_for_message(marker)
         assert msg.channel_name == "slack"
         assert msg.channel_key == f"slack:{TEST_CHANNEL}:{sent['ts']}"
-        assert msg.text == f"live mention test {marker}", (
-            "the bot's own mention should be stripped before the prompt"
+        assert msg.text == f"@{channel._bot_user_id} (you) live mention test {marker}", (
+            "the bot's own mention should be marked in the prompt"
         )
 
         replies = await bot.conversations_replies(

@@ -1066,7 +1066,7 @@ READ_CHANNEL_MESSAGES_SPEC = ToolSpec(
         "include. Returns one page, oldest first: for each message its "
         "time, its ID, its author, its text and each file's ID, name, size "
         "and type. The files are not read. Read one with read_channel_file. "
-        "'(you)' marks your own posts where available. "
+        "'(you)' after an author marks your own post, and in a text a mention of you, where available. "
         "'<conversation>:<ID>' is the target of the "
         "thread that a message roots. A thread is read from its first message, a "
         "conversation from its newest messages; when there are more, the "
@@ -1084,7 +1084,7 @@ DELETE_CHANNEL_MESSAGE_SPEC = ToolSpec(
     name="delete_channel_message",
     description=(
         "Delete one Slack message that you posted. Use the ID from read_channel_messages "
-        "(marked '(you)') or send_channel_message. Slack refuses other people's messages. "
+        "('(you)' after the author) or send_channel_message. Slack refuses other people's messages. "
         "A deleted message cannot be restored. Delete a message when a person in the "
         "conversation asks you to, or to remove a wrong or duplicate post of your own."
     ),

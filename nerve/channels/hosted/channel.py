@@ -334,9 +334,11 @@ def _name_text(label: str) -> str:
 def render_content(parts: tuple[ContentPart, ...]) -> str:
     """Turn contract content into prompt text.
 
-    A mention flagged as the agent itself is left out, as the self-hosted
-    channel strips its own mention. Other mentions are written as
-    :func:`_mention_text` says, and a link with a label becomes
+    A mention is written as :func:`_mention_text` says. One that is flagged
+    as the agent itself has ``(you)`` after it, as the agent's own messages
+    have in :func:`describe_author`: the agent does not know its ID in the
+    conversation, and in a message that names several people the mention
+    shows which part is for the agent. A link with a label becomes
     ``label (url)``. Action elements are not text.
     """
     out: list[str] = []
@@ -346,9 +348,7 @@ def render_content(parts: tuple[ContentPart, ...]) -> str:
         elif part.reference is not None:
             reference = part.reference
             if reference.kind == "mention":
-                if reference.self:
-                    continue
-                out.append(_mention_text(reference))
+                out.append(_mention_text(reference) + (" (you)" if reference.self else ""))
             elif reference.kind == "link":
                 if reference.label and reference.label != reference.url:
                     out.append(f"{reference.label} ({reference.url})")
@@ -359,6 +359,17 @@ def render_content(parts: tuple[ContentPart, ...]) -> str:
     return "".join(out).strip()
 
 
+def _mentions_agent(part: ContentPart) -> bool:
+    """Whether the part is a mention of the agent itself."""
+    return part.reference is not None and part.reference.kind == "mention" and part.reference.self
+
+
+def _without_own_mention(parts: tuple[ContentPart, ...]) -> tuple[ContentPart, ...]:
+    """The content without the mentions of the agent itself. A message of
+    which nothing is left says nothing."""
+    return tuple(part for part in parts if not _mentions_agent(part))
+
+
 def written_to_agent(event: Event) -> bool:
     """Whether the event is a message that is written to the agent: a direct
     message, or a message that mentions the agent. A reply to one of the
@@ -367,18 +378,13 @@ def written_to_agent(event: Event) -> bool:
     (see :meth:`HostedChannel._invoke_message`).
 
     A reply in a thread that the agent takes part in starts a turn without
-    a mention, and a reaction starts one too. The text of the turn does not
-    show the difference, because :func:`render_content` leaves the agent's
-    own mention out.
+    a mention, and a reaction starts one too.
     """
     if event.kind != "message":
         return False
     if event.conversation.kind == "direct":
         return True
-    return any(
-        part.reference is not None and part.reference.kind == "mention" and part.reference.self
-        for part in event.content
-    )
+    return any(_mentions_agent(part) for part in event.content)
 
 
 def describe_attachments(event: Event) -> str:
@@ -1804,7 +1810,7 @@ class HostedChannel(BaseChannel):
         body = notes.from_platform(render_content(event.content))
         attachments = describe_attachments(event)
         text = f"{attachments}\n\n{body}" if attachments and body else attachments or body
-        if not text:
+        if not attachments and not render_content(_without_own_mention(event.content)):
             return Disposition.rejected("admission_rejected", "the message carries no text")
 
         session_id = await self._notification_session(event)
@@ -2068,7 +2074,8 @@ class HostedChannel(BaseChannel):
         self, event: Event, key: tuple[str, str], answer: str, actor: str, result: dict[str, Any],
     ) -> tuple[ContentPart, ...]:
         """The card text with its answer line, and who answered."""
-        original = self._notification_texts.get(key) or render_content(event.content)
+        # The card is the agent's own post, and people read it: no ``(you)``.
+        original = self._notification_texts.get(key) or render_content(_without_own_mention(event.content))
         snoozed = _snoozed_until(result)
         status = f"💤 Snoozed until {snoozed}, will resurface" if snoozed else answered_line(result, answer)
         limit = self._limits(event.connection_id).text_characters
@@ -2384,7 +2391,7 @@ class HostedChannel(BaseChannel):
         attachments = describe_attachments(event)
         if attachments:
             text = f"{attachments}\n\n{text}" if text else attachments
-        if not text:
+        if not attachments and not render_content(_without_own_mention(event.content)):
             return Disposition.rejected("admission_rejected", "the message carries no text")
 
         thread_id = event.thread.id if event.thread is not None else ""

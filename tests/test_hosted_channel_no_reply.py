@@ -164,7 +164,7 @@ class TestTheNote:
         assert turns.notes == [_unaddressed(), None]
         # The note is not a part of the message.
         assert plain["user_message"] == f"{FROM_MEMBER}\nis it done?"
-        assert mentioned["user_message"] == f"{FROM_MEMBER}\nand now?"
+        assert mentioned["user_message"] == f"{FROM_MEMBER}\n<@U_FIXTURE_AGENT|Nerve> (you) and now?"
 
     async def test_a_reply_in_a_thread_of_a_direct_conversation_does_not_have_it(self, hosted):
         stream = await open_stream(hosted, reads=False)

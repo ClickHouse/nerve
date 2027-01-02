@@ -2205,8 +2205,9 @@ from its newest messages, and every result shows its messages oldest first:
 the time in UTC, the ID of the message, the author as `<@ID|name>`, the text,
 and the ID, name, size and type of each file. Listing a file does not
 download it. The agent's own posts show `(you)` after the author when the
-gateway marks them. Other nonhuman authors show `(bot)`, `(app)`, `(system)`
-or `(unknown)`. An older gateway leaves the agent's posts marked `(bot)` too.
+gateway marks them, and a mention of the agent in a text has `(you)` after it
+too. Other nonhuman authors show `(bot)`, `(app)`, `(system)` or `(unknown)`.
+An older gateway leaves the agent's posts marked `(bot)` too.
 `<conversation ID>:<message ID>` is the target of the thread that a message
 roots, so a message of a conversation can be followed into its thread. A text of more
 than 4,000 characters is cut, with a mark that gives its length. While
@@ -2224,7 +2225,7 @@ again. Only an agent's own Slack app supports history reads.
 The `delete_channel_message` tool permanently removes one post made by
 the agent's own Slack app. Use `channel: slack`, a `target` in the same
 form as for a read, and the exact `message_id` from a send or from a
-history entry marked `(you)`. For a reply, use the ID of the reply.
+history entry with `(you)` after its author. For a reply, use the ID of the reply.
 Slack identifies the post by conversation and message ID, even when the
 target includes a thread. Anyone who can invoke the agent can ask it to
 remove one of its posts. The agent can also remove a wrong or duplicate
@@ -2619,9 +2620,10 @@ that Nerve installs today) asks the model once more for visible output, and
 what the model then writes is posted.
 
 A thread reply that does not mention the bot, and a reaction, are the
-messages that most often need no answer. The text of such a message does not
-show that the mention is missing, because the bot's own mention is left out
-of every message. So when no message of a turn is a direct message, mentions
+messages that most often need no answer. A mention of the bot stands in the
+text of the turn with `(you)` after it, so the agent sees what is for it in a
+message that names several people. A message that is nothing but that mention
+starts no turn. When no message of a turn is a direct message, mentions
 the bot, or is a reply to a notification card that goes to the session of
 the card, Nerve adds a note to what the model gets for the turn:
 `[nerve:KEY unaddressed]` ([notes.md](notes.md)). The list of kinds in the
