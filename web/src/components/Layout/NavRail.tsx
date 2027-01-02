@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useAuthStore } from '../../stores/authStore';
 import { useNotificationStore } from '../../stores/notificationStore';
@@ -38,6 +38,11 @@ export function NavRail() {
     try { localStorage.setItem(COLLAPSE_KEY, next ? '1' : '0'); } catch { /* private mode */ }
     return next;
   });
+
+  // The cards at the bottom left (SetupBanner, TourOffer) stand beside the rail.
+  useLayoutEffect(() => {
+    document.documentElement.style.setProperty('--nav-rail-width', collapsed ? '3.5rem' : '13rem');
+  }, [collapsed]);
 
   // Load notification count + feature flags on mount
   useEffect(() => {

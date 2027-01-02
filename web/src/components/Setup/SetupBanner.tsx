@@ -13,17 +13,17 @@ import {
 /**
  * Where the banner sits, so that it covers nothing anyone needs.
  *
- * Desktop: bottom-left, but to the right of the 56 px `NavRail` (`w-14`),
- * whose bottom holds the connection dot, the theme toggle and Logout — a
- * `left-4` box would lie exactly on top of them. 4.5rem = the rail plus the
- * usual 1rem gap. (Bottom-right belongs to the notification toast.)
+ * Desktop: bottom-left, but to the right of the `NavRail`, whose bottom
+ * holds Settings and Logout — a `left-4` box would lie exactly on top of
+ * them. The rail sets `--nav-rail-width`; 1rem is the usual gap.
+ * (Bottom-right belongs to the notification toast.)
  *
  * Phone: under the page header rather than over it. Every header is
  * `py-2.5` around 32 px controls (≈ 53 px with its border), so the box
  * starts 3.5rem below the safe-area inset; the bottom belongs to the nav
  * bar and the composer.
  */
-const BANNER_DESKTOP_CLASS = 'bottom-4 left-[4.5rem] max-w-sm';
+const BANNER_DESKTOP_CLASS = 'bottom-4 left-[calc(var(--nav-rail-width)+1rem)] max-w-sm';
 const BANNER_PHONE_CLASS = 'inset-x-2 top-[calc(env(safe-area-inset-top)+3.5rem)]';
 const BANNER_TEXT_CLASS = 'flex items-start gap-2 flex-1 min-w-0 text-sm text-text-muted hover:text-text';
 
