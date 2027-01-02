@@ -35,6 +35,7 @@ from nerve.channels.slack import (
     format_target,
     is_slack_id,
     parse_target,
+    is_only_own_mention,
     slack_emoji_name,
     slack_to_plain,
     split_message,
@@ -158,9 +159,16 @@ class TestSlackToPlain:
     def test_the_bots_own_mention_is_marked(self, text, plain):
         assert slack_to_plain(text, "U0BOT") == plain
 
-    @pytest.mark.parametrize("text", ["<@U0BOT>", " <@U0BOT|nerve> <@U0BOT>\n"])
-    def test_a_text_that_is_only_the_bots_own_mention_is_empty(self, text):
-        assert slack_to_plain(text, "U0BOT") == ""
+    @pytest.mark.parametrize(("text", "bot_user_id", "only"), [
+        ("<@U0BOT>", "U0BOT", True),
+        (" <@U0BOT|nerve> <@U0BOT>\n", "U0BOT", True),
+        ("<@U0BOT> hello", "U0BOT", False),
+        ("<@U0ALICE>", "U0BOT", False),
+        ("", "U0BOT", False),
+        ("<@U0BOT>", "", False),
+    ])
+    def test_a_text_that_is_only_the_bots_own_mention_is_told_apart(self, text, bot_user_id, only):
+        assert is_only_own_mention(text, bot_user_id) is only
 
     def test_a_channel_reference_reads_as_a_channel(self):
         assert slack_to_plain("see <#C1|general>") == "see #general"
@@ -661,6 +669,17 @@ class TestMessageEvents:
         )
         msg = channel.router.handle_message.await_args[0][0]
         assert msg.text == "@U0BOT (you) status?"
+
+    @pytest.mark.asyncio
+    async def test_a_reply_that_is_only_a_mention_starts_a_turn(self):
+        """It calls the agent to the thread."""
+        channel = _channel(allow_users=["U1"])
+        await channel._handle_message_event({
+            "type": "message", "channel": "C1", "channel_type": "channel",
+            "user": "U1", "ts": "1.2", "thread_ts": "1.0", "text": "<@U0BOT>",
+        })
+        msg = channel.router.handle_message.await_args[0][0]
+        assert (msg.text, msg.written_to_agent, msg.channel_key) == ("@U0BOT (you)", True, "slack:C1:1.0")
 
     @pytest.mark.asyncio
     async def test_a_channel_reply_opens_a_thread_on_the_message(self):

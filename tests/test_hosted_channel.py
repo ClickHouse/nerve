@@ -552,10 +552,22 @@ class TestInvoke:
         await hosted.turns.wait_for(1)
         assert hosted.turns.runs[0]["user_message"] == f"{FROM_MEMBER}\n<@U_FIXTURE_AGENT|Nerve> (you) summarize"
 
-    async def test_a_message_that_is_only_a_mention_of_the_agent_is_rejected(self, hosted):
+    async def test_a_message_that_is_only_a_mention_of_the_agent_starts_a_turn(self, hosted):
         stream = await hosted.stream()
         inbox_id = hosted.gateway.store(message_event(
             text="", mention_agent=True, message_id="1700000750.000100",
+        ))
+
+        await stream.nudge("invoke")
+
+        assert (await hosted.acknowledged(inbox_id))[inbox_id] == "accepted"
+        await hosted.turns.wait_for(1)
+        assert hosted.turns.runs[0]["user_message"] == f"{FROM_MEMBER}\n<@U_FIXTURE_AGENT|Nerve> (you)"
+
+    async def test_a_message_without_text_and_mention_is_rejected(self, hosted):
+        stream = await hosted.stream()
+        inbox_id = hosted.gateway.store(message_event(
+            text=" ", conversation="D0DIRECT", conversation_kind="direct", message_id="1700000760.000100",
         ))
 
         await stream.nudge("invoke")
@@ -725,6 +737,16 @@ class TestThreadNote:
         assert run["user_message"] == f"{self.note}\n\n{FROM_MEMBER}\nis it done?"
         mapping = await hosted.db.get_channel_session(f"slack:C_FIXTURE_CHANNEL:{self.THREAD}")
         assert run["session_id"] == mapping["session_id"]
+
+    async def test_a_reply_that_is_only_a_mention_of_the_agent_names_it_too(self, hosted):
+        """The mention calls the agent to the thread: the line says how to read it."""
+        stream = await hosted.stream()
+
+        run = await self.turn(
+            hosted, stream, text="", mention_agent=True, message_id="1700000500.000200", thread=self.THREAD,
+        )
+
+        assert run["user_message"] == f"{self.note}\n\n{FROM_MEMBER}\n<@U_FIXTURE_AGENT|Nerve> (you)"
 
     async def test_of_two_replies_that_arrive_together_only_the_first_has_the_line(self, hosted):
         stream = await hosted.stream()
