@@ -33,6 +33,7 @@ from nerve.config import NerveConfig
 from nerve.gateway.auth import AUTH_MODE_ENV, AUTH_MODE_EXTERNAL, pin_auth_mode
 from nerve.identity import Actor
 from nerve.inference_principal import (
+    CODEX_HEADER_ENVS,
     CUSTOM_HEADERS_ENV,
     INFERENCE_ORIGIN_HEADER,
     INFERENCE_PRINCIPAL_HEADER,
@@ -43,6 +44,7 @@ from nerve.inference_principal import (
     inference_principal,
     inference_trigger,
     principal_headers,
+    session_program_env,
 )
 from nerve.session_origin import Origin, cron_origin
 from tests.actor_rows import ensure_actor_row
@@ -102,7 +104,8 @@ def external(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _no_inherited_custom_headers(monkeypatch):
-    monkeypatch.delenv(CUSTOM_HEADERS_ENV, raising=False)
+    for variable in (CUSTOM_HEADERS_ENV, *CODEX_HEADER_ENVS.values()):
+        monkeypatch.delenv(variable, raising=False)
 
 
 # --------------------------------------------------------------------------- #
@@ -294,6 +297,56 @@ class TestCliEnvironment:
         assert env[CUSTOM_HEADERS_ENV] == (
             f"X-Proxy-Tag: blue\n{INFERENCE_PRINCIPAL_HEADER}: {ALICE.actor_id}"
         )
+
+
+def _codex_label(env: dict[str, str]) -> dict[str, str]:
+    """The headers that a ``codex`` in this environment sends when its
+    configuration maps them to the variables, by header name."""
+    return {name: env[variable] for name, variable in CODEX_HEADER_ENVS.items() if env.get(variable)}
+
+
+_LABEL = {
+    INFERENCE_PRINCIPAL_HEADER: ALICE.actor_id,
+    INFERENCE_TRIGGER_HEADER: "cron",
+    INFERENCE_ORIGIN_HEADER: "cron=nightly",
+}
+_INHERITED_CODEX_LABEL = {
+    "NERVE_CODEX_INFERENCE_PRINCIPAL": BOB.actor_id,
+    "NERVE_CODEX_INFERENCE_TRIGGER": "api",
+    "NERVE_CODEX_INFERENCE_ORIGIN": "hook=other",
+}
+
+
+class TestSessionProgramEnvironment:
+    """The label of a session for the programs that its commands start."""
+
+    def test_both_forms_have_the_same_label(self, external):
+        env = session_program_env(ALICE.actor_id, trigger="cron", origin="cron=nightly", environ={})
+        assert dict(_cli_headers(env[CUSTOM_HEADERS_ENV])) == _LABEL
+        # The names are a contract with the configuration of the platform.
+        assert {name: value for name, value in env.items() if name != CUSTOM_HEADERS_ENV} == {
+            "NERVE_CODEX_INFERENCE_PRINCIPAL": ALICE.actor_id,
+            "NERVE_CODEX_INFERENCE_TRIGGER": "cron",
+            "NERVE_CODEX_INFERENCE_ORIGIN": "cron=nightly",
+        }
+
+    def test_an_inherited_label_is_replaced_or_emptied(self, external):
+        env = session_program_env(ALICE.actor_id, trigger="cron", environ=_INHERITED_CODEX_LABEL)
+        assert env["NERVE_CODEX_INFERENCE_PRINCIPAL"] == ALICE.actor_id
+        assert env["NERVE_CODEX_INFERENCE_TRIGGER"] == "cron"
+        assert env["NERVE_CODEX_INFERENCE_ORIGIN"] == ""
+
+    def test_local_mode_has_no_label(self):
+        label = {"trigger": "cron", "origin": "cron=nightly"}
+        assert session_program_env(ALICE.actor_id, **label, environ={}) == {}
+        assert session_program_env(ALICE.actor_id, **label, environ=_INHERITED_CODEX_LABEL) == {
+            variable: "" for variable in _INHERITED_CODEX_LABEL
+        }
+
+    def test_values_that_are_not_valid_are_never_written(self, external):
+        assert session_program_env(
+            f"{ALICE.actor_id}\nX: 1", trigger="bogus", origin="cron=a\nX: 1", environ={},
+        ) == {}
 
 
 # --------------------------------------------------------------------------- #
@@ -553,6 +606,21 @@ async def test_external_mode_cli_process_names_only_the_sessions_cause(
 
 
 @pytest.mark.asyncio
+async def test_a_cli_process_has_its_label_for_codex_too(external, engine, cli, monkeypatch):
+    for variable, value in _INHERITED_CODEX_LABEL.items():
+        monkeypatch.setenv(variable, value)
+    await _turn(engine, "s1", ALICE)
+    await engine.run_cron(job_id="nightly", prompt="tidy up")
+
+    chat, job = [await _process_env(process.options, monkeypatch) for process in cli]
+    assert _codex_label(chat) == {
+        INFERENCE_PRINCIPAL_HEADER: ALICE.actor_id, INFERENCE_TRIGGER_HEADER: "chat",
+    }
+    assert _codex_label(job) == dict(_cli_headers(job[CUSTOM_HEADERS_ENV]))
+    assert _codex_label(job)[INFERENCE_ORIGIN_HEADER] == "cron=nightly"
+
+
+@pytest.mark.asyncio
 async def test_each_session_names_its_trigger(external, engine, cli, db):
     await engine.run_cron(job_id="nightly", prompt="tidy up")
     await db.create_session(
@@ -596,6 +664,7 @@ async def test_local_mode_sends_no_header(engine, cli):
 
     (process,) = cli
     assert CUSTOM_HEADERS_ENV not in process.env
+    assert not _codex_label(process.env)
     assert process.spec.inference_principal is None
     assert process.turns == 2
 
@@ -1294,15 +1363,29 @@ class TestCodexEndpoint:
         overrides, env = _codex_process(tmp_path, ALICE.actor_id)
         assert _codex_principals(overrides, env) == []
         assert _CODEX_PRINCIPAL_ENV not in env
+        assert CUSTOM_HEADERS_ENV not in env
 
     def test_codex_without_an_endpoint_names_no_principal(
         self, external, monkeypatch, tmp_path,
     ):
-        """Codex's own provider is not a Nerve proxy."""
+        """Codex's own provider is not a Nerve proxy. The commands of the
+        session still have its label."""
         monkeypatch.setenv(_CODEX_PRINCIPAL_ENV, BOB.actor_id)
         overrides, env = _codex_process(tmp_path, ALICE.actor_id, base_url="")
         assert not any(line.startswith("model_provider") for line in overrides)
-        assert _CODEX_PRINCIPAL_ENV not in env
+        assert _codex_principals(overrides, env) == []
+        assert _principals(env) == [ALICE.actor_id]
+        assert _codex_label(env) == {INFERENCE_PRINCIPAL_HEADER: ALICE.actor_id}
+
+    def test_a_session_has_its_label_for_claude_too(self, external, monkeypatch, tmp_path):
+        monkeypatch.setenv(CUSTOM_HEADERS_ENV, _INHERITED)
+        _, env = _codex_process(tmp_path, ALICE.actor_id, trigger="cron", origin="cron=nightly")
+        assert dict(_cli_headers(env[CUSTOM_HEADERS_ENV])) == {"X-Proxy-Tag": "blue", **_LABEL}
+        assert _codex_label(env) == _LABEL
+
+        _, env = _codex_process(tmp_path, None)
+        assert _cli_headers(env[CUSTOM_HEADERS_ENV]) == [("X-Proxy-Tag", "blue")]
+        assert not _codex_label(env)
 
     def test_an_id_that_is_not_a_canonical_uuid_names_no_principal(
         self, external, tmp_path,

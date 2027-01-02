@@ -4461,6 +4461,37 @@ from the environment that a Codex process inherits, so a session with no
 cause and local mode send no header. The Codex preflight (setup check and
 model catalogue) names the system actor.
 
+A session of every backend (Claude, Codex, Antigravity) has the values in both
+forms in its environment, `ANTHROPIC_CUSTOM_HEADERS` and the
+`NERVE_CODEX_INFERENCE_*` variables, and its commands inherit them. So these
+programs name the session's cause when a command of the session starts them:
+
+- `claude`, and a program on the Anthropic SDK. They read
+  `ANTHROPIC_CUSTOM_HEADERS` themselves.
+- `codex`, when its own configuration maps the headers to the variables. Nerve
+  does not write that configuration. For every `codex` on the machine, it goes
+  in `/etc/codex/config.toml`:
+
+  ```toml
+  model_provider = "model-proxy"
+
+  [model_providers.model-proxy]
+  name = "Model proxy"
+  base_url = "http://127.0.0.1:4000/v1"
+  wire_api = "responses"
+
+  [model_providers.model-proxy.env_http_headers]
+  X-Nerve-Inference-Principal = "NERVE_CODEX_INFERENCE_PRINCIPAL"
+  X-Nerve-Inference-Trigger = "NERVE_CODEX_INFERENCE_TRIGGER"
+  X-Nerve-Inference-Origin = "NERVE_CODEX_INFERENCE_ORIGIN"
+  ```
+
+  Codex sends no header for a variable that is empty or not set.
+
+  Without `codex.base_url`, Nerve names no provider, so its own Codex sessions
+  also use the provider of this file. That includes an instance that signs in
+  with ChatGPT.
+
 These requests have no header: memory embedding requests to the OpenAI API,
 and Codex requests to Codex's own provider (no `codex.base_url`).
 
