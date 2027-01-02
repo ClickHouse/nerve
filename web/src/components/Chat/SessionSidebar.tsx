@@ -594,7 +594,7 @@ export function SessionSidebar({ sessions, activeSession, agentStatus, onCreate,
               >
                 <ExpandSlot />
                 <div className="flex-1 min-w-0">
-                  <div className="truncate text-sm leading-tight italic">New chat</div>
+                  <div className="truncate text-xs in-data-[layout=page]:text-sm leading-tight italic">New chat</div>
                 </div>
                 {virtualSession.id === activeSession && activeIsRunning && (
                   <Loader2 size={12} className="shrink-0 text-accent animate-spin" />
@@ -736,7 +736,7 @@ export function SessionSidebar({ sessions, activeSession, agentStatus, onCreate,
                         key={s.id}
                         to={`/chat/${s.id}`}
                         onClick={handleSelect}
-                        className={`group flex items-center gap-2 px-3 py-1.5 in-data-[layout=page]:py-3 mx-1 rounded-md cursor-pointer text-sm leading-tight transition-colors no-underline
+                        className={`group flex items-center gap-2 px-3 py-1.5 in-data-[layout=page]:py-3 mx-1 rounded-md cursor-pointer text-xs in-data-[layout=page]:text-sm leading-tight transition-colors no-underline
                           ${s.id === activeSession
                             ? 'bg-accent/10 text-text-muted'
                             : 'text-text-faint hover:bg-surface-raised hover:text-text-muted'
@@ -867,9 +867,9 @@ function GroupHeader({ label, count, collapsed, tone, onToggle }: {
         ? <ChevronRight size={10} className="shrink-0 text-text-faint" />
         : <ChevronDown size={10} className="shrink-0 text-text-faint" />
       }
-      <span className={`text-xs font-medium ${tone ?? 'text-text-faint'}`}>{label}</span>
+      <span className={`text-2xs in-data-[layout=page]:text-xs font-medium ${tone ?? 'text-text-faint'}`}>{label}</span>
       {collapsed && count > 0 && (
-        <span className="text-xs text-text-faint tabular-nums">{count}</span>
+        <span className="text-2xs text-text-faint tabular-nums">{count}</span>
       )}
     </Button>
   );
@@ -1242,7 +1242,7 @@ function SessionItem({ session, isActive, isRunning, onDelete, onRename, onToggl
         </button>
       ) : <ExpandSlot />}
       <div className="flex-1 min-w-0">
-        <div className={`truncate text-sm leading-tight${isUnread ? ' font-medium text-text' : ''}`}>{cleanTitle(session)}</div>
+        <div className={`truncate text-xs in-data-[layout=page]:text-sm leading-tight${isUnread ? ' font-medium text-text' : ''}`}>{cleanTitle(session)}</div>
       </div>
 
       {session.created_by_actor_id && namedCreators?.has(session.created_by_actor_id) && (
@@ -1252,7 +1252,7 @@ function SessionItem({ session, isActive, isRunning, onDelete, onRename, onToggl
       {/* Collapsed parent: badge the hidden direct-child count (mirrors GroupHeader). */}
       {hasChildren && !expanded && childCount > 0 && (
         <span
-          className="shrink-0 text-xs text-text-faint tabular-nums"
+          className="shrink-0 text-2xs text-text-faint tabular-nums"
           title={`${childCount} nested session${childCount !== 1 ? 's' : ''}`}
         >
           {childCount}
@@ -1278,7 +1278,7 @@ function SessionItem({ session, isActive, isRunning, onDelete, onRename, onToggl
 
       {/* Date label in search results */}
       {showDate && !isRunning && (
-        <span className="shrink-0 text-xs text-text-faint tabular-nums">
+        <span className="shrink-0 text-2xs text-text-faint tabular-nums">
           {formatShortDate(session.updated_at)}
         </span>
       )}
