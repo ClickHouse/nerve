@@ -1,6 +1,6 @@
 import { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { X, ChevronRight, ChevronDown, Loader2, MoreHorizontal, Star, StarFilled, Pencil, Trash2, Archive, ArchiveRestore, Unlink, GitBranch, Sparkles } from '../ui/icons';
+import { Plus, X, ChevronRight, ChevronDown, Loader2, MoreHorizontal, Star, StarFilled, Pencil, Trash2, Archive, ArchiveRestore, Unlink, GitBranch, Sparkles } from '../ui/icons';
 import { Button, IconButton, TextField } from '../ui';
 import type { Session, AgentStatus } from '../../types/chat';
 import { groupByDate, parseTimestamp, loadCollapsedGroups, saveCollapsedGroups, loadExpandedParents, saveExpandedParents } from '../../utils/dateGroups';
@@ -77,7 +77,7 @@ type RowDnd = {
  */
 export type SessionListLayout = 'column' | 'drawer' | 'page';
 
-export function SessionSidebar({ sessions, activeSession, agentStatus, onDelete, onDiscardNewChat, collapsed, layout = 'column', onRequestClose }: {
+export function SessionSidebar({ sessions, activeSession, agentStatus, onCreate, onDelete, onDiscardNewChat, collapsed, layout = 'column', onRequestClose }: {
   sessions: Session[];
   activeSession: string;
   agentStatus: AgentStatus;
@@ -498,11 +498,10 @@ export function SessionSidebar({ sessions, activeSession, agentStatus, onDelete,
         </div>
       )}
 
-      {/* Search fills this column. Height matches the chat header on the right
-          (ChatPage) so their bottom borders line up. (New chat lives in the
-          chat header on the far right, like the CTA on every other page.) */}
-      <div className="h-12 box-border px-2 flex items-center border-b border-border-subtle">
-        <div className="relative w-full">
+      {/* Search + New chat. Height matches the chat header on the right
+          (ChatPage) so their bottom borders line up. */}
+      <div className="h-12 box-border px-2 flex items-center gap-2 border-b border-border-subtle">
+        <div className="relative flex-1 min-w-0">
           <TextField
             id="nerve-sidebar-search"
             fieldSize="sm"
@@ -510,7 +509,7 @@ export function SessionSidebar({ sessions, activeSession, agentStatus, onDelete,
             value={localQuery}
             onChange={e => handleSearchChange(e.target.value)}
             placeholder="Search sessions"
-            className={isSearching ? 'pr-8' : undefined}
+            className={`h-7 ${isSearching ? 'pr-8' : ''}`}
           />
           {isSearching && (
             <IconButton
@@ -523,6 +522,15 @@ export function SessionSidebar({ sessions, activeSession, agentStatus, onDelete,
             </IconButton>
           )}
         </div>
+        <Button
+          variant="primary"
+          size="sm"
+          onClick={() => { onCreate(); handleSelect?.(); }}
+          title="New chat"
+          className="shrink-0 whitespace-nowrap"
+        >
+          <Plus size={14} /> New chat
+        </Button>
       </div>
 
       {/* overflow-x-hidden: this list only ever scrolls vertically. Rows

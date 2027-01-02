@@ -22,7 +22,7 @@ import { StopAllDialog } from '../components/Chat/agents/StopAllDialog';
 import { StopEscalationBanner } from '../components/Chat/agents/StopEscalationBanner';
 import { ReviewLoopCard } from '../components/Chat/ReviewLoopCard';
 import { SessionCreator } from '../components/Chat/ActorLabel';
-import { AlertTriangle, Loader2, Files, GitBranch, ListChecks, Plus } from '../components/ui/icons';
+import { AlertTriangle, Loader2, Files, GitBranch, ListChecks } from '../components/ui/icons';
 import { Button, PaneToggle } from '../components/ui';
 import { api } from '../api/client';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts';
@@ -621,16 +621,6 @@ function ChatPageView() {
                   onToggle={setSessionLangfuseTrace}
                 />
               )}
-              {/* The page's primary CTA, far top-right like every other page. */}
-              <Button
-                variant="primary"
-                size="sm"
-                onClick={() => void handleCreateSession()}
-                title="New chat"
-                className="shrink-0 whitespace-nowrap"
-              >
-                <Plus size={14} /> New chat
-              </Button>
             </div>
           </div>
 
