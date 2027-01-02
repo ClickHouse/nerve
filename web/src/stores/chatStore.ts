@@ -469,7 +469,8 @@ interface ChatState {
   searchQuery: string;
   searchResults: Session[] | null;  // null = not searching
   searchLoading: boolean;
-  /** Bumped whenever something wants the sidebar search input focused (e.g. Cmd+K). */
+  /** Bumped whenever something wants the sidebar search input focused (e.g. Cmd+K).
+   *  The sidebar sets it back to 0 when it did that. */
   searchFocusNonce: number;
   // Composer model picker: options from GET /api/models (Anthropic default +
   // locally-installed Ollama models), the server's default id, and the user's

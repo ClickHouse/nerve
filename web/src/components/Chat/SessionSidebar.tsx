@@ -190,11 +190,14 @@ export function SessionSidebar({ sessions, activeSession, agentStatus, onCreate,
 
   // The search field is a fixed, always-visible part of the header now, so
   // there is no hover/mount/fade machinery. An external "focus the search"
-  // request (e.g. Cmd+K bumps searchFocusNonce) just moves focus into it.
+  // request (e.g. Cmd+K bumps searchFocusNonce) just moves focus into it. A
+  // request from before the list was mounted counts too, and each one counts
+  // once: the next mount of the list does not take the focus again.
   useEffect(() => {
     if (searchFocusNonce > 0) {
       inputRef.current?.focus();
       inputRef.current?.select();
+      useChatStore.setState({ searchFocusNonce: 0 });
     }
   }, [searchFocusNonce]);
 
