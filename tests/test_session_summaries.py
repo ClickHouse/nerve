@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 
 import pytest
 import pytest_asyncio
@@ -634,3 +636,33 @@ class TestTheAnswer:
 
         assert links(*known[:5]) == links(*known[:5], "#1") == 5
         assert links(*known) == links(known[0], "#9") == links(known[0], 5) == 0
+
+
+def test_the_request_to_the_model_is_not_in_the_debug_log():
+    """With the real SDK, which writes each request at DEBUG. In its own
+    process, because the setup of the log is for the whole process."""
+    script = """
+import asyncio, logging
+import anthropic, httpx2
+from nerve.cli import setup_logging
+
+def reply(request):
+    assert b"SECRET-CHAT" in request.content
+    return httpx2.Response(400, json={"error": {"type": "made_up", "message": "SECRET-ANSWER"}})
+
+async def main():
+    http = anthropic.DefaultAsyncHttpxClient(transport=httpx2.MockTransport(reply))
+    async with anthropic.AsyncAnthropic(api_key="made-up", http_client=http, max_retries=0) as client:
+        try:
+            await client.messages.create(
+                model="m", max_tokens=5, messages=[{"role": "user", "content": "SECRET-CHAT"}],
+            )
+        except anthropic.BadRequestError:
+            logging.getLogger("nerve").debug("the call is done")
+
+setup_logging(verbose=True)
+asyncio.run(main())
+"""
+    log = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=60).stderr
+    assert "the call is done" in log
+    assert "SECRET" not in log
