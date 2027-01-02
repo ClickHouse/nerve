@@ -469,7 +469,8 @@ interface ChatState {
   searchQuery: string;
   searchResults: Session[] | null;  // null = not searching
   searchLoading: boolean;
-  /** Bumped whenever something wants the sidebar search input focused (e.g. Cmd+K). */
+  /** Bumped whenever something wants the sidebar search input focused (e.g. Cmd+K).
+   *  The sidebar sets it back to 0 when it did that. */
   searchFocusNonce: number;
   // Composer model picker: options from GET /api/models (Anthropic default +
   // locally-installed Ollama models), the server's default id, and the user's
@@ -563,7 +564,8 @@ interface ChatState {
    */
   keepUnsentWork: () => void;
   markSeen: (sessionId: string) => void;
-  deleteSession: (id: string) => Promise<void>;
+  /** False when the server did not delete it. */
+  deleteSession: (id: string) => Promise<boolean>;
   archiveSession: (id: string) => Promise<void>;
   unarchiveSession: (id: string) => Promise<void>;
   /** Append the next page of conversations to the feed (the '...' row). */
@@ -1624,12 +1626,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
           await get().switchSession(remaining[0].id);
         }
       }
+      return true;
     } catch (e) {
       console.error('Failed to delete session:', e);
       // 409: a turn of the session runs or waits in its queue.
       if (e instanceof Error && e.message.startsWith('409:')) {
         window.alert('Could not delete this chat: it is running or has queued messages. Stop it, then delete it.');
       }
+      return false;
     }
   },
 

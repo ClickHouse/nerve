@@ -13,13 +13,19 @@ const POPOVER_ID = 'context-popover';
  * and Compact. Render it with `key={sessionId}`, so a session switch starts
  * it fresh.
  */
-export function ContextBar({ usage, sessionId, backend, busy, sessionCostUsd }: {
+export function ContextBar({ usage, sessionId, backend, busy, sessionCostUsd, short = false }: {
   usage: ContextUsage;
   sessionId: string;
   backend: string;
   /** A turn runs: Compact is disabled until the agent is idle. */
   busy: boolean;
   sessionCostUsd?: number;
+  /**
+   * For a bar that is a container (`@container`): the percentage and a short
+   * bar at every width, as on a phone. Below 36rem of the bar, one button
+   * stands on the right of the meter, and the popover ends at its edge.
+   */
+  short?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   // The last breakdown, with the usage it was loaded after: the next turn's
@@ -139,11 +145,13 @@ export function ContextBar({ usage, sessionId, backend, busy, sessionCostUsd }: 
         // (28 px + 2 x 8 px) and keeps the header and the meter as they are.
         className="relative flex items-center gap-2 h-7 px-1.5 rounded hover:bg-surface-raised cursor-pointer transition-colors before:absolute before:inset-x-0 before:-inset-y-2 md:before:hidden"
       >
-        <span className="hidden md:inline text-xs text-text-dim whitespace-nowrap tabular-nums">
-          {exact ? '' : '~'}{formatTokens(used)} / {formatTokens(max)}
-        </span>
-        <span className="md:hidden text-xs text-text-dim tabular-nums">{Math.round(pct)}%</span>
-        <span className="w-10 md:w-20 h-1.5 bg-border-subtle rounded-full overflow-hidden">
+        {!short && (
+          <span className="hidden md:inline text-xs text-text-dim whitespace-nowrap tabular-nums">
+            {exact ? '' : '~'}{formatTokens(used)} / {formatTokens(max)}
+          </span>
+        )}
+        <span className={`${short ? '' : 'md:hidden '}text-xs text-text-dim tabular-nums`}>{Math.round(pct)}%</span>
+        <span className={`w-10 ${short ? '' : 'md:w-20 '}h-1.5 bg-border-subtle rounded-full overflow-hidden`}>
           <span
             className="block h-full rounded-full transition-all duration-300"
             style={{ width: `${pct}%`, backgroundColor: meterColor(pct) }}
@@ -153,6 +161,7 @@ export function ContextBar({ usage, sessionId, backend, busy, sessionCostUsd }: 
       {open && (
         <ContextPopover
           id={POPOVER_ID}
+          place={short ? '-right-11 @xl:right-0' : undefined}
           used={used}
           exact={exact}
           max={max}

@@ -5436,6 +5436,24 @@ class FilesConfig:
 
 
 @dataclass
+class UiConfig:
+    """The web UI (``ui``).
+
+    ``experimental`` turns on the experimental pages for everybody who uses
+    this agent: a second version of the chat page with written summaries. The
+    web UI learns of it from ``GET /api/auth/me`` (``experimental_ui``). Off,
+    the web UI and the server behave as without the setting.
+    """
+
+    experimental: bool = False
+
+    @classmethod
+    @_coerced
+    def from_dict(cls, d: dict) -> UiConfig:
+        return cls(experimental=d.get("experimental", False))
+
+
+@dataclass
 class XmemoryConfig:
     """xmemory.ai structured memory — optional, runs alongside memU.
 
@@ -5591,6 +5609,7 @@ class NerveConfig:
     langfuse: LangfuseConfig = field(default_factory=LangfuseConfig)
     xmemory: XmemoryConfig = field(default_factory=XmemoryConfig)
     files: FilesConfig = field(default_factory=FilesConfig)
+    ui: UiConfig = field(default_factory=UiConfig)
     mcp_endpoint: McpEndpointConfig = field(default_factory=McpEndpointConfig)
     mcp_apps: McpAppsConfig = field(default_factory=McpAppsConfig)
     artifacts: ArtifactsConfig = field(default_factory=ArtifactsConfig)
@@ -6157,6 +6176,7 @@ class NerveConfig:
             langfuse=LangfuseConfig.from_dict(d.get("langfuse", {})),
             xmemory=XmemoryConfig.from_dict(d.get("xmemory", {})),
             files=FilesConfig.from_dict(d.get("files", {})),
+            ui=UiConfig.from_dict(d.get("ui") or {}),
             mcp_endpoint=McpEndpointConfig.from_dict(d.get("mcp_endpoint", {})),
             mcp_apps=McpAppsConfig.from_dict(d.get("mcp_apps") or {}),
             artifacts=ArtifactsConfig.from_dict(d.get("artifacts") or {}),

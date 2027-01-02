@@ -1,5 +1,5 @@
 import { useEffect, useMemo } from 'react';
-import { Routes, Route, Navigate, useNavigate, useLocation } from 'react-router-dom';
+import { Routes, Route, Navigate, useMatch, useNavigate, useLocation } from 'react-router-dom';
 import type { Location } from 'react-router-dom';
 import { useAuthStore } from './stores/authStore';
 import { ws } from './api/websocket';
@@ -14,6 +14,7 @@ import { LoginPage } from './components/Auth/LoginPage';
 import { SessionExpiredOverlay } from './components/Auth/SessionExpiredOverlay';
 import { HostedProblemScreen } from './components/Auth/HostedProblemScreen';
 import { AppShell } from './components/Layout/AppShell';
+import { ExperimentalChat } from './components/Layout/ExperimentalChat';
 import { ChatPage } from './pages/ChatPage';
 import { InboxPage } from './pages/InboxPage';
 import { FilesPage } from './pages/FilesPage';
@@ -46,9 +47,19 @@ import { SetupLanding } from './components/Setup/SetupLanding';
 import { ShortcutsModal } from './components/ShortcutsModal';
 import { Tour } from './components/Tour/Tour';
 import { TourOffer } from './components/Tour/TourOffer';
+import type { ChatPageState } from './hooks/useChatPage';
+import { pageCode, usePageCode } from './hooks/usePageCode';
+import { useExperimentalStore } from './stores/experimentalStore';
 import { useSetupStore } from './stores/setupStore';
 import { useMcpAppsStore } from './stores/mcpAppsStore';
 import { useDocumentTitle } from './stores/titleStore';
+
+// The experimental pages are in their own chunk, which loads only while the
+// switch is on. No other file imports from `experimental/`
+// (`experimental/imports.test.ts`).
+const experimentalChatPage = pageCode<{ page: ChatPageState }>(
+  () => import('./experimental/ExperimentalChatPage').then((m) => ({ default: m.ExperimentalChatPage })),
+);
 
 function App() {
   const {
@@ -65,6 +76,10 @@ function App() {
   const problem = useHostedStore((s) => s.problem);
   const reentering = useHostedStore((s) => s.reentering);
   const stopped = stopsApp(problem);
+  const experimental = useExperimentalStore((s) => s.enabled);
+  const experimentalChatReady = usePageCode(experimentalChatPage, {
+    wanted: experimental, open: !!useMatch('/chat/:sessionId?'),
+  });
   const live = ready && authenticated && !stopped && !reentering;
   // The browser tab title: the agent's name and the open session's title.
   useDocumentTitle();
@@ -134,7 +149,12 @@ function App() {
         <Route element={<AppShell />}>
           <Route path="/" element={<Home />} />
           <Route path="/inbox" element={<InboxPage />} />
-          <Route path="/chat/:sessionId?" element={<ChatPage />} />
+          <Route
+            path="/chat/:sessionId?"
+            element={experimental
+              ? <ExperimentalChat ready={experimentalChatReady} Page={experimentalChatPage.Page} />
+              : <ChatPage />}
+          />
           <Route path="/files/*" element={<FilesPage />} />
           <Route path="/tasks" element={<TasksPage />} />
           <Route path="/tasks/:taskId" element={<TaskDetailPage />} />

@@ -124,6 +124,9 @@ member is absent when the variable is not set, is blank, or has a control
 character. The web UI puts the name in the browser tab title (see
 [Layout](web-ui.md#layout)).
 
+While the experimental pages are on ([`ui.experimental`](config.md#web-ui)),
+the answer also has `"experimental_ui": true`. Otherwise the member is absent.
+
 ### Accounts
 
 Every signed-in account can manage accounts. System credentials cannot. Account
@@ -917,6 +920,32 @@ browser has push on (`delivered`: a push service took it). In external mode
 the `webpush` result is always there, and `delivered` says whether the
 platform took the notification for push. `silenced` is true
 when a silence rule matched, so only the panel shows it.
+
+#### `GET /api/settings/experimental`
+
+```json
+{
+  "read_only_reason": null,
+  "fields": {
+    "ui.experimental": { "value": false, "state": "editable", "file": "settings.yaml", "reason": null }
+  },
+  "summaries": { "available": true, "reason": null }
+}
+```
+
+The one field is `ui.experimental`, the switch of the experimental pages. The
+states are those of the notifications section. `summaries` says whether Nerve
+can write the summaries of the chats: `available` is `false` without a
+credential for its own model calls (an API key, Amazon Bedrock or the local
+proxy), and `reason` is then a text for the person.
+
+#### `PUT /api/settings/experimental`
+
+`{"ui.experimental": true}` or `false`, with the checks, the errors and the
+reload of `PUT /api/settings/notifications`. Another value than a boolean is
+`400 {detail, field}`. The response is the `GET` body with `reload_errors`. The
+change applies with the reload. A browser tab takes it from its next
+`GET /api/auth/me`.
 
 ### Notifications
 

@@ -25,7 +25,7 @@ export {
   CircleDashed, CircleDollarSign, CircleHelp, CircleX, Clock, Clock3,
   Columns3, Compass, Copy, CornerDownLeft, Cpu, Database, DollarSign, Download,
   Edit3, ExternalLink, Eye, EyeOff, File, FileCheck, FileDiff, FileEdit,
-  FilePlus, FileText, Files, Filter, Folder, FolderOpen, GitBranch,
+  FilePlus, FileText, Files, Filter, FlaskConical, Folder, FolderOpen, GitBranch,
   GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft,
   Globe, GripVertical, Hammer, HardDrive, HelpCircle, History,
   Hourglass, Inbox, Lightbulb, List, ListTodo, Loader2, Lock, LogOut, Mail,

@@ -54,6 +54,16 @@ export interface NotificationSettings {
   reload_errors?: Record<string, string>;
 }
 
+export interface ExperimentalSettings {
+  /** Why nothing here can change (lockdown), or null. */
+  read_only_reason: string | null;
+  fields: { 'ui.experimental': SettingField<boolean> };
+  /** Whether Nerve can write summaries of the chats; `reason` is a text for the person when it cannot. */
+  summaries: { available: boolean; reason: string | null };
+  /** `PUT` only: `{part: error}` for each part that did not reload. */
+  reload_errors?: Record<string, string>;
+}
+
 export interface NotificationTestResult {
   notification_id: string;
   /** A silence rule matched the test, so only the panel shows it. */

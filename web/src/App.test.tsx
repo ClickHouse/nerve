@@ -13,6 +13,7 @@ vi.mock('./api/client', async () => {
       authStatus: vi.fn(), getViewer: vi.fn(), login: vi.fn(),
       listActors: vi.fn().mockResolvedValue({ actors: [] }),
       setupState: vi.fn(),
+      settingsExperimental: vi.fn(() => new Promise(() => {})),
       setupHostLogin: vi.fn(async () => ({ available: false, kind: null, source: null })),
     },
     setToken: vi.fn(),
@@ -49,6 +50,17 @@ vi.mock('./stores/chatStore', () => {
 // shell is replaced by its outlet so routing still resolves through it.
 vi.mock('./components/Layout/AppShell', () => ({ AppShell: () => <Outlet /> }));
 vi.mock('./pages/ChatPage', () => ({ ChatPage: () => <div>the chat page</div> }));
+vi.mock('./hooks/useChatPage', () => ({ useChatPage: () => ({}) }));
+const experimentalChunk = vi.hoisted(() => ({ loads: 0, fails: false }));
+vi.mock('./experimental/ExperimentalChatPage', () => {
+  experimentalChunk.loads += 1;
+  return {
+    ExperimentalChatPage: () => {
+      if (experimentalChunk.fails) throw new Error('broken');
+      return <div>the experimental chat page</div>;
+    },
+  };
+});
 vi.mock('./pages/InboxPage', () => ({ InboxPage: () => <div>the inbox page</div> }));
 vi.mock('./pages/AccountsPage', () => ({
   AccountsPage: () => <div>the accounts page</div>,
@@ -65,6 +77,7 @@ import { ws } from './api/websocket';
 import App from './App';
 import { MOBILE_QUERY } from './hooks/useMediaQuery';
 import { useAuthStore } from './stores/authStore';
+import { useExperimentalStore } from './stores/experimentalStore';
 import { useChatStore } from './stores/chatStore';
 import { useSetupStore } from './stores/setupStore';
 import { useSideQuestionStore } from './stores/sideQuestionStore';
@@ -625,5 +638,63 @@ describe('Escape with an open side question', () => {
 
     fireEvent.keyDown(document.body, { key: 'Escape' });
     expect(useChatStore.getState().stopSession).toHaveBeenCalledTimes(stops + 1);
+  });
+});
+
+describe('the experimental pages', () => {
+  const openAt = (path: string) => render(<MemoryRouter initialEntries={[path]}><App /></MemoryRouter>);
+
+  beforeEach(() => {
+    tokenInStorage.mockReturnValue('a-stored-token');
+    authStatus.mockResolvedValue(status());
+    experimentalChunk.fails = false;
+  });
+  afterEach(() => { act(() => useExperimentalStore.setState({ enabled: false })); });
+
+  it('do not load while the switch is off', async () => {
+    openAt('/chat');
+    expect(await screen.findByText('the chat page')).toBeInTheDocument();
+    expect(experimentalChunk.loads).toBe(0);
+  });
+
+  it('show at the address of the chat page, and that page never shows before them', async () => {
+    getViewer.mockResolvedValue({ ...me(), experimental_ui: true });
+    const shown: string[] = [];
+    const observer = new MutationObserver(() => {
+      if (screen.queryByText('the chat page')) shown.push('the chat page');
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+
+    openAt('/chat/a1b2c3d4');
+    expect(await screen.findByText('the experimental chat page')).toBeInTheDocument();
+    observer.disconnect();
+    expect(shown).toEqual([]);
+  });
+
+  it('take over and give back the open page when the switch changes', async () => {
+    openAt('/chat');
+    await screen.findByText('the chat page');
+
+    act(() => useExperimentalStore.setState({ enabled: true }));
+    expect(await screen.findByText('the experimental chat page')).toBeInTheDocument();
+    expect(screen.queryByText('the chat page')).toBeNull();
+
+    act(() => useExperimentalStore.setState({ enabled: false }));
+    expect(screen.getByText('the chat page')).toBeInTheDocument();
+    expect(screen.queryByText('the experimental chat page')).toBeNull();
+  });
+
+  it('leave the app in place when one fails, with a way to turn them off', async () => {
+    getViewer.mockResolvedValue({ ...me(), experimental_ui: true });
+    experimentalChunk.fails = true;
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    openAt('/chat');
+    expect(await screen.findByRole('alert')).toHaveTextContent('This page could not be shown');
+    expect(screen.getByRole('button', { name: 'Load again' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('link', { name: 'Settings' }));
+    expect(await screen.findByRole('heading', { name: 'Experimental' })).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 });

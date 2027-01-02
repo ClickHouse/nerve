@@ -18,6 +18,16 @@
 export const RELOAD_GUARD_MS = 30_000
 export const RELOAD_STORAGE_KEY = 'nerve:stale-chunk-reload-at'
 
+// The errors of chunks that the page on screen does not need.
+const notNeeded = new WeakSet<object>()
+
+// Says that the page on screen does not need the chunk that failed with this
+// error, for example one that loaded before its page opens. That failure alone
+// does not reload the page. Call it when the import rejects.
+export function keepPageAfter(error: unknown): void {
+  if (typeof error === 'object' && error !== null) notNeeded.add(error)
+}
+
 export interface StaleChunkReloadOptions {
   // Runs at once on every failure, before the server check. A failed lazy
   // component can unmount the app during that check, and the unmount drops
@@ -59,12 +69,13 @@ function rememberReload(at: number): boolean {
   }
 }
 
-// Returns the handler for one `vite:preloadError` event. It resolves to true
-// when it reloaded the page. Several chunks of one render fail together; only
-// the first failure checks the server, the rest wait for that check.
+// Returns the handler for the import error of one `vite:preloadError` event.
+// It resolves to true when it reloaded the page. Several chunks of one render
+// fail together; only the first failure checks the server, the rest wait for
+// that check.
 export function createStaleChunkHandler(
   options: StaleChunkReloadOptions = {},
-): () => Promise<boolean> {
+): (error?: unknown) => Promise<boolean> {
   const {
     onFailure,
     beforeReload,
@@ -73,10 +84,14 @@ export function createStaleChunkHandler(
     now = Date.now,
   } = options
   let pending: Promise<boolean> | null = null
+  let errors: unknown[] = []
 
   const attempt = async (): Promise<boolean> => {
     if (now() - lastReloadAt() < RELOAD_GUARD_MS) return false
     if (!(await serverReachable())) return false
+    // The import rejects right after its event, before the server answers a
+    // request. So `keepPageAfter` had its turn by now.
+    if (errors.every(error => notNeeded.has(error as object))) return false
     if (!rememberReload(now())) return false
     try {
       beforeReload?.()
@@ -87,14 +102,16 @@ export function createStaleChunkHandler(
     return true
   }
 
-  return () => {
+  return (error) => {
     try {
       onFailure?.()
     } catch (e) {
       console.error('Could not save the unsent work after a failed chunk:', e)
     }
+    errors.push(error)
     pending ??= attempt().finally(() => {
       pending = null
+      errors = []
     })
     return pending
   }
@@ -105,7 +122,7 @@ export function installStaleChunkReload(
   target: Window = window,
 ): void {
   const handle = createStaleChunkHandler(options)
-  target.addEventListener('vite:preloadError', () => {
-    void handle()
+  target.addEventListener('vite:preloadError', (event) => {
+    void handle((event as Event & { payload?: unknown }).payload)
   })
 }

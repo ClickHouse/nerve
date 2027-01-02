@@ -167,6 +167,24 @@ describe('the address and the chat', () => {
     expect(useChatStore.getState().mobileSidebarOpen).toBe(false);
   });
 
+  it('stays with the last address when the list of an earlier one comes late', async () => {
+    const { page } = await open('/chat/c3d4e5f6');
+    const list = vi.mocked(mocks.calls.listSessions as () => Promise<object>);
+    const answer = await list();
+    let late!: () => void;
+    list.mockImplementationOnce(() => new Promise(resolve => { late = () => resolve(answer); }));
+
+    fireEvent.click(screen.getByText('older'));
+    goBack();
+    await settled();
+    expect(page().activeSession).toBe('c3d4e5f6');
+
+    await act(async () => { late(); });
+    await settled();
+    expect(address()).toBe('/chat/c3d4e5f6');
+    expect(page().activeSession).toBe('c3d4e5f6');
+  });
+
   it('closes the drawer when the page leaves the phone layout', async () => {
     let phone = true;
     let changed = () => {};
@@ -331,5 +349,73 @@ describe('a deleted chat', () => {
     await settled();
     expect(mocks.calls.deleteSession).toHaveBeenCalledWith(NEWEST.id);
     expect(page().activeSession).toBe(OLDER.id);
+    expect(address()).toBe(`/chat/${OLDER.id}`);
+    // Back does not return to the address of the deleted chat.
+    goBack();
+    expect(address()).toBe('/tasks');
+  });
+
+  describe('with the shortcut', () => {
+    beforeEach(() => { vi.spyOn(window, 'confirm').mockReturnValue(true); });
+    const press = () => fireEvent.keyDown(document, {
+      key: 'Backspace', shiftKey: true, [isMac ? 'metaKey' : 'ctrlKey']: true,
+    });
+
+    it('puts no chat into an address that named none', async () => {
+      const { page } = await open('/chat');
+      expect(page().activeSession).toBe(NEWEST.id);
+
+      press();
+      await settled();
+      expect(page().activeSession).toBe(OLDER.id);
+      expect(address()).toBe('/chat');
+    });
+
+    it('does not put the last chat into the address again', async () => {
+      stored = [NEWEST];
+      await open('/chat');
+
+      press();
+      await settled();
+      expect(mocks.calls.deleteSession).toHaveBeenCalledWith(NEWEST.id);
+      expect(address()).toBe('/chat');
+    });
+
+    it('names no chat in the address after the last one', async () => {
+      stored = [NEWEST];
+      await open(`/chat/${NEWEST.id}`);
+
+      press();
+      await settled();
+      expect(address()).toBe('/chat');
+    });
+
+    it('keeps the address when the server does not delete the chat', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      vi.mocked(mocks.calls.deleteSession as () => Promise<object>).mockRejectedValue(new Error('500: no'));
+      await open(`/chat/${NEWEST.id}`);
+
+      press();
+      await settled();
+      expect(mocks.calls.deleteSession).toHaveBeenCalledWith(NEWEST.id);
+      expect(address()).toBe(`/chat/${NEWEST.id}`);
+    });
+
+    it('leaves the person where they went while it ran', async () => {
+      let done!: () => void;
+      vi.mocked(mocks.calls.deleteSession as (id: string) => Promise<object>).mockImplementation(async (id) => {
+        await new Promise<void>(resolve => { done = resolve; });
+        stored = stored.filter(s => s.id !== id);
+        return {};
+      });
+      await open(`/chat/${NEWEST.id}`);
+
+      press();
+      goBack();
+      expect(address()).toBe('/tasks');
+      await act(async () => { done(); });
+      await settled();
+      expect(address()).toBe('/tasks');
+    });
   });
 });

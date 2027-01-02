@@ -14,7 +14,9 @@ import type { PublishedArtifact, ViewerArtifacts } from '../types/artifacts';
 import type {
   ChatShareList, ChatSharePreparation, ChatShareRequest, ChatShareResult,
 } from '../types/chatShares';
-import type { NotificationSettingValues, NotificationSettings, NotificationTestResult } from './settings';
+import type {
+  ExperimentalSettings, NotificationSettingValues, NotificationSettings, NotificationTestResult,
+} from './settings';
 import {
   gatewayDeletePushDevice, gatewayPushDevices, gatewaySavePushDevice,
   type PushDevice, type PushDevices, type PushSubscriptionBody,
@@ -664,6 +666,8 @@ export interface Viewer {
   artifacts?: ViewerArtifacts;
   /** Only when the hosting platform names the agent (`NERVE_DISPLAY_NAME`). */
   agent_name?: string;
+  /** Only while the experimental pages are on, and then true. */
+  experimental_ui?: boolean;
 }
 
 /** One page of a lazily-loaded sidebar group (Archived / System). */
@@ -1607,6 +1611,11 @@ export const api = {
   saveSettingsNotifications: (values: NotificationSettingValues) =>
     request<NotificationSettings>('/settings/notifications', {
       method: 'PUT', body: JSON.stringify(values),
+    }),
+  settingsExperimental: () => request<ExperimentalSettings>('/settings/experimental'),
+  saveSettingsExperimental: (on: boolean) =>
+    request<ExperimentalSettings>('/settings/experimental', {
+      method: 'PUT', body: JSON.stringify({ 'ui.experimental': on }),
     }),
   testSettingsNotifications: () =>
     request<NotificationTestResult>('/settings/notifications/test', { method: 'POST', body: '{}' }),

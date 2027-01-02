@@ -246,6 +246,24 @@ describe('who the session belongs to', () => {
     resetTitle();
   });
 
+  it('knows the experimental switch of the viewer before a page shows', async () => {
+    const { useExperimentalStore } = await import('./experimentalStore');
+    const atReady: boolean[] = [];
+    const stop = useAuthStore.subscribe((state, before) => {
+      if (state.ready && !before.ready) atReady.push(useExperimentalStore.getState().enabled);
+    });
+    getToken.mockReturnValue('a-token');
+    api.authStatus.mockResolvedValue(status());
+    api.getViewer.mockResolvedValue({ ...me(), experimental_ui: true });
+    await useAuthStore.getState().checkAuth();
+    stop();
+    expect(atReady).toEqual([true]);
+
+    api.getViewer.mockResolvedValue(me());
+    await useAuthStore.getState().checkAuth();
+    expect(useExperimentalStore.getState().enabled).toBe(false);
+  });
+
   it('keeps the viewer when the session has no account', async () => {
     getToken.mockReturnValue('a-token');
     api.authStatus.mockResolvedValue(status());
@@ -437,6 +455,23 @@ describe('hosted mode', () => {
 
     expect(useTitleStore.getState().agentName).toBe('Ada');
     resetTitle();
+  });
+
+  it('knows the experimental switch of the viewer before a page shows', async () => {
+    const { useExperimentalStore } = await import('./experimentalStore');
+    const atReady: boolean[] = [];
+    const stop = useAuthStore.subscribe((state, before) => {
+      if (state.ready && !before.ready) atReady.push(useExperimentalStore.getState().enabled);
+    });
+    api.authStatus.mockResolvedValue(status({ mode: 'external', login: 'none' }));
+    api.getViewer.mockResolvedValue({ ...hostedMe(), experimental_ui: true });
+    await useAuthStore.getState().checkAuth();
+    stop();
+    expect(atReady).toEqual([true]);
+
+    api.getViewer.mockResolvedValue(hostedMe());
+    await useAuthStore.getState().checkAuth();
+    expect(useExperimentalStore.getState().enabled).toBe(false);
   });
 
   it('shows the unavailable screen when the actor cannot be read', async () => {

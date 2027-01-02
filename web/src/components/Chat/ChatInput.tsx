@@ -16,7 +16,7 @@ import { api } from '../../api/client';
 import { randomUUID } from '../../utils/uuid';
 import { findSessionById } from '../../utils/findSession';
 import { fileKind } from '../../utils/fileKind';
-import { FOCUS_COMPOSER_COMBO, formatCombo } from '../../utils/keyboard';
+import { FOCUS_COMPOSER_COMBO, formatCombo, isTypingTarget } from '../../utils/keyboard';
 import { PromptRewriteCard } from './PromptRewriteCard';
 import { DaybreakToggle } from './DaybreakToggle';
 import { FileTile } from './FileTile';
@@ -487,10 +487,21 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
     cancelRewrite(false);
   }, [activeSession, cancelRewrite]);
 
+  // A chat that opens takes the focus, so you can start typing right away. The
+  // chat that opens with the page leaves it in a field where you type already:
+  // Cmd+K on another page opens this page for its session search. That chat is
+  // an ordinary one as soon as another one was open.
+  const openedWithPage = useRef<string | null>('');
+  const focusOpenedChat = useCallback(() => {
+    if (openedWithPage.current === '') openedWithPage.current = activeSession;
+    else if (openedWithPage.current !== activeSession) openedWithPage.current = null;
+    if (openedWithPage.current !== null && isTypingTarget(document.activeElement)) return;
+    textareaRef.current?.focus();
+  }, [activeSession]);
+
   // Load this chat's saved draft when switching sessions — an empty box for a
   // chat with no draft, the unfinished text for one that has it. Reads via
   // getState so a draft mutation (the keystrokes below) doesn't reload mid-edit.
-  // Focus the composer on every switch so you can start typing right away.
   useEffect(() => {
     // A write that still waits is for the chat that the composer leaves. It
     // is done now, however the chat changed: the first keystroke, send or
@@ -508,8 +519,8 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
     resetSlash();
     historyIndexRef.current = -1;
     historyStashRef.current = '';
-    if (activeSession) setTimeout(() => textareaRef.current?.focus(), 0);
-  }, [activeSession, setDraft, writeDelayedDraft, resetSlash]);
+    if (activeSession) setTimeout(focusOpenedChat, 0);
+  }, [activeSession, setDraft, writeDelayedDraft, resetSlash, focusOpenedChat]);
 
   // The latest composer text, for the agent-store subscription below.
   const inputRef = useRef(input);
@@ -597,10 +608,8 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
 
   // Auto-focus textarea when active session changes (new chat or session switch)
   useEffect(() => {
-    if (activeSession && !disabled && textareaRef.current) {
-      textareaRef.current.focus();
-    }
-  }, [activeSession, disabled]);
+    if (activeSession && !disabled) focusOpenedChat();
+  }, [activeSession, disabled, focusOpenedChat]);
 
   // Cleanup object URLs on unmount
   useEffect(() => {
