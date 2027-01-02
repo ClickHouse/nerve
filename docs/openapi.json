@@ -1,0 +1,2313 @@
+{
+  "components": {
+    "schemas": {
+      "AccountCreateRequest": {
+        "properties": {
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Name"
+          },
+          "password": {
+            "minLength": 1,
+            "title": "Password",
+            "type": "string"
+          },
+          "username": {
+            "title": "Username",
+            "type": "string"
+          }
+        },
+        "required": [
+          "username",
+          "password"
+        ],
+        "title": "AccountCreateRequest",
+        "type": "object"
+      },
+      "AccountListResponse": {
+        "properties": {
+          "accounts": {
+            "items": {
+              "$ref": "#/components/schemas/AccountOut"
+            },
+            "title": "Accounts",
+            "type": "array"
+          }
+        },
+        "required": [
+          "accounts"
+        ],
+        "title": "AccountListResponse",
+        "type": "object"
+      },
+      "AccountOut": {
+        "description": "One account, as an authenticated caller may see it.\n\nExplicitly not here: ``credential`` (the bcrypt hash) and\n``credential_source`` (where it lives). ``has_password`` is the only thing\na UI needs from either, and it is a boolean.",
+        "properties": {
+          "actor_id": {
+            "title": "Actor Id",
+            "type": "string"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Name"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "has_password": {
+            "title": "Has Password",
+            "type": "boolean"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "username": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Username"
+          }
+        },
+        "required": [
+          "id",
+          "actor_id",
+          "username",
+          "display_name",
+          "enabled",
+          "has_password",
+          "created_at"
+        ],
+        "title": "AccountOut",
+        "type": "object"
+      },
+      "AccountPatchRequest": {
+        "properties": {
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Name"
+          },
+          "username": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Username"
+          }
+        },
+        "title": "AccountPatchRequest",
+        "type": "object"
+      },
+      "ClaimRequest": {
+        "description": "Exactly one of ``password`` and ``passwordless: true``.\n\n``username`` is required with a password and optional without one.",
+        "properties": {
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Name"
+          },
+          "password": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Password"
+          },
+          "passwordless": {
+            "default": false,
+            "title": "Passwordless",
+            "type": "boolean"
+          },
+          "setup_token": {
+            "minLength": 1,
+            "title": "Setup Token",
+            "type": "string"
+          },
+          "username": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Username"
+          }
+        },
+        "required": [
+          "setup_token"
+        ],
+        "title": "ClaimRequest",
+        "type": "object"
+      },
+      "ClaimResponse": {
+        "description": "The client session created by a successful claim.",
+        "properties": {
+          "token": {
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token"
+        ],
+        "title": "ClaimResponse",
+        "type": "object"
+      },
+      "LoginRequest": {
+        "properties": {
+          "password": {
+            "title": "Password",
+            "type": "string"
+          },
+          "username": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Username"
+          }
+        },
+        "required": [
+          "password"
+        ],
+        "title": "LoginRequest",
+        "type": "object"
+      },
+      "LoginResponse": {
+        "properties": {
+          "token": {
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token"
+        ],
+        "title": "LoginResponse",
+        "type": "object"
+      },
+      "MessageRequest": {
+        "properties": {
+          "client_msg_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Msg Id"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          }
+        },
+        "required": [
+          "message"
+        ],
+        "title": "MessageRequest",
+        "type": "object"
+      },
+      "MessageResponse": {
+        "properties": {
+          "response": {
+            "title": "Response",
+            "type": "string"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "response",
+          "session_id"
+        ],
+        "title": "MessageResponse",
+        "type": "object"
+      },
+      "PasswordChangeRequest": {
+        "properties": {
+          "current_password": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Password"
+          },
+          "new_password": {
+            "minLength": 1,
+            "title": "New Password",
+            "type": "string"
+          }
+        },
+        "required": [
+          "new_password"
+        ],
+        "title": "PasswordChangeRequest",
+        "type": "object"
+      },
+      "Refused_TaskCreateRefusal_": {
+        "properties": {
+          "detail": {
+            "$ref": "#/components/schemas/TaskCreateRefusal"
+          }
+        },
+        "required": [
+          "detail"
+        ],
+        "title": "Refused[TaskCreateRefusal]",
+        "type": "object"
+      },
+      "Refused_TaskStartRefusal_": {
+        "properties": {
+          "detail": {
+            "$ref": "#/components/schemas/TaskStartRefusal"
+          }
+        },
+        "required": [
+          "detail"
+        ],
+        "title": "Refused[TaskStartRefusal]",
+        "type": "object"
+      },
+      "Refused_TaskUpdateRefusal_": {
+        "properties": {
+          "detail": {
+            "$ref": "#/components/schemas/TaskUpdateRefusal"
+          }
+        },
+        "required": [
+          "detail"
+        ],
+        "title": "Refused[TaskUpdateRefusal]",
+        "type": "object"
+      },
+      "RestartResponse": {
+        "properties": {
+          "command": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Command"
+          },
+          "generation": {
+            "title": "Generation",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "mode": {
+            "title": "Mode",
+            "type": "string"
+          },
+          "timeout_hint_seconds": {
+            "default": 0,
+            "title": "Timeout Hint Seconds",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "mode",
+          "generation",
+          "message"
+        ],
+        "title": "RestartResponse",
+        "type": "object"
+      },
+      "SimilarTask": {
+        "properties": {
+          "deadline": {
+            "title": "Deadline",
+            "type": "string"
+          },
+          "distinct_by": {
+            "title": "Distinct By",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "same_source": {
+            "title": "Same Source",
+            "type": "boolean"
+          },
+          "shared": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Shared",
+            "type": "array"
+          },
+          "shared_identifiers": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Shared Identifiers",
+            "type": "array"
+          },
+          "similarity": {
+            "title": "Similarity",
+            "type": "number"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "status",
+          "deadline",
+          "similarity",
+          "shared",
+          "shared_identifiers",
+          "same_source",
+          "distinct_by"
+        ],
+        "title": "SimilarTask",
+        "type": "object"
+      },
+      "Task": {
+        "description": "The row of a task. The text is only in ``TaskDetail``.",
+        "properties": {
+          "comment_count": {
+            "title": "Comment Count",
+            "type": "integer"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "created_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created Session Id"
+          },
+          "created_session_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created Session Title"
+          },
+          "deadline": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deadline"
+          },
+          "escalation_level": {
+            "title": "Escalation Level",
+            "type": "integer"
+          },
+          "file_path": {
+            "title": "File Path",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "last_reminded_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Reminded At"
+          },
+          "position": {
+            "title": "Position",
+            "type": "number"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "source_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Url"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "tags": {
+            "title": "Tags",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "file_path",
+          "title",
+          "status",
+          "source",
+          "source_url",
+          "deadline",
+          "created_at",
+          "updated_at",
+          "escalation_level",
+          "last_reminded_at",
+          "tags",
+          "position",
+          "revision",
+          "comment_count",
+          "created_session_id",
+          "created_session_title"
+        ],
+        "title": "Task",
+        "type": "object"
+      },
+      "TaskBoard": {
+        "properties": {
+          "lanes": {
+            "items": {
+              "$ref": "#/components/schemas/TaskLane"
+            },
+            "title": "Lanes",
+            "type": "array"
+          },
+          "status_since": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Status Since",
+            "type": "object"
+          },
+          "statuses": {
+            "items": {
+              "$ref": "#/components/schemas/TaskStatus"
+            },
+            "title": "Statuses",
+            "type": "array"
+          }
+        },
+        "required": [
+          "statuses",
+          "lanes",
+          "status_since"
+        ],
+        "title": "TaskBoard",
+        "type": "object"
+      },
+      "TaskComment": {
+        "properties": {
+          "actor_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actor Id"
+          },
+          "body": {
+            "title": "Body",
+            "type": "string"
+          },
+          "caused_by_actor_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Caused By Actor Id"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "task_id",
+          "body",
+          "actor_id",
+          "caused_by_actor_id",
+          "created_at"
+        ],
+        "title": "TaskComment",
+        "type": "object"
+      },
+      "TaskCommentAdded": {
+        "properties": {
+          "comment": {
+            "$ref": "#/components/schemas/TaskComment"
+          }
+        },
+        "required": [
+          "comment"
+        ],
+        "title": "TaskCommentAdded",
+        "type": "object"
+      },
+      "TaskCommentDeleted": {
+        "properties": {
+          "deleted": {
+            "title": "Deleted",
+            "type": "boolean"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "deleted"
+        ],
+        "title": "TaskCommentDeleted",
+        "type": "object"
+      },
+      "TaskCommentList": {
+        "properties": {
+          "comments": {
+            "items": {
+              "$ref": "#/components/schemas/TaskComment"
+            },
+            "title": "Comments",
+            "type": "array"
+          }
+        },
+        "required": [
+          "comments"
+        ],
+        "title": "TaskCommentList",
+        "type": "object"
+      },
+      "TaskCommentRequest": {
+        "properties": {
+          "body": {
+            "title": "Body",
+            "type": "string"
+          }
+        },
+        "required": [
+          "body"
+        ],
+        "title": "TaskCommentRequest",
+        "type": "object"
+      },
+      "TaskCreateRefusal": {
+        "properties": {
+          "duplicates": {
+            "items": {
+              "$ref": "#/components/schemas/SimilarTask"
+            },
+            "title": "Duplicates",
+            "type": "array"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "reason": {
+            "enum": [
+              "duplicate",
+              "refused"
+            ],
+            "title": "Reason",
+            "type": "string"
+          },
+          "related": {
+            "items": {
+              "$ref": "#/components/schemas/SimilarTask"
+            },
+            "title": "Related",
+            "type": "array"
+          }
+        },
+        "required": [
+          "message",
+          "reason",
+          "duplicates",
+          "related"
+        ],
+        "title": "TaskCreateRefusal",
+        "type": "object"
+      },
+      "TaskCreateRequest": {
+        "properties": {
+          "confirm_duplicate": {
+            "default": false,
+            "title": "Confirm Duplicate",
+            "type": "boolean"
+          },
+          "content": {
+            "default": "",
+            "title": "Content",
+            "type": "string"
+          },
+          "deadline": {
+            "default": "",
+            "title": "Deadline",
+            "type": "string"
+          },
+          "source": {
+            "default": "manual",
+            "title": "Source",
+            "type": "string"
+          },
+          "source_url": {
+            "default": "",
+            "title": "Source Url",
+            "type": "string"
+          },
+          "status": {
+            "default": "",
+            "title": "Status",
+            "type": "string"
+          },
+          "tags": {
+            "default": "",
+            "title": "Tags",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "title": "TaskCreateRequest",
+        "type": "object"
+      },
+      "TaskCreated": {
+        "properties": {
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "related": {
+            "items": {
+              "$ref": "#/components/schemas/SimilarTask"
+            },
+            "title": "Related",
+            "type": "array"
+          },
+          "task": {
+            "$ref": "#/components/schemas/Task"
+          }
+        },
+        "required": [
+          "task",
+          "message",
+          "related"
+        ],
+        "title": "TaskCreated",
+        "type": "object"
+      },
+      "TaskDetail": {
+        "properties": {
+          "comment_count": {
+            "title": "Comment Count",
+            "type": "integer"
+          },
+          "content": {
+            "title": "Content",
+            "type": "string"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "created_by_actor_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By Actor Id"
+          },
+          "created_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created Session Id"
+          },
+          "created_session_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created Session Title"
+          },
+          "deadline": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deadline"
+          },
+          "escalation_level": {
+            "title": "Escalation Level",
+            "type": "integer"
+          },
+          "file_path": {
+            "title": "File Path",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "last_reminded_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Reminded At"
+          },
+          "position": {
+            "title": "Position",
+            "type": "number"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "sessions": {
+            "items": {
+              "$ref": "#/components/schemas/TaskSession"
+            },
+            "title": "Sessions",
+            "type": "array"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "source_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Url"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "tags": {
+            "title": "Tags",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "file_path",
+          "title",
+          "status",
+          "source",
+          "source_url",
+          "deadline",
+          "created_at",
+          "updated_at",
+          "escalation_level",
+          "last_reminded_at",
+          "tags",
+          "position",
+          "revision",
+          "comment_count",
+          "created_session_id",
+          "created_session_title",
+          "content",
+          "sessions",
+          "created_by_actor_id"
+        ],
+        "title": "TaskDetail",
+        "type": "object"
+      },
+      "TaskEvent": {
+        "properties": {
+          "actor": {
+            "title": "Actor",
+            "type": "string"
+          },
+          "actor_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actor Id"
+          },
+          "caused_by_actor_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Caused By Actor Id"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "from_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "From Status"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          },
+          "to_status": {
+            "title": "To Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "task_id",
+          "from_status",
+          "to_status",
+          "actor",
+          "created_at",
+          "actor_id",
+          "caused_by_actor_id"
+        ],
+        "title": "TaskEvent",
+        "type": "object"
+      },
+      "TaskEventList": {
+        "properties": {
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/TaskEvent"
+            },
+            "title": "Events",
+            "type": "array"
+          }
+        },
+        "required": [
+          "events"
+        ],
+        "title": "TaskEventList",
+        "type": "object"
+      },
+      "TaskLane": {
+        "properties": {
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "tasks": {
+            "items": {
+              "$ref": "#/components/schemas/Task"
+            },
+            "title": "Tasks",
+            "type": "array"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "status",
+          "total",
+          "tasks"
+        ],
+        "title": "TaskLane",
+        "type": "object"
+      },
+      "TaskSession": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "relation": {
+            "enum": [
+              "created",
+              "implemented",
+              "updated"
+            ],
+            "title": "Relation",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "relation"
+        ],
+        "title": "TaskSession",
+        "type": "object"
+      },
+      "TaskStartRefusal": {
+        "properties": {
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "plan_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only with the reason plan_pending",
+            "title": "Plan Id"
+          },
+          "reason": {
+            "enum": [
+              "done",
+              "invalid_status",
+              "plan_pending",
+              "working"
+            ],
+            "title": "Reason",
+            "type": "string"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only with the reason working",
+            "title": "Session Id"
+          }
+        },
+        "required": [
+          "message",
+          "reason"
+        ],
+        "title": "TaskStartRefusal",
+        "type": "object"
+      },
+      "TaskStartRequest": {
+        "description": "``backend`` and ``model``: both or neither, as for a plan approval.",
+        "properties": {
+          "backend": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Backend"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "note": {
+            "default": "",
+            "title": "Note",
+            "type": "string"
+          }
+        },
+        "title": "TaskStartRequest",
+        "type": "object"
+      },
+      "TaskStarted": {
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "task": {
+            "$ref": "#/components/schemas/Task"
+          }
+        },
+        "required": [
+          "task",
+          "session_id"
+        ],
+        "title": "TaskStarted",
+        "type": "object"
+      },
+      "TaskStatus": {
+        "properties": {
+          "color": {
+            "title": "Color",
+            "type": "string"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "is_system": {
+            "title": "Is System",
+            "type": "integer"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "sort_order": {
+            "title": "Sort Order",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "label",
+          "color",
+          "description",
+          "is_system",
+          "sort_order",
+          "created_at"
+        ],
+        "title": "TaskStatus",
+        "type": "object"
+      },
+      "TaskUpdateRefusal": {
+        "properties": {
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "reason": {
+            "const": "revision_conflict",
+            "title": "Reason",
+            "type": "string"
+          },
+          "task": {
+            "$ref": "#/components/schemas/Task"
+          }
+        },
+        "required": [
+          "message",
+          "reason",
+          "task"
+        ],
+        "title": "TaskUpdateRefusal",
+        "type": "object"
+      },
+      "TaskUpdateRequest": {
+        "description": "Partial task edit.\n\n``deadline`` and ``tags`` are ``None``-by-default rather than\n``\"\"``-by-default: the handler reads them by *presence*, so omitting\nthe key leaves the field alone while sending an empty string clears\nit. The remaining fields keep truthiness semantics \u2014 there is no\nmeaningful \"clear\" for a title, a status, or an appended note.\n\nWith ``expect_revision``, the edit is written only while the row still\nhas that ``revision``.",
+        "properties": {
+          "content": {
+            "default": "",
+            "title": "Content",
+            "type": "string"
+          },
+          "deadline": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deadline"
+          },
+          "expect_revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expect Revision"
+          },
+          "note": {
+            "default": "",
+            "title": "Note",
+            "type": "string"
+          },
+          "status": {
+            "default": "",
+            "title": "Status",
+            "type": "string"
+          },
+          "tags": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tags"
+          },
+          "title": {
+            "default": "",
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "title": "TaskUpdateRequest",
+        "type": "object"
+      },
+      "TaskUpdated": {
+        "properties": {
+          "task": {
+            "$ref": "#/components/schemas/Task"
+          },
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          },
+          "updated": {
+            "title": "Updated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "task",
+          "task_id",
+          "updated"
+        ],
+        "title": "TaskUpdated",
+        "type": "object"
+      },
+      "ToggleResponse": {
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "enabled"
+        ],
+        "title": "ToggleResponse",
+        "type": "object"
+      },
+      "ViewerActor": {
+        "description": "One actor, in the shape ``GET /api/actors`` returns.",
+        "properties": {
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Name"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "username": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Username"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "display_name"
+        ],
+        "title": "ViewerActor",
+        "type": "object"
+      },
+      "ViewerArtifacts": {
+        "description": "External mode only: whether the Preview tab has the Publish button\n(``artifacts.publish``), and the origin of the artifact viewer whose\naddresses the chat shows in a frame (``artifacts.viewer_origin``).",
+        "properties": {
+          "publish": {
+            "title": "Publish",
+            "type": "boolean"
+          },
+          "viewer_origin": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Viewer Origin"
+          }
+        },
+        "required": [
+          "publish",
+          "viewer_origin"
+        ],
+        "title": "ViewerArtifacts",
+        "type": "object"
+      },
+      "ViewerPreview": {
+        "description": "The Preview tab is on (``artifacts.preview``): the most bytes that\nthe files of one preview may have together.",
+        "properties": {
+          "max_bytes": {
+            "title": "Max Bytes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "max_bytes"
+        ],
+        "title": "ViewerPreview",
+        "type": "object"
+      },
+      "ViewerResponse": {
+        "properties": {
+          "account": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AccountOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "actor": {
+            "$ref": "#/components/schemas/ViewerActor"
+          },
+          "agent_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Name"
+          },
+          "artifacts": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ViewerArtifacts"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "preview": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ViewerPreview"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "actor",
+          "account"
+        ],
+        "title": "ViewerResponse",
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "title": "Nerve",
+    "version": "1"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/api/accounts": {
+      "get": {
+        "description": "Every account, oldest first \u2014 disabled ones included.\n\nDisabled rows remain as tombstones, so an install that once had multiple\naccounts cannot regain single-account login behavior.",
+        "operationId": "list_accounts_api_accounts_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Accounts"
+      },
+      "post": {
+        "description": "Add a person.\n\nRefused while the instance is passwordless or while any existing\naccount has no username \u2014 both 409 with a message saying what to do first,\nbecause both describe the instance rather than the request.",
+        "operationId": "create_account_api_accounts_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Create Account"
+      }
+    },
+    "/api/accounts/me": {
+      "get": {
+        "operationId": "get_own_account_api_accounts_me_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Own Account"
+      }
+    },
+    "/api/accounts/me/password": {
+      "put": {
+        "description": "Set your own password. Nobody can set anyone else's.\n\n``current_password`` is required whenever the account already has one \u2014\nfrom its own row or from ``auth.password_hash`` \u2014 so a stolen session token\nis not on its own enough to take the account over. An account with no\npassword may set its first one without it.\n\nAn **omitted** current password and an **empty** one are different things.\nThe first is \"I am not claiming to know it\"; the second is a claim that the\ncurrent password is the empty string, which a credential made before this\nrelease can legitimately be, so it is compared rather than rejected out of\nhand.\n\nSetting a password moves the account to its own credential, after which\n``auth.password_hash`` no longer applies to it.\n\nRefused while setup is required: only the claim may set that first password.",
+        "operationId": "change_own_password_api_accounts_me_password_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasswordChangeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Change Own Password"
+      }
+    },
+    "/api/accounts/{account_id}": {
+      "patch": {
+        "description": "Set a username and/or a display name.\n\nA username is a lookup key, not an identity: renaming changes what the\naccount logs in as and what is shown, and moves nothing that was stored \u2014\n``actor_refs.id`` is untouched, so every session and message already\nattributed to this person stays attributed to them.\n\nThis is also how the account an upgrade created \u2014 which has no username \u2014\ngets one, which it must before a second account can exist.\n\nRefused while setup is required: only the claim may change that account.",
+        "operationId": "update_account_api_accounts__account_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "account_id",
+            "required": true,
+            "schema": {
+              "title": "Account Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountPatchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Update Account"
+      }
+    },
+    "/api/accounts/{account_id}/disable": {
+      "post": {
+        "description": "Disable an account. Idempotent; 409 if it is the last enabled one.\n\nTakes effect at the account's *next* request, not retroactively: a token\nissued before this is still signed and unexpired, and the account row is\nwhat stops it \u2014 at every door. Its open WebSockets are closed.\n\nWeb Push skips its browsers while it is disabled (``list_push_subscriptions``).",
+        "operationId": "disable_account_api_accounts__account_id__disable_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "account_id",
+            "required": true,
+            "schema": {
+              "title": "Account Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Disable Account"
+      }
+    },
+    "/api/accounts/{account_id}/enable": {
+      "post": {
+        "description": "Re-enable an account. Idempotent.",
+        "operationId": "enable_account_api_accounts__account_id__enable_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "account_id",
+            "required": true,
+            "schema": {
+              "title": "Account Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Enable Account"
+      }
+    },
+    "/api/auth/login": {
+      "post": {
+        "description": "Authenticate a local account and return a session token.",
+        "operationId": "login_api_auth_login_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoginResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Login"
+      }
+    },
+    "/api/auth/me": {
+      "get": {
+        "description": "The actor this request acts as, and its local account if it has one.\n\nThe web UI compares message and session authors with ``actor``.\n``account`` is ``None`` for a credential without an account, such as the\nsystem principal's. ``preview`` is there only while the gateway serves\nthe Preview tab (``nerve/gateway/routes/preview.py``). ``artifacts`` is\nthere only in external mode with ``artifacts.publish`` or\n``artifacts.viewer_origin`` set (``nerve/gateway/routes/artifacts.py``).\n``agent_name`` is there only when ``NERVE_DISPLAY_NAME`` names the agent\n(:func:`nerve.setup_checklist.platform_agent_name`); the web UI puts it in\nthe browser tab title.",
+        "operationId": "who_am_i_api_auth_me_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ViewerResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Who Am I"
+      }
+    },
+    "/api/chat": {
+      "post": {
+        "description": "Send a message and get a response (non-streaming). Use WebSocket for streaming.",
+        "operationId": "chat_api_chat_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MessageRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Chat"
+      }
+    },
+    "/api/external-agents/{name}/disable": {
+      "post": {
+        "description": "Pause sync for ``name`` without removing it from config.",
+        "operationId": "disable_agent_api_external_agents__name__disable_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "title": "Name",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ToggleResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Disable Agent",
+        "tags": [
+          "external-agents"
+        ]
+      }
+    },
+    "/api/external-agents/{name}/enable": {
+      "post": {
+        "description": "Re-enable a previously paused agent.",
+        "operationId": "enable_agent_api_external_agents__name__enable_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "title": "Name",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ToggleResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Enable Agent",
+        "tags": [
+          "external-agents"
+        ]
+      }
+    },
+    "/api/setup/claim": {
+      "post": {
+        "description": "Atomically complete setup of the sole account, then sign the client in.",
+        "operationId": "claim_api_setup_claim_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClaimRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClaimResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Claim"
+      }
+    },
+    "/api/system/restart": {
+      "post": {
+        "description": "Restart the daemon \u2014 what ``nerve restart`` does, asked for over HTTP.\n\nTakes the state lock first, so an in-flight save (including its reload\nand its state write) has finished before anything is signalled. Nothing\nis spawned when nothing needs a restart: the configuration is reloaded\nand the answer says so. The once-per-process flag is set only after the\nhelper or the exit timer has actually started.",
+        "operationId": "restart_system_api_system_restart_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RestartResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Restart System"
+      }
+    },
+    "/api/tasks": {
+      "post": {
+        "operationId": "create_task_api_tasks_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskCreated"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refused_TaskCreateRefusal_"
+                }
+              }
+            },
+            "description": "Conflict"
+          }
+        },
+        "summary": "Create Task"
+      }
+    },
+    "/api/tasks/board": {
+      "get": {
+        "description": "Every lane in one round trip: statuses + their ordered tasks.\n\nThe board needs one page of each configured status plus that status's\nfull count. Fetching it here rather than as N filtered calls keeps the\nclient from having to know the status list before it can start fetching.\nThe lanes are read one after the other, so a task that moves in that\ntime can be in two of them, or in none.\n\n``q`` searches server-side, per lane. It has to happen here rather than\nas a client-side filter over the loaded cards: a lane is paginated, so\nfiltering what the client holds would silently miss matches deeper in\nthe lane and report \"no results\" for tasks that exist. Hits keep their\nlane order rather than FTS relevance order \u2014 the board is spatial, and\nreordering cards under a search would move them away from where the\nperson looking already knows they are.",
+        "operationId": "task_board_api_tasks_board_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "tag",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Tag",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Q",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskBoard"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Task Board"
+      }
+    },
+    "/api/tasks/{task_id}": {
+      "get": {
+        "operationId": "get_task_api_tasks__task_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Task"
+      },
+      "patch": {
+        "operationId": "update_task_api_tasks__task_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskUpdated"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refused_TaskUpdateRefusal_"
+                }
+              }
+            },
+            "description": "Conflict"
+          }
+        },
+        "summary": "Update Task"
+      }
+    },
+    "/api/tasks/{task_id}/comments": {
+      "get": {
+        "description": "A task's comments, oldest first.",
+        "operationId": "list_task_comments_api_tasks__task_id__comments_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskCommentList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Task Comments"
+      },
+      "post": {
+        "description": "Add a comment as the person who sends the request.",
+        "operationId": "add_task_comment_api_tasks__task_id__comments_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskCommentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskCommentAdded"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Add Task Comment"
+      }
+    },
+    "/api/tasks/{task_id}/comments/{comment_id}": {
+      "delete": {
+        "description": "Delete a comment. Only its author can.\n\nAccounts have no roles, so no person can delete the words of another.",
+        "operationId": "delete_task_comment_api_tasks__task_id__comments__comment_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "comment_id",
+            "required": true,
+            "schema": {
+              "title": "Comment Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskCommentDeleted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Delete Task Comment"
+      }
+    },
+    "/api/tasks/{task_id}/events": {
+      "get": {
+        "description": "A task's status history, oldest first.",
+        "operationId": "list_task_events_api_tasks__task_id__events_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 200,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskEventList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Task Events"
+      }
+    },
+    "/api/tasks/{task_id}/start": {
+      "post": {
+        "description": "Start a new chat that works on the task.",
+        "operationId": "start_task_route_api_tasks__task_id__start_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/TaskStartRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Req"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskStarted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refused_TaskStartRefusal_"
+                }
+              }
+            },
+            "description": "Conflict"
+          }
+        },
+        "summary": "Start Task Route"
+      }
+    }
+  }
+}

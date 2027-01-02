@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, StrictInt
+from pydantic import BaseModel, Field, StrictInt
 
 from nerve.agent.plan_service import TaskNotFound, TaskStartRefused, start_task
 from nerve.agent.session_options import SessionOptionsError
@@ -103,6 +104,157 @@ class TaskStatusUpdateRequest(BaseModel):
     sort_order: int | None = None
 
 
+# The answers. The routes name them with ``responses``, not ``response_model``:
+# FastAPI then writes them into docs/openapi.json and leaves the answer as it
+# is. tests/conftest.py checks that each answer fits its model.
+
+
+class Task(BaseModel):
+    """The row of a task. The text is only in ``TaskDetail``."""
+
+    id: str
+    file_path: str
+    title: str
+    status: str
+    source: str | None
+    source_url: str | None
+    deadline: str | None
+    created_at: str
+    updated_at: str
+    escalation_level: int
+    last_reminded_at: str | None
+    tags: str
+    position: float
+    revision: int
+    comment_count: int
+    created_session_id: str | None
+    created_session_title: str | None
+
+
+class TaskSession(BaseModel):
+    id: str
+    title: str
+    relation: Literal["created", "implemented", "updated"]
+
+
+class TaskDetail(Task):
+    content: str
+    sessions: list[TaskSession]
+    created_by_actor_id: str | None
+
+
+class TaskStatus(BaseModel):
+    name: str
+    label: str
+    color: str
+    description: str
+    is_system: int
+    sort_order: int
+    created_at: str | None
+
+
+class TaskLane(BaseModel):
+    status: str
+    total: int
+    tasks: list[Task]
+
+
+class TaskBoard(BaseModel):
+    statuses: list[TaskStatus]
+    lanes: list[TaskLane]
+    status_since: dict[str, str]
+
+
+class SimilarTask(BaseModel):
+    id: str
+    title: str
+    status: str
+    deadline: str
+    similarity: float
+    shared: list[str]
+    shared_identifiers: list[str]
+    same_source: bool
+    distinct_by: str
+
+
+class TaskCreated(BaseModel):
+    task: Task
+    message: str
+    related: list[SimilarTask]
+
+
+class TaskUpdated(BaseModel):
+    task: Task
+    task_id: str
+    updated: bool
+
+
+class TaskStarted(BaseModel):
+    task: Task
+    session_id: str
+
+
+class TaskComment(BaseModel):
+    id: int
+    task_id: str
+    body: str
+    actor_id: str | None
+    caused_by_actor_id: str | None
+    created_at: str
+
+
+class TaskCommentList(BaseModel):
+    comments: list[TaskComment]
+
+
+class TaskCommentAdded(BaseModel):
+    comment: TaskComment
+
+
+class TaskCommentDeleted(BaseModel):
+    id: int
+    deleted: bool
+
+
+class TaskEvent(BaseModel):
+    id: int
+    task_id: str
+    from_status: str | None
+    to_status: str
+    actor: str
+    created_at: str
+    actor_id: str | None
+    caused_by_actor_id: str | None
+
+
+class TaskEventList(BaseModel):
+    events: list[TaskEvent]
+
+
+class TaskCreateRefusal(BaseModel):
+    message: str
+    reason: Literal["duplicate", "refused"]
+    duplicates: list[SimilarTask]
+    related: list[SimilarTask]
+
+
+class TaskUpdateRefusal(BaseModel):
+    message: str
+    reason: Literal["revision_conflict"]
+    task: Task
+
+
+class TaskStartRefusal(BaseModel):
+    message: str
+    reason: Literal["done", "invalid_status", "plan_pending", "working"]
+    plan_id: str | None = Field(None, description="Only with the reason plan_pending")
+    session_id: str | None = Field(None, description="Only with the reason working")
+
+
+class Refused[Refusal](BaseModel):
+    detail: Refusal
+
+
 _ALLOWED_SORTS = {"deadline", "updated_at", "created_at", "position"}
 
 # Per-lane page size for the board. Done accumulates without bound and is
@@ -151,7 +303,7 @@ async def search_tasks(q: str, status: str = ""):
 # declaration order, so a dynamic segment declared first would swallow both.
 
 
-@router.get("/api/tasks/board")
+@router.get("/api/tasks/board", responses={200: {"model": TaskBoard}})
 async def task_board(
     limit: int = _BOARD_LANE_LIMIT,
     tag: str = "",
@@ -160,10 +312,10 @@ async def task_board(
     """Every lane in one round trip: statuses + their ordered tasks.
 
     The board needs one page of each configured status plus that status's
-    full count. Fetching it here rather than as N parallel filtered calls
-    keeps the lanes consistent with each other (a task that moves mid-load
-    can't appear in two lanes or neither) and keeps the client from having
-    to know the status list before it can start fetching.
+    full count. Fetching it here rather than as N filtered calls keeps the
+    client from having to know the status list before it can start fetching.
+    The lanes are read one after the other, so a task that moves in that
+    time can be in two of them, or in none.
 
     ``q`` searches server-side, per lane. It has to happen here rather than
     as a client-side filter over the loaded cards: a lane is paginated, so
@@ -227,7 +379,10 @@ async def list_task_tags(include_done: bool = False):
     return {"tags": await deps.db.distinct_task_tags(include_done=include_done)}
 
 
-@router.post("/api/tasks")
+@router.post("/api/tasks", responses={
+    200: {"model": TaskCreated},
+    409: {"model": Refused[TaskCreateRefusal]},
+})
 async def create_task(req: TaskCreateRequest, actor: Actor = Depends(require_auth)):
     # Route into the unified handler surface via the live registry — no
     # behavior duplication between the REST and MCP paths.
@@ -325,7 +480,10 @@ async def _move_task(task_id: str, req: TaskMoveRequest, actor: Actor) -> dict:
     return {"task": moved}
 
 
-@router.post("/api/tasks/{task_id}/start")
+@router.post("/api/tasks/{task_id}/start", responses={
+    200: {"model": TaskStarted},
+    409: {"model": Refused[TaskStartRefusal]},
+})
 async def start_task_route(
     task_id: str,
     req: TaskStartRequest | None = None,
@@ -356,7 +514,7 @@ async def list_session_tasks(session_id: str):
     return {"tasks": await deps.db.list_session_tasks(session_id)}
 
 
-@router.get("/api/tasks/{task_id}/events")
+@router.get("/api/tasks/{task_id}/events", responses={200: {"model": TaskEventList}})
 async def list_task_events(task_id: str, limit: int = 200):
     """A task's status history, oldest first."""
     deps = get_deps()
@@ -364,7 +522,7 @@ async def list_task_events(task_id: str, limit: int = 200):
     return {"events": await deps.db.list_task_events(task_id, limit=limit)}
 
 
-@router.get("/api/tasks/{task_id}/comments")
+@router.get("/api/tasks/{task_id}/comments", responses={200: {"model": TaskCommentList}})
 async def list_task_comments(task_id: str):
     """A task's comments, oldest first."""
     deps = get_deps()
@@ -373,7 +531,9 @@ async def list_task_comments(task_id: str):
     return {"comments": await deps.db.list_task_comments(task_id)}
 
 
-@router.post("/api/tasks/{task_id}/comments", status_code=201)
+@router.post("/api/tasks/{task_id}/comments", status_code=201, responses={
+    201: {"model": TaskCommentAdded},
+})
 async def add_task_comment(
     task_id: str, req: TaskCommentRequest, actor: Actor = Depends(require_auth),
 ):
@@ -392,7 +552,9 @@ async def add_task_comment(
     return {"comment": outcome["comment"]}
 
 
-@router.delete("/api/tasks/{task_id}/comments/{comment_id}")
+@router.delete("/api/tasks/{task_id}/comments/{comment_id}", responses={
+    200: {"model": TaskCommentDeleted},
+})
 async def delete_task_comment(
     task_id: str, comment_id: int, actor: Actor = Depends(require_auth),
 ):
@@ -414,7 +576,7 @@ async def delete_task_comment(
     return {"id": comment_id, "deleted": True}
 
 
-@router.get("/api/tasks/{task_id}")
+@router.get("/api/tasks/{task_id}", responses={200: {"model": TaskDetail}})
 async def get_task(task_id: str):
     deps = get_deps()
     # Under the task's lock: some changes write the row before the file. A
@@ -440,7 +602,10 @@ async def get_task(task_id: str):
     }
 
 
-@router.patch("/api/tasks/{task_id}")
+@router.patch("/api/tasks/{task_id}", responses={
+    200: {"model": TaskUpdated},
+    409: {"model": Refused[TaskUpdateRefusal]},
+})
 async def update_task(
     task_id: str, req: TaskUpdateRequest, actor: Actor = Depends(require_auth),
 ):
