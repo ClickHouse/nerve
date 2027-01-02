@@ -190,7 +190,7 @@ function Home() {
 
 /**
  * Global keyboard shortcuts — work on every page. Page-scoped chat shortcuts
- * live in ChatPage so they only activate while the chat view is mounted.
+ * live in useChatPage so they only activate while the chat view is mounted.
  *
  * Esc behavior is intentionally cascaded:
  *   1. ShortcutsModal swallows Esc first via capture-phase listener.

@@ -323,7 +323,7 @@ export function handleSessionSwitched(
   _set: Set,
 ): void {
   // Server assigned a session (e.g., on WebSocket connect via auto-session).
-  // Don't override if the URL already names a specific chat — ChatPage's
+  // Don't override if the URL already names a specific chat — useChatPage's
   // useEffect[sessionId] will switch to it. Otherwise cmd+click on a chat
   // would briefly land on the server's default and then flip to the URL.
   if (!msg.session_id || get().activeSession) return;

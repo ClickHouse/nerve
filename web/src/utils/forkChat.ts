@@ -8,7 +8,7 @@ import { useChatStore } from '../stores/chatStore';
  * The fork is a real server session immediately — it branches the source's
  * native conversation on its first turn and starts pre-populated with the
  * source's messages up to the fork point. Callers navigate to the returned
- * id themselves (navigation is router-owned, see ChatPage's URL contract).
+ * id themselves (navigation is router-owned, see the URL contract in useChatPage).
  */
 export async function forkChat(
   sourceSessionId: string,
