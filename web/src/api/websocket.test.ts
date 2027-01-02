@@ -193,6 +193,24 @@ describe('NerveWebSocket', () => {
     quiet.mockRestore();
   });
 
+  it('reports each change of the connection until removed', () => {
+    const client = new NerveWebSocket();
+    const seen: boolean[] = [];
+    const remove = client.onConnectionChange(() => seen.push(client.connected));
+    client.connect();
+    MockWebSocket.instances[0].open();
+    MockWebSocket.instances[0].closeUnexpectedly();
+    vi.advanceTimersByTime(3000);
+    MockWebSocket.instances[1].open();
+    client.disconnect();
+    expect(seen).toEqual([true, false, true, false]);
+
+    remove();
+    client.connect();
+    MockWebSocket.instances[2].open();
+    expect(seen).toHaveLength(4);
+  });
+
   it('ignores close events from a detached socket', () => {
     const client = new NerveWebSocket();
     client.connect();

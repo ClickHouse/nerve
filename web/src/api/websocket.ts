@@ -156,6 +156,7 @@ export class NerveWebSocket {
   private ws: WebSocket | null = null;
   private handlers: Set<MessageHandler> = new Set();
   private openHandlers: Set<OpenHandler> = new Set();
+  private connectionHandlers: Set<() => void> = new Set();
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private pingInterval: ReturnType<typeof setInterval> | null = null;
   /** Closes the socket when no frame arrives in time after a ping. */
@@ -176,6 +177,12 @@ export class NerveWebSocket {
 
   get connected() {
     return this._connected;
+  }
+
+  private setConnected(connected: boolean) {
+    if (this._connected === connected) return;
+    this._connected = connected;
+    this.connectionHandlers.forEach((h) => h());
   }
 
   connect() {
@@ -203,7 +210,7 @@ export class NerveWebSocket {
         this.disconnect();
         return;
       }
-      this._connected = true;
+      this.setConnected(true);
       this.startPing(socket);
       // Before the queued frames: a handler re-binds the session (and its
       // agent subscriptions) so the queued messages land on the right view.
@@ -235,7 +242,7 @@ export class NerveWebSocket {
 
     socket.onclose = () => {
       if (this.ws !== socket) return;
-      this._connected = false;
+      this.setConnected(false);
       this.stopPing();
       if (!this.shouldReconnect) return;
       // Behind the gateway, ask about the session before the next retry. The
@@ -254,7 +261,7 @@ export class NerveWebSocket {
 
     socket.onerror = () => {
       if (this.ws !== socket) return;
-      this._connected = false;
+      this.setConnected(false);
     };
   }
 
@@ -271,7 +278,7 @@ export class NerveWebSocket {
     const socket = this.ws;
     this.ws = null;
     socket?.close();
-    this._connected = false;
+    this.setConnected(false);
     this._pending = [];
   }
 
@@ -368,6 +375,14 @@ export class NerveWebSocket {
     this.openHandlers.add(handler);
     return () => {
       this.openHandlers.delete(handler);
+    };
+  }
+
+  /** Run `handler` whenever `connected` changes. Returns the function that removes it. */
+  onConnectionChange(handler: () => void): () => void {
+    this.connectionHandlers.add(handler);
+    return () => {
+      this.connectionHandlers.delete(handler);
     };
   }
 
@@ -471,7 +486,7 @@ export class NerveWebSocket {
     }
     this.stopPing();
     this.ws = null;
-    this._connected = false;
+    this.setConnected(false);
     if (!this.shouldReconnect) return;
     if (isHosted()) this.checkSession(true);
     else this.openSocket();

@@ -13,7 +13,7 @@ vi.mock('../../api/client', () => ({
   clearToken: vi.fn(),
   setUnauthorizedHandler: vi.fn(),
 }));
-vi.mock('../../api/websocket', () => ({ ws: { connected: false } }));
+vi.mock('../../api/websocket', () => ({ ws: { connected: false, onConnectionChange: () => () => {} } }));
 
 const { NavRail } = await import('./NavRail');
 const { BottomNav } = await import('./BottomNav');
