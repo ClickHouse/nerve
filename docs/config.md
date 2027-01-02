@@ -3310,7 +3310,7 @@ files:
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `ui.experimental` | bool | `false` | Turn on the experimental pages of the web UI for everybody who uses this agent: a second version of the chat page. Settings > Experimental changes it. The web UI learns of it from `experimental_ui` in `GET /api/auth/me`, so an open tab follows a change after it loads again. Off, nothing changes |
+| `ui.experimental` | bool | `false` | Turn on the experimental pages of the web UI for everybody who uses this agent: a second version of the chat page, with a written summary of each chat. Nerve then calls `agent.summary_model` after each turn of a chat with a person (web, Slack, Telegram); the cost counts in the cost of the chat. Before the call it reads the state of at most 12 pull requests of the chat with the GitHub login of this Nerve. Settings > Experimental changes it. The web UI learns of it from `experimental_ui` in `GET /api/auth/me`, so an open tab follows a change after it loads again. Off, nothing changes |
 
 ## xmemory (optional, alongside memU)
 
@@ -4438,6 +4438,7 @@ model request that it sends. The value is an actor ID, a lower-case UUID:
 | Requests | Principal |
 |---|---|
 | The model requests of an agent session, in every turn, also the turns that another person sends and the turns that the agent starts between turns | The session's cause: the person who started the session, or the system actor for a session that Nerve started (a cron job, a hook). See [Attribution](accounts.md#attribution) |
+| The written summary of a chat (`agent.summary_model`) | The session's cause after a turn, the person who asked when a person starts the run, and the system actor when neither is known |
 | Session titles, prompt rewrite, source condensing, image description, memory, setup checks, the model catalogue, the model check of `nerve doctor` | The system actor (a CLI command such as `nerve sync` or `nerve doctor` reads it from `nerve.db`, and takes the mode from `NERVE_AUTH_MODE` in its own shell) |
 
 A session with no cause, for example a session of a channel without an
@@ -4481,7 +4482,7 @@ its own model calls. The value is the kind of event that started the work:
 | Requests | Trigger |
 |---|---|
 | The model requests of an agent session | The session's `trigger`: `chat`, `api`, `slack`, `telegram`, `email`, `cron`, `plan`, `workflow`, `external`, `system` (the autonomous onboarding) or `unknown`. See `trigger` in [api.md](api.md#sessions) |
-| Nerve's own model calls (the second row of the table above) | `system` |
+| Nerve's own model calls (the other rows of the table above) | `system` |
 
 Nerve sets a session's trigger when it creates the session, from the code
 path that creates it, and never changes it. A session that another session
@@ -4564,8 +4565,8 @@ reason.
 ## Amazon Bedrock
 
 With `provider.type: bedrock`, Nerve's own model calls go to Bedrock through
-the Anthropic Python SDK: session titles, plan summaries, the prompt rewrite,
-memU, source condensing, image description and the model check of
+the Anthropic Python SDK: session titles, plan summaries, chat summaries, the
+prompt rewrite, memU, source condensing, image description and the model check of
 `nerve doctor` and of the setup page. The agent runs in the Claude CLI, which
 has its own client.
 

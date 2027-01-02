@@ -937,7 +937,8 @@ The one field is `ui.experimental`, the switch of the experimental pages. The
 states are those of the notifications section. `summaries` says whether Nerve
 can write the summaries of the chats: `available` is `false` without a
 credential for its own model calls (an API key, Amazon Bedrock or the local
-proxy), and `reason` is then a text for the person.
+proxy), and on Amazon Bedrock when `agent.summary_model` is no model ID of
+Bedrock. `reason` is then a text for the person.
 
 #### `PUT /api/settings/experimental`
 

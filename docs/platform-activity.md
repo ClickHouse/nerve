@@ -177,6 +177,7 @@ expires on its own after its lifetime.
 | `nerve-background` | Any session has a live background agent or task, that is anything still starting, running or stopping in the session's [Agents panel](agents.md): sub-agents, workflows, background shells, monitors, teammates, remote agents and MCP tasks that an agent started. The lease is held after the turn that started them has ended. A task that never ends on its own, such as a dev server in a background shell or a monitor, keeps the machine awake until it is stopped. |
 | `nerve-delivery` | A cron job waits to run for newly delivered source records, from the delivery to the end of that run (see [Runs on delivery](cron.md#runs-on-delivery)). The wait before the run is not a scheduled task, so without the lease the machine could be parked in it. |
 | `nerve-notice` | A notice about a cron job or a source goes out. It can wait up to 60 seconds for a stream of the channel gateway after the run has ended (see [Failure notices](cron.md#failure-notices)). |
+| `nerve-summary` | The written summary of a chat is brought up to date after a turn (see [`ui.experimental`](config.md#web-ui)). |
 
 Not covered by a lease:
 

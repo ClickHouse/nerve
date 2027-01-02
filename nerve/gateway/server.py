@@ -75,6 +75,7 @@ from nerve.gateway.routes import (
     set_notification_service,
     set_preview_serving,
 )
+from nerve.gateway.routes.github import pull_state
 from nerve.mcp_server import build_manager as _build_mcp_manager, mount_deferred as _mount_mcp_deferred
 from nerve.mcp_server.loopback import McpLoopbackServer, codex_uses_main_listener
 from nerve.observability.langfuse import (
@@ -610,6 +611,7 @@ async def lifespan(app: FastAPI):
 
         # Wire up routes
         init_deps(_engine, db)
+        _engine.summaries.pull_state = pull_state
 
         # With agent.model_discovery on, prime the Anthropic model catalog so
         # the composer's model menu offers every model these credentials can

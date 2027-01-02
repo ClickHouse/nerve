@@ -13,12 +13,14 @@ import json
 import os
 import stat
 import sys
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import pytest
 from fastapi import FastAPI
 
+from nerve.agent import session_summaries
 from nerve.gateway.routes import github
 
 URL = "https://github.com/example/repo/pull/12"
@@ -405,6 +407,18 @@ class TestCacheAndLimits:
         assert res.status_code == 200
         assert len(fake_gh.calls) == 10
         assert fake_gh.most_running == github.MAX_CONCURRENT_GH
+
+    async def test_a_summary_starts_no_gh_call_after_its_time(self, fake_gh, monkeypatch):
+        monkeypatch.setattr(session_summaries, "LOOKUP_SECONDS", 0.05)
+        fake_gh.delay = 0.2
+        summaries = session_summaries.SessionSummaries(SimpleNamespace(db=None))
+        summaries.pull_state = github.pull_state
+        urls = [f"https://github.com/example/repo/pull/{n}" for n in range(1, 11)]
+        assert await summaries._states(None, urls) == {}
+        # A card still has a place.
+        assert fake_gh.running < github.MAX_CONCURRENT_GH
+        await asyncio.sleep(0.25)
+        assert [call[3] for call in fake_gh.calls] == ["10", "9", "8"]
 
 
 @pytest.mark.asyncio

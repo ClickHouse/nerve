@@ -74,6 +74,7 @@ Claude Agent SDK wrapper providing:
 - **Automatic cleanup** — periodic task (every 6h) archives stale sessions (default 30 days) and enforces max session count (default 500)
 - **Per-run cron sessions**: each cron run gets a unique session ID (`cron:{job_id}:{run_id}`, the start time and a random suffix) to prevent unbounded message accumulation
 - AI-generated session titles via lightweight Haiku API call
+- **Written summaries of chats** (`session_summaries.py`, while `ui.experimental` is on): after a turn, one model call without tools turns the old summary and the new events into the new summary. `summary_log.py` renders the stored messages as numbered events, `summary_answer.py` checks the answer in code and repairs it, so the parts of the summary always cover the chat without a gap. An answer that does not pass goes back with the reason at most two times
 - Custom MCP tools (tasks, memory recall, conversation history, sync status, skills CRUD, notifications)
 - API calls routed through configurable base URL (direct Anthropic API or local CLIProxyAPI proxy)
 
