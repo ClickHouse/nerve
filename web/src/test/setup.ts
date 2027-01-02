@@ -33,21 +33,27 @@ afterEach(() => {
   cleanup();
 });
 
-// jsdom implements neither of these, and both are load-bearing in the
-// components under test rather than incidental.
-if (!window.matchMedia) {
-  window.matchMedia = ((query: string) => ({
-    matches: false,
-    media: query,
-    onchange: null,
-    addListener: () => {},
-    removeListener: () => {},
-    addEventListener: () => {},
-    removeEventListener: () => {},
-    dispatchEvent: () => false,
-  })) as typeof window.matchMedia;
-}
+// One `matchMedia` for every test file: no query matches, and the methods are
+// own properties of the result. jsdom's version answers from its own
+// preferences (light) and keeps the methods on the prototype, so a test that
+// spreads the result (`{ ...stub(query), matches: true }`) loses them.
+window.matchMedia = ((query: string) => ({
+  matches: false,
+  media: query,
+  onchange: null,
+  addListener: () => {},
+  removeListener: () => {},
+  addEventListener: () => {},
+  removeEventListener: () => {},
+  dispatchEvent: () => false,
+})) as typeof window.matchMedia;
 
+// A synthetic pointer event has no active pointer, and jsdom's
+// `setPointerCapture` throws for the id of such a pointer.
+Element.prototype.setPointerCapture = () => {};
+Element.prototype.releasePointerCapture = () => {};
+
+// Load-bearing in the components under test rather than incidental.
 if (!window.requestAnimationFrame) {
   window.requestAnimationFrame = ((cb: FrameRequestCallback) =>
     setTimeout(() => cb(performance.now()), 0) as unknown as number);
