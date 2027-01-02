@@ -20,7 +20,7 @@ interface Section {
 
 /**
  * Static display of every keyboard binding. The runtime handlers live in
- * App.tsx (global), ChatPage.tsx (chat-scoped) and TasksPage.tsx
+ * App.tsx (global), useChatPage.ts (chat-scoped) and TasksPage.tsx
  * (tasks-scoped), with Enter/Shift+Enter owned by ChatInput and the board's
  * Space/arrow bindings by dnd-kit's keyboard sensor — keep this list in sync
  * with those when bindings change.
