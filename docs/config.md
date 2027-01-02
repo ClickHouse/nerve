@@ -2623,9 +2623,11 @@ A thread reply that does not mention the bot, and a reaction, are the
 messages that most often need no answer. A mention of the bot stands in the
 text of the turn with `(you)` after it, so the agent sees what is for it in a
 message that names several people. A message that is nothing but that mention
-starts no turn. When no message of a turn is a direct message, mentions
-the bot, or is a reply to a notification card that goes to the session of
-the card, Nerve adds a note to what the model gets for the turn:
+starts a turn as well: it calls the agent to what stands in the thread. The
+source inbox does not take such a message. When no message of a turn is a
+direct message, mentions the bot, or is a reply to a notification card that
+goes to the session of the card, Nerve adds a note to what the model gets
+for the turn:
 `[nerve:KEY unaddressed]` ([notes.md](notes.md)). The list of kinds in the
 system prompt tells the model what it means: answer what is meant for you,
 and if nothing is, call the `no_reply` tool, and the turn posts nothing. The

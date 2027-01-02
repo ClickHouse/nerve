@@ -247,6 +247,13 @@ class TestSlackRouting:
         channel.router.handle_message.assert_not_awaited()
         channel.router.observe.assert_awaited_once()
 
+    async def test_a_mention_alone_is_not_worth_a_row(self):
+        channel = _slack_channel(enabled=True, allow_conversations=["C0123ABCD"])
+
+        await channel._handle_message_event(_event(text="<@U0BOT>", type="app_mention"))
+
+        channel.router.observe.assert_not_awaited()
+
     async def test_channel_only_when_the_source_does_not_want_it(self):
         channel = _slack_channel(
             allow_channels=["C0123ABCD"],

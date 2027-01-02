@@ -51,6 +51,7 @@ from nerve.channels.slack_presentation import (
     _md_to_slack,
     build_notification_blocks,
     build_sessions_blocks,
+    is_only_own_mention,
     slack_emoji_name,
     slack_to_plain,
     split_message,
@@ -1173,7 +1174,9 @@ class SlackChannel(BaseChannel):
             logger.debug("Slack did not observe a message: %s", verdict.reason)
             return
 
-        text = slack_to_plain(event.get("text") or "", self._bot_user_id)
+        raw = event.get("text") or ""
+        # A mention of the bot alone says nothing to a reader of the inbox.
+        text = "" if is_only_own_mention(raw, self._bot_user_id) else slack_to_plain(raw, self._bot_user_id)
         attachments = _describe_slack_files(event.get("files") or [])
         if attachments:
             text = f"{attachments}\n\n{text}" if text else attachments

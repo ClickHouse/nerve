@@ -365,8 +365,7 @@ def _mentions_agent(part: ContentPart) -> bool:
 
 
 def _without_own_mention(parts: tuple[ContentPart, ...]) -> tuple[ContentPart, ...]:
-    """The content without the mentions of the agent itself. A message of
-    which nothing is left says nothing."""
+    """The content without the mentions of the agent itself."""
     return tuple(part for part in parts if not _mentions_agent(part))
 
 
@@ -1810,7 +1809,9 @@ class HostedChannel(BaseChannel):
         body = notes.from_platform(render_content(event.content))
         attachments = describe_attachments(event)
         text = f"{attachments}\n\n{body}" if attachments and body else attachments or body
-        if not attachments and not render_content(_without_own_mention(event.content)):
+        # A mention of the agent alone is a text: the person calls the agent,
+        # in a thread to what stands there.
+        if not text:
             return Disposition.rejected("admission_rejected", "the message carries no text")
 
         session_id = await self._notification_session(event)
@@ -2391,6 +2392,7 @@ class HostedChannel(BaseChannel):
         attachments = describe_attachments(event)
         if attachments:
             text = f"{attachments}\n\n{text}" if text else attachments
+        # A mention of the agent alone says nothing to a reader of the inbox.
         if not attachments and not render_content(_without_own_mention(event.content)):
             return Disposition.rejected("admission_rejected", "the message carries no text")
 

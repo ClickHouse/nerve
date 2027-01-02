@@ -132,19 +132,29 @@ def _md_to_slack(text: str) -> str:
     return text
 
 
+def _own_mention(bot_user_id: str) -> str:
+    """The pattern of a mention of *bot_user_id*. Its group is the label."""
+    return rf"<@{re.escape(bot_user_id)}(?:\|([^>]*))?>"
+
+
+def is_only_own_mention(text: str, bot_user_id: str) -> bool:
+    """Whether Slack wire markup holds a mention of *bot_user_id* and nothing else."""
+    rest, mentions = re.subn(_own_mention(bot_user_id), "", text) if bot_user_id else (text, 0)
+    return mentions > 0 and not rest.strip()
+
+
 def slack_to_plain(text: str, bot_user_id: str = "") -> str:
     """Turn Slack wire markup into readable prompt text.
 
     A mention of *bot_user_id*, the agent itself, has ``(you)`` after it: the
     agent does not know its ID in Slack, and in a message that names several
-    people the mention shows which part is for the agent. A text that is
-    only such mentions says nothing, and the result is empty.
+    people the mention shows which part is for the agent.
     """
     if bot_user_id:
-        own = rf"<@{re.escape(bot_user_id)}(?:\|([^>]*))?>"
-        if not re.sub(own, "", text).strip():
-            return ""
-        text = re.sub(own, lambda match: f"@{match.group(1) or bot_user_id} (you)", text)
+        text = re.sub(
+            _own_mention(bot_user_id),
+            lambda match: f"@{match.group(1) or bot_user_id} (you)", text,
+        )
     text = re.sub(r"<#C[A-Z0-9]+\|([^>]+)>", r"#\1", text)
     text = re.sub(r"<#(C[A-Z0-9]+)>", r"#\1", text)
     text = re.sub(r"<@([UW][A-Z0-9]+)\|([^>]+)>", r"@\2", text)
@@ -373,6 +383,7 @@ __all__ = [
     "_md_to_slack",
     "build_notification_blocks",
     "build_sessions_blocks",
+    "is_only_own_mention",
     "slack_emoji_name",
     "slack_to_plain",
     "split_message",
