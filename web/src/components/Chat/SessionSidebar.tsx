@@ -5,7 +5,7 @@ import { Button, IconButton, TextField } from '../ui';
 import type { Session, AgentStatus } from '../../types/chat';
 import { groupByDate, parseTimestamp, loadCollapsedGroups, saveCollapsedGroups, loadExpandedParents, saveExpandedParents } from '../../utils/dateGroups';
 import { useShallow } from 'zustand/react/shallow';
-import { backendCanFork, useChatStore } from '../../stores/chatStore';
+import { backendCanFork, hasUnsentDraft, useChatStore } from '../../stores/chatStore';
 import { useVisibleActorIds } from '../../stores/actorStore';
 import { useAuthStore } from '../../stores/authStore';
 import { SessionCreatorMarker } from './ActorLabel';
@@ -13,8 +13,8 @@ import { useActorAttributionLabel } from '../../hooks/useActorAttribution';
 import { useModalSurface } from '../../hooks/useModalSurface';
 import { safeAreaInsets } from '../../utils/safeArea';
 import { forkChat } from '../../utils/forkChat';
-import { ATTENTION_TONE, needsYou } from '../../utils/sessionAttention';
-import { SessionListSummary } from './SessionAttention';
+import { ATTENTION_TONE, blockedOnYou, needsYou } from '../../utils/sessionAttention';
+import { SessionListSummary, WaitingMark } from './SessionAttention';
 import { CronSection } from './CronSection';
 
 /** Strip leading '#' and 'Implement: ' prefixes from generated titles. */
@@ -961,8 +961,12 @@ function StatusIndicator({ session, isActive, isRunning }: {
   isActive: boolean;
   isRunning: boolean;
 }) {
-  // (Needs-you sessions are grouped under "Needs you" and no longer carry a
-  // per-row "!" mark — the grouping is the signal.)
+  // Blocked on the user (a question, an approval, a review loop on a
+  // decision): a still dot. A running turn keeps its own mark, except when
+  // the turn itself waits (AskUserQuestion / plan mode).
+  if (session.awaiting_input || (!isRunning && blockedOnYou(session))) {
+    return <WaitingMark session={session} />;
+  }
 
   // Review loop leg working: the observer session itself is idle (legs run
   // in their own workflow sessions), so surface the loop's activity here.
@@ -1134,6 +1138,8 @@ function SessionItem({ session, isActive, isRunning, onDelete, onRename, onToggl
   const menuRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const navigate = useNavigate();
+  // Unsent draft for this chat, text or quote cards (hidden on the active one — it is in the box).
+  const hasDraft = useChatStore(s => hasUnsentDraft(s, session.id));
   const regenerateSessionTitle = useChatStore(s => s.regenerateSessionTitle);
   const canFork = useChatStore(s => backendCanFork(s.backendOptions, session.backend));
   // Unread = updated since you last opened it (client-only, see readStorage).
@@ -1250,6 +1256,20 @@ function SessionItem({ session, isActive, isRunning, onDelete, onRename, onToggl
           title={`${childCount} nested session${childCount !== 1 ? 's' : ''}`}
         >
           {childCount}
+        </span>
+      )}
+
+      {/* Unread marker: updated since you last opened it (client-only). */}
+      {isUnread && (
+        <span title="Unread — updated since you last opened it" className="shrink-0 flex items-center">
+          <span className="h-2 w-2 rounded-full bg-accent" />
+        </span>
+      )}
+
+      {/* Unsent draft marker */}
+      {hasDraft && !isActive && (
+        <span title="Unsent draft" className="shrink-0 flex items-center">
+          <Pencil size={11} className="text-text-faint" />
         </span>
       )}
 

@@ -3,25 +3,6 @@ import type { Session } from '../../types/chat';
 import { useChatStore } from '../../stores/chatStore';
 import { findSessionById } from '../../utils/findSession';
 import { originIcon, originLink, originPhrase, showsOrigin } from '../../utils/sessionOrigin';
-import { Tooltip } from '../ui';
-
-/**
- * The leading icon of a session row: where the session comes from. The
- * origin sentence is its tooltip and its accessible name. A plain web chat
- * has the chat icon and no tooltip.
- */
-export function SessionOriginIcon({ session }: { session: Session }) {
-  const { icon: Icon, tone } = originIcon(session);
-  const glyph = <Icon size={13} className={`shrink-0 ${tone}`} aria-hidden="true" />;
-  if (!showsOrigin(session)) return glyph;
-  return (
-    <Tooltip content={session.origin_label} side="right">
-      <span role="img" aria-label={session.origin_label} className="shrink-0 flex">
-        {glyph}
-      </span>
-    </Tooltip>
-  );
-}
 
 /**
  * One line above the first message of the open session: where it comes
