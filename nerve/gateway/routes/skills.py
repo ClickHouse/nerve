@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from typing import Any, Literal
+
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from nerve.config import is_locked
 from nerve.gateway.auth import require_auth
@@ -41,6 +43,74 @@ class SkillUpdateRequest(BaseModel):
 
 class SkillToggleRequest(BaseModel):
     enabled: bool
+
+
+# The answer of the list. The route names it with ``responses``, as in tasks.py.
+
+
+class SkillLibraryManager(BaseModel):
+    name: str
+    url: str
+
+
+class SkillPin(BaseModel):
+    version: int
+    in_effect: bool
+    reason: Literal["", "withdrawn", "required"]
+
+
+class SkillRelease(BaseModel):
+    version: int
+    digest: str
+    name: str
+    description: str
+
+
+class Skill(BaseModel):
+    """The row of a skill. Only a library skill that is in the library document
+    has the fields from ``digest`` on."""
+
+    id: str
+    name: str
+    description: str
+    version: str | int = Field(description="A number only for a library skill")
+    source: str = Field(description="workspace, platform, library or another read-only source")
+    enabled: int | bool = Field(description="1 or 0. true or false when failed is true")
+    user_invocable: int | bool = Field(description="As enabled")
+    model_invocable: int | bool = Field(description="As enabled")
+    allowed_tools: list[str] | None
+    metadata: dict[str, Any]
+    created_at: str | None
+    updated_at: str | None
+    total_invocations: int
+    success_count: int
+    avg_duration_ms: float | None
+    last_used: str | None
+    digest: str | None = None
+    installed_by: Literal["required", "default", "console", "agent"] | None = None
+    locked: bool | None = None
+    managed_by: SkillLibraryManager | None = None
+    failed: bool | None = None
+    pin: SkillPin | None = None
+    latest: SkillRelease | None = None
+
+
+class SkillSuspension(BaseModel):
+    id: str
+    name: str
+    reason: str
+
+
+class SkillLibrary(BaseModel):
+    offered: bool
+    managed_by: SkillLibraryManager | None
+    changes_allowed: bool
+    suspended: list[SkillSuspension]
+
+
+class SkillList(BaseModel):
+    skills: list[Skill]
+    library: SkillLibrary | None = Field(None, description="Only with a library document")
 
 
 def _require_skill_manager():
@@ -154,7 +224,7 @@ def _library_state(catalog: LibraryCatalog) -> dict:
     }
 
 
-@router.get("/api/skills")
+@router.get("/api/skills", responses={200: {"model": SkillList}})
 async def list_skills():
     """List all skills with usage stats and where each one comes from."""
     deps = get_deps()

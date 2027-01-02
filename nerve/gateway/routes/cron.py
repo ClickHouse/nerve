@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from typing import Annotated, Literal
+
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from nerve.gateway.auth import require_auth
 from nerve.gateway.routes._deps import get_deps
@@ -12,7 +14,149 @@ from nerve.identity import Actor, attribution_for
 router = APIRouter(dependencies=[Depends(require_auth)])
 
 
-@router.get("/api/cron/jobs")
+# The answers. The routes name them with ``responses``, as in tasks.py.
+
+
+CronRunStatus = Literal["success", "error", "stopped", "missed"] | None
+
+
+class CronLastRun(BaseModel):
+    status: CronRunStatus
+    started_at: str
+    finished_at: str | None
+    session_id: str | None
+
+
+class CronRunning(BaseModel):
+    runs: int
+    started_at: str
+    session_id: str | None
+
+
+class CronLastFinished(BaseModel):
+    status: Literal["success", "error"]
+    started_at: str
+    finished_at: str | None
+    summary: str | None
+    error: str | None
+    session_id: str | None
+
+
+class CronJobStats(BaseModel):
+    runs: int
+    success: int
+    error: int
+    missed: int
+
+
+class _CronJobRow(BaseModel):
+    id: str
+    schedule: str
+    description: str
+    enabled: bool
+    next_run: str | None
+    last_run: CronLastRun | None
+    running: CronRunning | None
+    last_finished: CronLastFinished | None
+    failures: int
+    stats_7d: CronJobStats
+
+
+class CronJob(_CronJobRow):
+    type: Literal["cron"]
+    kind: Literal["agent", "workflow"]
+    source: Literal["system", "user"]
+    prompt_file: str
+    prompt_workspace_path: str | None
+    session_mode: str
+    lock: bool
+    gates: list[str]
+    last_session_id: str | None
+
+
+class CronSource(_CronJobRow):
+    """A source runner in the list of the jobs."""
+
+    type: Literal["source"]
+    kind: Literal["source"]
+    last_session_id: None
+
+
+class CronJobList(BaseModel):
+    jobs: list[Annotated[CronJob | CronSource, Field(discriminator="type")]]
+
+
+class CronTriggered(BaseModel):
+    job_id: str
+    triggered: bool
+
+
+class CronJobEnabled(BaseModel):
+    job_id: str
+    enabled: bool
+
+
+class CronRotated(BaseModel):
+    job_id: str
+    rotated: bool
+    session_age_hours: float | None
+    old_session_id: str | None
+    new_session_id: str | None
+
+
+class CronChat(BaseModel):
+    """A chat of a job, with the latest run in it."""
+
+    id: int
+    job_id: str
+    session_id: str
+    status: Literal["success", "error", "stopped"] | None
+    started_at: str
+    finished_at: str | None
+    summary: str | None
+    error: str | None
+    going: bool
+    interrupted: bool
+    runs: int
+    first_started_at: str
+    cost_usd: float | None
+
+
+class CronChatList(BaseModel):
+    job_id: str
+    chats: list[CronChat]
+
+
+class CronLog(BaseModel):
+    """A run in the log."""
+
+    id: int
+    job_id: str
+    session_id: str | None
+    status: CronRunStatus
+    started_at: str
+    finished_at: str | None
+    as_of: str | None
+    summary: str | None
+    output: str | None
+    error: str | None
+    records: int | None
+    actor_id: str | None
+    caused_by_actor_id: str | None
+    session_cost_usd: float | None
+    going: bool
+    interrupted: bool
+
+
+class CronLogList(BaseModel):
+    logs: list[CronLog]
+    total: int
+    empty: int
+    limit: int
+    offset: int
+
+
+@router.get("/api/cron/jobs", responses={200: {"model": CronJobList}})
 async def list_cron_jobs():
     """List all registered cron/source jobs with schedule and next run."""
     from nerve.gateway.server import _cron_service
@@ -52,7 +196,7 @@ async def reload_cron_jobs():
     return {"reloaded": True, **result}
 
 
-@router.post("/api/cron/jobs/{job_id}/trigger")
+@router.post("/api/cron/jobs/{job_id}/trigger", responses={200: {"model": CronTriggered}})
 async def trigger_cron_job(job_id: str, actor: Actor = Depends(require_auth)):
     """Manually trigger a specific cron job or source runner.
 
@@ -80,13 +224,13 @@ async def trigger_cron_job(job_id: str, actor: Actor = Depends(require_auth)):
         raise HTTPException(status_code=404, detail=str(e))
 
 
-class JobEnabledRequest(BaseModel):
+class CronJobEnabledRequest(BaseModel):
     enabled: bool
 
 
-@router.put("/api/cron/jobs/{job_id}/enabled")
+@router.put("/api/cron/jobs/{job_id}/enabled", responses={200: {"model": CronJobEnabled}})
 async def set_cron_job_enabled(
-    job_id: str, req: JobEnabledRequest, actor: Actor = Depends(require_auth),
+    job_id: str, req: CronJobEnabledRequest, actor: Actor = Depends(require_auth),
 ):
     """Switch a cron job on or off: write ``enabled`` into its YAML file and
     reload. A person's action: a system or MCP token gets 403."""
@@ -112,7 +256,7 @@ async def set_cron_job_enabled(
     return {"job_id": job_id, "enabled": req.enabled}
 
 
-@router.post("/api/cron/jobs/{job_id}/rotate")
+@router.post("/api/cron/jobs/{job_id}/rotate", responses={200: {"model": CronRotated}})
 async def rotate_cron_session(job_id: str):
     """Force-rotate a persistent cron session's context."""
     from nerve.gateway.server import _cron_service
@@ -161,7 +305,7 @@ def _mark_runs(runs: list[dict], before: frozenset[int]) -> list[dict]:
     return runs
 
 
-@router.get("/api/cron/jobs/{job_id}/chats")
+@router.get("/api/cron/jobs/{job_id}/chats", responses={200: {"model": CronChatList}})
 async def get_cron_chats(job_id: str, limit: int = 5):
     """The chats of a job, newest first: one for each session that its runs
     ran in, with the latest run in it and the number of runs
@@ -173,7 +317,7 @@ async def get_cron_chats(job_id: str, limit: int = 5):
     return {"job_id": job_id, "chats": _mark_runs(chats, before)}
 
 
-@router.get("/api/cron/logs")
+@router.get("/api/cron/logs", responses={200: {"model": CronLogList}})
 async def get_cron_logs(
     job_id: str = "",
     limit: int = 50,

@@ -69,6 +69,8 @@ class TestListNotificationsRoute:
     async def test_no_pending_answer(self, client, db: Database):
         await self._row(db, "n1", "notify")
         await self._row(db, "q1", "question", status="answered")
+        # The list keeps a row that names no channels.
+        await db.update_notification("n1", channels_delivered=None)
 
         body = client.get("/api/notifications").json()
 

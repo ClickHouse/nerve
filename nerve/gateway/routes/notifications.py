@@ -6,9 +6,10 @@ import logging
 import re
 import uuid
 from datetime import datetime, timedelta, timezone
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from nerve.gateway.auth import require_auth
 from nerve.gateway.routes._deps import get_deps
@@ -32,7 +33,57 @@ class SilenceCreateRequest(BaseModel):
     ttl_hours: float = 0
 
 
-@router.get("/api/notifications")
+# The answers. The routes name them with ``responses``, as in tasks.py.
+
+
+class Notification(BaseModel):
+    id: str
+    session_id: str
+    session_title: str | None
+    type: Literal["notify", "question", "approval"]
+    title: str
+    body: str
+    priority: str = Field(description="low, normal, high or urgent. An agent can write another text")
+    status: Literal["pending", "answered", "dismissed", "expired", "silenced"]
+    options: str | None = Field(description="JSON text of a list of strings")
+    answer: str | None
+    answered_by: str | None
+    answered_at: str | None
+    answered_by_actor_id: str | None
+    dismissed_by_actor_id: str | None
+    channels_delivered: str | None = Field(description="JSON text of a list of strings")
+    telegram_message_id: str | None
+    telegram_chat_id: str | None
+    created_at: str
+    expires_at: str | None
+    redeliver_at: str | None
+    redelivery_count: int
+    target_kind: str | None
+    target_id: str | None
+    metadata: str = Field(description="JSON text of an object")
+
+
+class NotificationList(BaseModel):
+    notifications: list[Notification]
+    pending_count: int
+    pending_answer_count: int
+
+
+class NotificationAnswered(BaseModel):
+    notification_id: str
+    answered: bool
+
+
+class NotificationDismissed(BaseModel):
+    notification_id: str
+    dismissed: bool
+
+
+class NotificationDismissedCount(BaseModel):
+    dismissed: int
+
+
+@router.get("/api/notifications", responses={200: {"model": NotificationList}})
 async def list_notifications(
     status: str = "",
     type: str = "",
@@ -134,7 +185,9 @@ async def get_notification(notification_id: str):
     return notif
 
 
-@router.post("/api/notifications/{notification_id}/answer")
+@router.post("/api/notifications/{notification_id}/answer", responses={
+    200: {"model": NotificationAnswered},
+})
 async def answer_notification(
     notification_id: str,
     req: NotificationAnswerRequest,
@@ -154,7 +207,9 @@ async def answer_notification(
     return {"notification_id": notification_id, "answered": True}
 
 
-@router.post("/api/notifications/{notification_id}/dismiss")
+@router.post("/api/notifications/{notification_id}/dismiss", responses={
+    200: {"model": NotificationDismissed},
+})
 async def dismiss_notification(
     notification_id: str,
     actor: Actor = Depends(require_auth),
@@ -170,7 +225,9 @@ async def dismiss_notification(
     return {"notification_id": notification_id, "dismissed": True}
 
 
-@router.post("/api/notifications/dismiss-all")
+@router.post("/api/notifications/dismiss-all", responses={
+    200: {"model": NotificationDismissedCount},
+})
 async def dismiss_all_notifications(actor: Actor = Depends(require_auth)):
     deps = get_deps()
     count = await deps.db.dismiss_all_notifications(

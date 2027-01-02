@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timezone
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from nerve.agent.interactive import get_awaiting_ids
 from nerve.agent.plan_service import (
@@ -41,7 +42,80 @@ class PlanApproveRequest(BaseModel):
     model: str | None = None
 
 
-@router.get("/api/plans")
+# The answers. The routes name them with ``responses``, as in tasks.py.
+
+
+class PlanVersion(BaseModel):
+    """The row of a plan. The list of one task has no titles."""
+
+    id: str
+    task_id: str
+    session_id: str | None
+    impl_session_id: str | None
+    status: Literal[
+        "pending", "implementing", "done", "failed", "declined", "superseded", "closed", "approved",
+    ]
+    plan_type: str = Field(
+        description="generic, skill-create or skill-update. An agent can write another text",
+    )
+    version: int
+    parent_plan_id: str | None
+    summary: str | None
+    content: str
+    feedback: str | None
+    change_note: str | None
+    model: str | None
+    created_at: str
+    created_by_actor_id: str | None
+    caused_by_actor_id: str | None
+    reviewed_at: str | None
+    reviewed_by_actor_id: str | None
+    reviewed_caused_by_actor_id: str | None
+
+
+class Plan(PlanVersion):
+    task_title: str | None
+
+
+class PlanSession(BaseModel):
+    id: str
+    title: str | None
+    updated_at: str
+    is_running: bool
+    awaiting_input: bool
+    parked: bool
+
+
+class PlanDetail(Plan):
+    impl_session: PlanSession | None
+
+
+class PlanList(BaseModel):
+    plans: list[Plan]
+
+
+class PlanVersionList(BaseModel):
+    plans: list[PlanVersion]
+
+
+class PlanUpdated(BaseModel):
+    plan_id: str
+    updated: bool
+
+
+class PlanRevisionRequested(BaseModel):
+    plan_id: str
+    task_id: str
+    session_id: str
+    status: Literal["revision_requested"]
+
+
+class PlanApproved(BaseModel):
+    plan_id: str
+    impl_session_id: str
+
+
+@router.get("/api/plans", responses={200: {"model": PlanList}})
 async def list_plans(status: str = "", task_id: str = "", actor: Actor = Depends(require_auth)):
     deps = get_deps()
     plans = await deps.db.list_plans(
@@ -51,7 +125,7 @@ async def list_plans(status: str = "", task_id: str = "", actor: Actor = Depends
     return {"plans": plans}
 
 
-@router.get("/api/plans/{plan_id}")
+@router.get("/api/plans/{plan_id}", responses={200: {"model": PlanDetail}})
 async def get_plan(plan_id: str, actor: Actor = Depends(require_auth)):
     deps = get_deps()
     plan = await deps.db.get_plan(plan_id)
@@ -85,7 +159,7 @@ async def _impl_session(deps, session_id: str | None) -> dict | None:
     }
 
 
-@router.patch("/api/plans/{plan_id}")
+@router.patch("/api/plans/{plan_id}", responses={200: {"model": PlanUpdated}})
 async def update_plan(plan_id: str, req: PlanUpdateRequest, actor: Actor = Depends(require_auth)):
     deps = get_deps()
 
@@ -135,7 +209,7 @@ async def update_plan(plan_id: str, req: PlanUpdateRequest, actor: Actor = Depen
     return {"plan_id": plan_id, "updated": True}
 
 
-@router.post("/api/plans/{plan_id}/revise")
+@router.post("/api/plans/{plan_id}/revise", responses={200: {"model": PlanRevisionRequested}})
 async def revise_plan(plan_id: str, req: PlanReviseRequest, actor: Actor = Depends(require_auth)):
     """Send revision feedback to the persistent planner session.
 
@@ -166,7 +240,7 @@ async def revise_plan(plan_id: str, req: PlanReviseRequest, actor: Actor = Depen
     return result
 
 
-@router.post("/api/plans/{plan_id}/approve")
+@router.post("/api/plans/{plan_id}/approve", responses={200: {"model": PlanApproved}})
 async def approve_plan_route(
     plan_id: str,
     req: PlanApproveRequest | None = None,
@@ -200,7 +274,7 @@ async def approve_plan_route(
     }
 
 
-@router.get("/api/tasks/{task_id}/plans")
+@router.get("/api/tasks/{task_id}/plans", responses={200: {"model": PlanVersionList}})
 async def get_task_plans(task_id: str, actor: Actor = Depends(require_auth)):
     deps = get_deps()
     plans = await deps.db.get_plans_for_task(task_id)

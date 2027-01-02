@@ -25,8 +25,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends
+from pydantic import BaseModel, Field
 
 from nerve import models_catalog
 from nerve.agent.backends.claude import ClaudeBackend
@@ -39,6 +41,59 @@ from nerve.ollama import discover_models
 logger = logging.getLogger(__name__)
 
 router = APIRouter(dependencies=[Depends(require_auth)])
+
+
+# The answer. The route names it with ``responses``, as in tasks.py.
+
+
+class ModelEntry(BaseModel):
+    id: str
+    provider: Literal["anthropic", "openai", "google", "ollama"]
+    backend: Literal["claude", "codex", "antigravity"]
+
+
+class ModelDefaults(BaseModel):
+    claude: str
+    codex: str
+    antigravity: str
+
+
+class ModelBackend(BaseModel):
+    id: Literal["claude", "codex", "antigravity"]
+    label: str
+    model: str
+    models: list[str]
+    available: bool
+    reason: str | None = Field(None, description="Not with claude")
+    fork: bool
+    context_window: bool
+    compact: bool
+    side_question: bool
+    daybreak_programs: dict[str, str] | None = Field(None, description="Only with codex")
+    persistent_models: list[str] | None = Field(None, description="Only with codex")
+
+
+class ModelBackends(BaseModel):
+    default: Literal["claude", "codex", "antigravity"]
+    options: list[ModelBackend]
+    diagnostics: dict[str, dict[str, Any]]
+
+
+class ModelOllama(BaseModel):
+    enabled: bool
+    routable: bool
+    available: bool
+
+
+class ModelList(BaseModel):
+    default: str
+    defaults: ModelDefaults
+    models: list[ModelEntry]
+    backends: ModelBackends
+    effort_default: str
+    effort_levels: dict[str, list[Literal["low", "medium", "high", "xhigh", "max"]]]
+    context_window_default: int | None
+    ollama: ModelOllama
 
 
 def _can_fork(deps, backend: str) -> bool:
@@ -58,7 +113,7 @@ def _takes_window(deps, backend: str) -> bool:
     return takes_context_window(deps.engine._backends.get(backend))
 
 
-@router.get("/api/models")
+@router.get("/api/models", responses={200: {"model": ModelList}})
 async def list_models():
     """List selectable chat models for the composer's model picker.
 

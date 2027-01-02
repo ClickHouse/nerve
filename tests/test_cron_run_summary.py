@@ -487,14 +487,16 @@ async def test_a_chat_that_was_deleted_is_not_listed_and_the_limit_keeps_the_new
 
 
 @pytest.mark.asyncio
-async def test_the_chats_route_names_the_job_and_bounds_the_limit(monkeypatch):
+async def test_the_chats_route_names_the_job_and_bounds_the_limit(db, monkeypatch):
     from fastapi import FastAPI
 
     from nerve.gateway.auth import require_auth
     from nerve.gateway.routes import cron as cron_routes
 
-    db = AsyncMock()
-    db.get_cron_chats = AsyncMock(return_value=[{"session_id": "cron:digest:a", "runs": 1}])
+    await _session(db, "cron:digest:a")
+    await _add(db, "digest", "success", "2030-01-01 06:00:00", session="cron:digest:a")
+    chats = AsyncMock(side_effect=db.get_cron_chats)
+    monkeypatch.setattr(db, "get_cron_chats", chats)
     monkeypatch.setattr(cron_routes, "get_deps", lambda: SimpleNamespace(db=db))
     app = FastAPI()
     app.include_router(cron_routes.router)
@@ -505,12 +507,12 @@ async def test_the_chats_route_names_the_job_and_bounds_the_limit(monkeypatch):
         await client.get("/api/cron/jobs/digest/chats?limit=5000")
         await client.get("/api/cron/jobs/digest/chats?limit=0")
 
-    assert body == {
-        "job_id": "digest",
-        "chats": [{"session_id": "cron:digest:a", "runs": 1, "going": False, "interrupted": False}],
-    }
-    assert [call.kwargs["limit"] for call in db.get_cron_chats.call_args_list] == [5, 50, 1]
-    assert db.get_cron_chats.call_args.args == ("digest",)
+    assert body["job_id"] == "digest"
+    assert [(c["session_id"], c["runs"], c["going"], c["interrupted"]) for c in body["chats"]] == [
+        ("cron:digest:a", 1, False, False),
+    ]
+    assert [call.kwargs["limit"] for call in chats.call_args_list] == [5, 50, 1]
+    assert chats.call_args.args == ("digest",)
 
 
 
