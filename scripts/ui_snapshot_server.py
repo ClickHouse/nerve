@@ -209,7 +209,7 @@ async def seed(db_path: Path, workspace: Path) -> None:
         # --- Demo plans: a spread across the filter states ------------------
         # (plan_id, task_id, status, plan_type, version, model, summary, content)
         demo_plans = [
-            ("plan-snap-1", "task-snap-1", "approved", "generic", 2, "claude-opus-4-8",
+            ("plan-snap-1", "task-snap-1", "pending", "generic", 2, "claude-opus-4-8",
              "Inject a fixed clock into the test",
              "# Plan\n\n1. Inject a fixed date.\n2. Run the test 100 times.\n3. Drop the `today()` call."),
             ("plan-planreview-1", "task-planreview-1", "pending", "generic", 3, "claude-opus-4-8",
@@ -221,6 +221,9 @@ async def seed(db_path: Path, workspace: Path) -> None:
             ("plan-skill", "task-planreview-3", "pending", "skill-create", 1, "claude-opus-4-8",
              "A changelog-writer skill",
              "# Skill: changelog-writer\n\nSummarize merged PRs into release notes."),
+            ("plan-flaky", "task-inprogress-2", "approved", "generic", 1, "claude-opus-4-8",
+             "Retry the parser test once",
+             "# Plan\n\n1. Mark the test as flaky.\n2. Retry it once."),
             ("plan-usage", "task-inprogress-3", "implementing", "generic", 1, "claude-sonnet-5",
              "Build the usage dashboard page",
              "# Plan\n\n1. Add the usage API.\n2. Chart spend by day."),
