@@ -1549,6 +1549,18 @@ class TestReadTool:
         assert not is_error
         assert "ID 1700000001.000200] <@U0123ABCD|Example> (you): All green." in text
 
+    async def test_a_message_shows_its_mention_of_the_agent(self, hosted):
+        await hosted.stream()
+        asked = posted(1, " can you create an issue?")
+        asked["content"].insert(0, {"kind": "reference", "reference": {
+            "kind": "mention", "mention_kind": "user", "id": "U_FIXTURE_AGENT", "self": True,
+        }})
+        hosted.gateway.script("history_read", page_of(asked))
+
+        text, _ = await read_tool(hosted)
+
+        assert text.splitlines()[-1].endswith(": <@U_FIXTURE_AGENT> (you) can you create an issue?")
+
     async def test_the_result_names_the_thread_and_shows_each_message_oldest_first(self, hosted):
         await hosted.stream()
         root = history_event(
@@ -2439,6 +2451,24 @@ class TestNotifications:
         assert not any(part["kind"] == "actions" for part in update["content"])
         notification = await noticed.db.get_notification(notification_id)
         assert (notification["status"], notification["answer"]) == ("answered", "yes")
+
+    async def test_an_answered_card_does_not_mark_a_mention_of_the_agent(self, noticed):
+        """People read the card, and ``(you)`` is for the agent."""
+        stream = await notify_stream(noticed)
+        notification_id, message_id = await question_card(noticed)
+        # After a restart Nerve has no text of the card: the event's stands in.
+        noticed.runtime.channels["slack"]._notification_texts.clear()
+        press = interaction_event(f"notif:{notification_id}:yes", message_id=message_id)
+        press["content"].insert(0, {"kind": "reference", "reference": {
+            "kind": "mention", "mention_kind": "user", "id": "U_FIXTURE_AGENT", "self": True,
+        }})
+
+        noticed.gateway.store(press)
+        await stream.nudge("invoke")
+
+        await noticed.gateway.wait_for(lambda: noticed.gateway.sent_operations("interaction"))
+        [update] = noticed.gateway.sent_operations("interaction")
+        assert text_of(update["content"]).startswith("the card as shown")
 
     async def test_a_press_in_another_conversation_does_not_answer(self, noticed):
         stream = await notify_stream(noticed)

@@ -133,9 +133,18 @@ def _md_to_slack(text: str) -> str:
 
 
 def slack_to_plain(text: str, bot_user_id: str = "") -> str:
-    """Turn Slack wire markup into readable prompt text."""
+    """Turn Slack wire markup into readable prompt text.
+
+    A mention of *bot_user_id*, the agent itself, has ``(you)`` after it: the
+    agent does not know its ID in Slack, and in a message that names several
+    people the mention shows which part is for the agent. A text that is
+    only such mentions says nothing, and the result is empty.
+    """
     if bot_user_id:
-        text = re.sub(rf"<@{re.escape(bot_user_id)}(\|[^>]*)?>", "", text)
+        own = rf"<@{re.escape(bot_user_id)}(?:\|([^>]*))?>"
+        if not re.sub(own, "", text).strip():
+            return ""
+        text = re.sub(own, lambda match: f"@{match.group(1) or bot_user_id} (you)", text)
     text = re.sub(r"<#C[A-Z0-9]+\|([^>]+)>", r"#\1", text)
     text = re.sub(r"<#(C[A-Z0-9]+)>", r"#\1", text)
     text = re.sub(r"<@([UW][A-Z0-9]+)\|([^>]+)>", r"@\2", text)

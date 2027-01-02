@@ -487,7 +487,9 @@ class TestInvoke:
         await hosted.turns.wait_for(1)
         mapping = await hosted.db.get_channel_session("slack:C_FIXTURE_CHANNEL:1700000300.000100")
         assert mapping
-        assert hosted.turns.runs[0]["user_message"] == f"{FROM_MEMBER}\nsummarize the deploys"
+        assert hosted.turns.runs[0]["user_message"] == (
+            f"{FROM_MEMBER}\n<@U_FIXTURE_AGENT|Nerve> (you) summarize the deploys"
+        )
         # The session's origin names the channel with its display name.
         session = await hosted.db.get_session(mapping["session_id"])
         assert session["trigger"] == "slack"
@@ -548,7 +550,18 @@ class TestInvoke:
 
         assert (await hosted.acknowledged(inbox_id))[inbox_id] == "accepted"
         await hosted.turns.wait_for(1)
-        assert hosted.turns.runs[0]["user_message"] == f"{FROM_MEMBER}\nsummarize"
+        assert hosted.turns.runs[0]["user_message"] == f"{FROM_MEMBER}\n<@U_FIXTURE_AGENT|Nerve> (you) summarize"
+
+    async def test_a_message_that_is_only_a_mention_of_the_agent_is_rejected(self, hosted):
+        stream = await hosted.stream()
+        inbox_id = hosted.gateway.store(message_event(
+            text="", mention_agent=True, message_id="1700000750.000100",
+        ))
+
+        await stream.nudge("invoke")
+
+        assert (await hosted.acknowledged(inbox_id))[inbox_id] == "rejected"
+        assert hosted.turns.runs == []
 
     async def test_an_unsupported_kind_is_rejected(self, hosted):
         stream = await hosted.stream()
@@ -737,7 +750,7 @@ class TestThreadNote:
             hosted, stream, text="summarize", mention_agent=True, message_id=self.THREAD, thread=self.THREAD,
         )
 
-        assert run["user_message"] == f"{FROM_MEMBER}\nsummarize"
+        assert run["user_message"] == f"{FROM_MEMBER}\n<@U_FIXTURE_AGENT|Nerve> (you) summarize"
 
     async def test_a_connection_that_does_not_read_messages_gives_no_line(self, hosted):
         stream = await hosted.stream(advertise=False)
@@ -762,6 +775,22 @@ class TestThreadNote:
 
 
 class TestObserve:
+    async def test_an_observation_shows_the_mention_of_the_agent_but_not_a_mention_alone(self, hosted):
+        stream = await hosted.stream()
+        asked, alone = (
+            hosted.gateway.store(message_event(
+                purpose="observe", text=text, mention_agent=True, conversation="C_FIXTURE_OBSERVATION",
+                message_id=message_id,
+            ))
+            for text, message_id in (("is the build red?", "1700001100.000100"), ("", "1700001100.000200"))
+        )
+
+        await stream.nudge("observe")
+
+        assert await hosted.acknowledged(asked, alone) == {asked: "accepted", alone: "rejected"}
+        rows = await hosted.db.read_channel_observations("slack")
+        assert [row[1]["text"] for row in rows] == ["<@U_FIXTURE_AGENT|Nerve> (you) is the build red?"]
+
     async def test_an_observation_reaches_the_source_inbox(self, hosted):
         stream = await hosted.stream()
         event = message_event(

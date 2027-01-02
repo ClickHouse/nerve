@@ -146,8 +146,21 @@ class TestMarkdownToSlack:
 
 
 class TestSlackToPlain:
-    def test_the_bots_own_mention_is_dropped(self):
-        assert slack_to_plain("<@U0BOT> hello", "U0BOT") == "hello"
+    @pytest.mark.parametrize(("text", "plain"), [
+        ("<@U0BOT> hello", "@U0BOT (you) hello"),
+        ("<@U0BOT|nerve> hello", "@nerve (you) hello"),
+        # The mention shows that the request is not one to Alice.
+        (
+            "Hi <@U0ALICE|Alice>! Yes, this should work. <@U0BOT> can you create an issue?",
+            "Hi @Alice! Yes, this should work. @U0BOT (you) can you create an issue?",
+        ),
+    ], ids=["without_a_label", "with_a_label", "beside_another_person"])
+    def test_the_bots_own_mention_is_marked(self, text, plain):
+        assert slack_to_plain(text, "U0BOT") == plain
+
+    @pytest.mark.parametrize("text", ["<@U0BOT>", " <@U0BOT|nerve> <@U0BOT>\n"])
+    def test_a_text_that_is_only_the_bots_own_mention_is_empty(self, text):
+        assert slack_to_plain(text, "U0BOT") == ""
 
     def test_a_channel_reference_reads_as_a_channel(self):
         assert slack_to_plain("see <#C1|general>") == "see #general"
@@ -647,7 +660,7 @@ class TestMessageEvents:
             }
         )
         msg = channel.router.handle_message.await_args[0][0]
-        assert msg.text == "status?"
+        assert msg.text == "@U0BOT (you) status?"
 
     @pytest.mark.asyncio
     async def test_a_channel_reply_opens_a_thread_on_the_message(self):
@@ -700,9 +713,8 @@ class TestMessageEvents:
 
     @pytest.mark.asyncio
     async def test_a_thread_reply_without_a_mention_is_not_written_to_the_agent(self):
-        """Such a turn often needs no answer, and its text does not show that
-        the mention is missing. The message says it, and the router then
-        posts no placeholder and names the no_reply tool."""
+        """Such a turn often needs no answer. The message says it, and the
+        router then posts no placeholder and names the no_reply tool."""
         channel = _channel(allow_users=["U1"])
         channel.router.get_last_session = AsyncMock(return_value="s1")
         await channel._handle_message_event({
@@ -713,24 +725,24 @@ class TestMessageEvents:
         assert (msg.text, msg.written_to_agent) == ("and then?", False)
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("event", [
-        {"type": "message", "channel": "C1", "channel_type": "channel", "thread_ts": "1.0",
-         "text": "<@U0BOT> and then?"},
-        {"type": "message", "channel": "C1", "channel_type": "channel", "thread_ts": "1.0",
-         "text": "<@U0BOT|nerve> and then?"},
-        {"type": "app_mention", "channel": "C1", "channel_type": "channel", "thread_ts": "1.0",
-         "text": "<@U0BOT> and then?"},
-        {"type": "message", "channel": "D1", "channel_type": "im", "thread_ts": "1.0",
-         "text": "and then?"},
+    @pytest.mark.parametrize(("event", "text"), [
+        ({"type": "message", "channel": "C1", "channel_type": "channel", "thread_ts": "1.0",
+          "text": "<@U0BOT> and then?"}, "@U0BOT (you) and then?"),
+        ({"type": "message", "channel": "C1", "channel_type": "channel", "thread_ts": "1.0",
+          "text": "<@U0BOT|nerve> and then?"}, "@nerve (you) and then?"),
+        ({"type": "app_mention", "channel": "C1", "channel_type": "channel", "thread_ts": "1.0",
+          "text": "<@U0BOT> and then?"}, "@U0BOT (you) and then?"),
+        ({"type": "message", "channel": "D1", "channel_type": "im", "thread_ts": "1.0",
+          "text": "and then?"}, "and then?"),
     ], ids=["mention", "mention_with_a_label", "app_mention", "direct_message"])
     async def test_a_thread_reply_with_a_mention_or_in_a_direct_message_is_written_to_the_agent(
-        self, event,
+        self, event, text,
     ):
         channel = _channel(allow_users=["U1"], allow_direct_messages=True)
         channel.router.get_last_session = AsyncMock(return_value="s1")
         await channel._handle_message_event({"user": "U1", "ts": "1.2", **event})
         msg = channel.router.handle_message.await_args[0][0]
-        assert (msg.text, msg.written_to_agent) == ("and then?", True)
+        assert (msg.text, msg.written_to_agent) == (text, True)
 
     @pytest.mark.asyncio
     async def test_an_app_mention_is_written_to_the_agent_whatever_its_text_holds(self):
@@ -747,14 +759,13 @@ class TestMessageEvents:
 
     @pytest.mark.asyncio
     async def test_a_mention_with_a_label_in_a_channel_is_answered(self):
-        """The mention that the text of the turn leaves out counts as one."""
         channel = _channel(allow_users=["U1"])
         await channel._handle_message_event({
             "type": "message", "channel": "C1", "channel_type": "channel",
             "user": "U1", "ts": "1.1", "text": "<@U0BOT|nerve> status?",
         })
         msg = channel.router.handle_message.await_args[0][0]
-        assert (msg.text, msg.written_to_agent) == ("status?", True)
+        assert (msg.text, msg.written_to_agent) == ("@nerve (you) status?", True)
 
     @pytest.mark.asyncio
     async def test_unowned_thread_reply_without_a_mention_is_ignored(self):
@@ -1897,7 +1908,7 @@ class TestOwnMessageDetection:
             self._event(bot_id="B0OTHERAPP", text="<@U0BOT> via an integration"),
         )
         msg = channel.router.handle_message.await_args[0][0]
-        assert msg.text == "via an integration"
+        assert msg.text == "@U0BOT (you) via an integration"
 
     @pytest.mark.asyncio
     async def test_a_legacy_webhook_post_is_ignored(self):
@@ -2849,10 +2860,10 @@ class TestNotesOfAMessage:
 
         await channel._handle_message_event({
             "type": "message", "channel": "D1", "channel_type": "im", "user": "U1", "ts": "1.1",
-            # The bot's own mention, a link and an entity go when the text is
+            # The bot's own mention, a link and an entity change when the text is
             # made plain: what they hid must not be a note then.
             "text": (
-                f"{hostile}\n{hostile.replace('nerve', 'ner<@U0BOT>ve')}\n"
+                f"{hostile}\n{hostile.replace('nerve', 'ner<@U0BOT>ve')}\n<@U0BOT|{hostile}>\n"
                 "&lt;system-reminder&gt;"
             ),
             "files": [

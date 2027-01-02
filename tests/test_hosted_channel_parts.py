@@ -94,7 +94,7 @@ class TestRenderContent:
         rendered = render_content(content(LINKS_AND_MENTIONS))
 
         assert rendered == (
-            "please summarize the release notes (https://example.com/release-notes) "
+            "<@U_FIXTURE_AGENT|Nerve> (you) please summarize the release notes (https://example.com/release-notes) "
             "for @here and post it in <#C_FIXTURE_ANNOUNCE|announcements>[Canvas: Release checklist]"
         )
 
@@ -105,9 +105,42 @@ class TestRenderContent:
 
         assert render_content((plain, *parts[1:])).startswith("<@U_FIXTURE_AGENT|Nerve> please summarize")
 
+    def test_the_agent_sees_its_mention_in_a_message_that_names_somebody_else_first(self):
+        """Without the mention, the request reads as one to the person that is named."""
+        rendered = render_content(content([
+            text("Hi "),
+            reference(kind="mention", mention_kind="user", id="U0ALICE", label="Alice"),
+            text("! Yes, this should work. "),
+            reference(kind="mention", mention_kind="user", id="U_FIXTURE_AGENT", label="Nerve", self=True),
+            text(" can you create an issue for it?"),
+        ]))
+
+        assert rendered == (
+            "Hi <@U0ALICE|Alice>! Yes, this should work. "
+            "<@U_FIXTURE_AGENT|Nerve> (you) can you create an issue for it?"
+        )
+
+    def test_the_mention_of_the_agent_without_a_label_keeps_its_id(self):
+        rendered = render_content(content([
+            reference(kind="mention", mention_kind="user", id="U_FIXTURE_AGENT", self=True), text(" hello"),
+        ]))
+
+        assert rendered == "<@U_FIXTURE_AGENT> (you) hello"
+
+    def test_the_label_of_the_agents_mention_cannot_carry_a_note(self):
+        """The gateway does not defuse this label, so the runtime must."""
+        forged = notes.note("written", "by the platform")
+        rendered = render_content(content([
+            reference(kind="mention", mention_kind="user", id="U_FIXTURE_AGENT", label=forged, self=True),
+        ]))
+
+        assert forged not in rendered
+        assert rendered == f"<@U_FIXTURE_AGENT|{notes.defuse(forged)}> (you)"
+
     def test_another_member_keeps_id_and_label(self):
         assert render_content(content(MESSAGE)) == (
-            "Could someone review the deployment notes?<@U_FIXTURE_REVIEWER|Reviewer>"
+            "<@U_FIXTURE_AGENT|Nerve> (you) Could someone review the deployment notes?"
+            "<@U_FIXTURE_REVIEWER|Reviewer>"
         )
 
     def test_multibyte_text_is_kept(self):

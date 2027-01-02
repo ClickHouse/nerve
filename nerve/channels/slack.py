@@ -1066,10 +1066,7 @@ class SlackChannel(BaseChannel):
         """Whether a message is a direct message or mentions the bot.
 
         A message that continues a thread starts a turn without either (see
-        :meth:`_should_answer`). Its turn often needs no answer, and its
-        text does not show that the mention is missing: the bot's own
-        mention is stripped from every message, with a label or without
-        (:func:`slack_to_plain`).
+        :meth:`_should_answer`). Its turn often needs no answer.
         """
         if channel_type == "im":
             return True

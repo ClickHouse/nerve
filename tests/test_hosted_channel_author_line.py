@@ -201,7 +201,9 @@ class TestTargetInTheLine:
 
         run = await deliver(posting, stream, mention)
 
-        assert run["user_message"] == f"{from_member_in(f'{CHANNEL}:1700000500.000100')}\nsummarize the deploys"
+        assert run["user_message"] == (
+            f"{from_member_in(f'{CHANNEL}:1700000500.000100')}\n<@U_FIXTURE_AGENT|Nerve> (you) summarize the deploys"
+        )
 
     async def test_a_reply_and_a_reaction_name_the_thread_of_their_message(self, posting):
         stream = await open_stream(posting, reads=False)

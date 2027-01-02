@@ -95,9 +95,8 @@ def _message_id(msg: InboundMessage) -> str | None:
 
 def _turn_note(post_answer: bool, written_to_agent: bool) -> str | None:
     """The note for the model's input of a turn: that none of its messages
-    is written to the agent. The text of such a turn does not show that a
-    mention is missing, because a channel leaves the agent's own mention out
-    of every message. A turn has the note when it posts its answer and none
+    is written to the agent. The text of such a turn does not say why the
+    agent got it. A turn has the note when it posts its answer and none
     of its messages is written to the agent; the list of kinds in the system
     prompt names the ``no_reply`` tool for it."""
     return notes.note("unaddressed") if post_answer and not written_to_agent else None
