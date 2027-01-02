@@ -19,6 +19,7 @@ const { NavRail } = await import('./NavRail');
 const { BottomNav } = await import('./BottomNav');
 const { setAuthMode, useHostedStore } = await import('../../api/hosted');
 const { useSetupStore } = await import('../../stores/setupStore');
+const { applyViewerAgentName, resetTitle } = await import('../../stores/titleStore');
 const { api } = await import('../../api/client');
 const { makeState } = await import('../../test/setupFixtures');
 const { NAV_ITEMS, visibleNavItems } = await import('./navItems');
@@ -49,6 +50,23 @@ function openMore() {
 beforeEach(() => {
   useHostedStore.setState({ mode: 'local', problem: null, reentering: false });
   useSetupStore.getState().reset();
+  resetTitle();
+});
+
+describe('the name at the top of the nav rail', () => {
+  it('is the name of the agent', async () => {
+    applyViewerAgentName('release-crew');
+    await renderNav('rail');
+
+    expect(screen.getByText('release-crew')).toBeInTheDocument();
+    expect(screen.queryByText('Nerve')).not.toBeInTheDocument();
+  });
+
+  it('is Nerve when the platform names no agent', async () => {
+    await renderNav('rail');
+
+    expect(screen.getByText('Nerve')).toBeInTheDocument();
+  });
 });
 
 describe('local account controls', () => {

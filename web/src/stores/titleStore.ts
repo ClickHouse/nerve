@@ -7,9 +7,10 @@ import { create } from 'zustand';
  *
  * The agent's name comes from the `agent_name` member of `GET /api/auth/me`
  * (`applyViewerAgentName`), which is there only when the hosting platform
- * names the agent (`NERVE_DISPLAY_NAME`). The chat page sets `sessionTitle`
- * while a session is open. `useDocumentTitle` is the one writer of
- * `document.title`; `BrowserAlerts` adds its prefix to what it writes.
+ * names the agent (`NERVE_DISPLAY_NAME`). The nav rail shows it too. The chat
+ * page sets `sessionTitle` while a session is open. `useDocumentTitle` is the
+ * one writer of `document.title`; `BrowserAlerts` adds its prefix to what it
+ * writes.
  */
 interface TitleState {
   agentName: string | null;
