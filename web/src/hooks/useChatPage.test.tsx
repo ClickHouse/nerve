@@ -52,8 +52,10 @@ beforeEach(() => {
     getSession: vi.fn(async (id: string) => row(id, 'A chat from long ago')),
     createSession: vi.fn(async () => row(REAL, 'New chat')),
     deleteSession: vi.fn(async (id: string) => { stored = stored.filter(s => s.id !== id); return {}; }),
-    forkSession: vi.fn(async () => {
-      const fork = { ...row('fork-1', 'Triage the inbox (fork)'), parent_session_id: NEWEST.id, forked_from_message: '12' };
+    forkSession: vi.fn(async (source: string, at?: string) => {
+      const fork = {
+        ...row('fork-1', 'Triage the inbox (fork)'), parent_session_id: source, forked_from_message: at ?? null,
+      };
       stored = [fork, ...stored];
       return fork;
     }),
@@ -246,8 +248,8 @@ describe('a fork', () => {
     goBack();
     await settled();
     expect(address()).toBe(`/chat/${NEWEST.id}`);
-    // The source marks the message that the fork left from.
-    expect(page().messageForks?.get('12')).toEqual([{ id: 'fork-1', title: 'Triage the inbox (fork)' }]);
+    // A fork of the whole chat marks no message.
+    expect(page().messageForks?.size ?? 0).toBe(0);
   });
 
   it('can leave from one message', async () => {
@@ -258,6 +260,11 @@ describe('a fork', () => {
 
     expect(mocks.calls.forkSession).toHaveBeenCalledWith(NEWEST.id, '12');
     expect(address()).toBe('/chat/fork-1');
+
+    goBack();
+    await settled();
+    // The source marks the message that the fork left from.
+    expect(page().messageForks?.get('12')).toEqual([{ id: 'fork-1', title: 'Triage the inbox (fork)' }]);
   });
 
   it('stays with the chat when the server refuses it', async () => {
@@ -302,6 +309,8 @@ describe('a deleted chat', () => {
 
     await act(async () => { await page().handleDeleteSession(OLDER.id); });
 
+    expect(mocks.calls.deleteSession).toHaveBeenCalledWith(OLDER.id);
+    expect(page().sessions.map(s => s.id)).toEqual([NEWEST.id]);
     expect(page().activeSession).toBe(NEWEST.id);
     expect(address()).toBe(`/chat/${NEWEST.id}`);
   });
