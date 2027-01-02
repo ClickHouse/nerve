@@ -1180,6 +1180,21 @@ class SessionStore:
                     pass
         return rows
 
+    async def turns_cut_by_restart(
+        self, since: str, *, turn_event: str, turn_error: str, cut_event: str,
+    ) -> list[dict]:
+        """``id``, ``session_id`` and ``created_at`` of the events at or after
+        ``since`` that say that a restart cut a turn, oldest first: a
+        ``turn_event`` with the error ``turn_error``, or a ``cut_event``."""
+        async with self.db.execute(
+            "SELECT id, session_id, created_at FROM session_events"
+            " WHERE (event_type = ? OR (event_type = ?"
+            " AND json_extract(details, '$.error') = ?))"
+            " AND datetime(created_at) >= datetime(?) ORDER BY id",
+            (cut_event, turn_event, turn_error, since),
+        ) as cursor:
+            return [dict(row) async for row in cursor]
+
     async def newest_session_event_detail(self, event_type: str, key: str) -> object:
         """The value of ``key`` in the details of the newest event of
         ``event_type`` that has it, of all sessions, or ``None``."""

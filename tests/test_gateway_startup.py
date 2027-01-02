@@ -64,7 +64,6 @@ def harness(tmp_path, monkeypatch):
     engine.registry = MagicMock()
     engine.router = MagicMock()
     engine.set_notification_service = MagicMock()
-    engine.resume_enrolled_sessions = AsyncMock(return_value=0)
     monkeypatch.setattr(gw, "AgentEngine", lambda cfg, db: engine)
     monkeypatch.setattr(gw, "init_langfuse", lambda cfg: None)
     monkeypatch.setattr(gw, "init_deps", lambda *a, **k: None)
@@ -338,8 +337,9 @@ async def test_a_failure_after_the_hosted_channels_start_stops_them(harness, mon
     monkeypatch.setattr(hosted_module, "hosted_providers", lambda cfg: ["slack"])
     monkeypatch.setattr(hosted_module, "HostedChannelRuntime", lambda *a, **k: hosted)
     monkeypatch.setattr(harness["server"], "_hosted_channels", None)
-    harness["engine"].resume_enrolled_sessions = MagicMock(
-        side_effect=RuntimeError("late failure"),
+    monkeypatch.setattr(
+        "nerve.agent.restart_recovery.recover",
+        MagicMock(side_effect=RuntimeError("late failure")),
     )
 
     with pytest.raises(RuntimeError, match="late failure"):
@@ -530,9 +530,10 @@ async def test_the_reporter_runs_for_the_life_of_the_gateway(harness, reporter, 
 
 
 @pytest.mark.asyncio
-async def test_a_failure_after_the_reporter_started_stops_it(harness, reporter):
-    harness["engine"].resume_enrolled_sessions = MagicMock(
-        side_effect=RuntimeError("late failure"),
+async def test_a_failure_after_the_reporter_started_stops_it(harness, reporter, monkeypatch):
+    monkeypatch.setattr(
+        "nerve.agent.restart_recovery.recover",
+        MagicMock(side_effect=RuntimeError("late failure")),
     )
 
     with pytest.raises(RuntimeError, match="late failure"):

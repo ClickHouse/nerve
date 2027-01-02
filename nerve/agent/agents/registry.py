@@ -87,6 +87,8 @@ CLIENT_GONE_END_REASONS = {
     "archived": "archived",
     "gateway_restart": "gateway_restart",
 }
+# The end reasons that mean ``gateway_restart`` once Nerve got its stop signal.
+_ENDS_WITH_THE_GATEWAY = frozenset({"unknown_stop", "process_ended", "error"})
 # Where a spawn's receipt names the CLI task it started: the structured result
 # (Agent: agentId; Workflow, Monitor, remote Agent: taskId; Bash:
 # backgroundTaskId), else the result text.
@@ -279,6 +281,10 @@ class AgentRegistry:
         self._loading: dict[str, asyncio.Future] = {}
         self._sweeper: asyncio.Task | None = None
         self._background: set[asyncio.Task] = set()
+        # Nerve got the signal to stop. The runtimes can get it at the same
+        # time (systemd signals the whole unit) and report their work as
+        # stopped or failed.
+        self.gateway_stopping = False
         # Called without arguments whenever a session's live count may have
         # changed (see add_live_listener).
         self._live_listeners: tuple[Callable[[], None], ...] = ()
@@ -572,6 +578,8 @@ class AgentRegistry:
         fill empty fields (see the callers)."""
         if rec.terminal:
             return False
+        if self.gateway_stopping and end_reason in _ENDS_WITH_THE_GATEWAY:
+            status, end_reason = "interrupted", "gateway_restart"
         actor_id = rec.stopped_by_actor_id if status == "stopped" else None
         rec.status = status
         rec.end_reason = end_reason

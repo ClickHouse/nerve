@@ -230,6 +230,18 @@ class AgentStore:
             row = await cursor.fetchone()
         return _decode_agent(row) if row else None
 
+    async def agents_ended_by_restart(self, since: str) -> list[dict]:
+        """``session_id``, ``kind`` and ``ended_at`` of the records that a
+        restart ended at or after ``since`` and that no turn reported yet."""
+        async with self.db.execute(
+            "SELECT session_id, kind, ended_at FROM session_agents"
+            " WHERE end_reason = 'gateway_restart' AND ambient = 0"
+            " AND orchestrator_notified_at IS NULL AND ended_at >= ?"
+            " ORDER BY ended_at",
+            (since,),
+        ) as cursor:
+            return [dict(r) for r in await cursor.fetchall()]
+
     async def max_agent_event_seqs(self, agent_ids: list[str]) -> dict[str, int]:
         """The highest stored ``seq`` per agent (agents with none are absent)."""
         out: dict[str, int] = {}

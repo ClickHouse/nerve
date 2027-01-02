@@ -691,6 +691,26 @@ async def test_on_client_gone_interrupts_live_records(reg, reason, end_reason):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("final", ["stopped", "failed", None])
+async def test_what_ends_after_the_stop_signal_ended_with_the_gateway(reg, final):
+    """systemd signals the runtimes too: they report their work as stopped or
+    failed, or they are gone before Nerve disconnects them."""
+    reg.on_client_connected(SID, 3, backend="claude")
+    stopped_before = await _launched_agent(reg, tool_use_id="toolu_2", task_id="a2")
+    await reg.on_system_event(SID, _sys("task_notification", task_id="a2", status="stopped"))
+    rec = await _launched_agent(reg)
+    reg.gateway_stopping = True
+    if final:
+        await reg.on_system_event(SID, _sys("task_notification", task_id=rec.task_id, status=final))
+    else:
+        reg.on_client_gone(SID, "process_exit")
+    assert (rec.status, rec.end_reason) == ("interrupted", "gateway_restart")
+    assert stopped_before.end_reason == "unknown_stop"
+    note = await reg.take_orchestrator_notes(SID)
+    assert "background" in note.splitlines()[0] and len(note.splitlines()) == 2
+
+
+@pytest.mark.asyncio
 async def test_resumable_only_on_the_client_that_ran_it(reg):
     reg.on_client_connected(SID, 1, backend="claude")
     rec = await _launched_agent(reg)

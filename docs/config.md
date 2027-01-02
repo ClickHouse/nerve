@@ -4691,6 +4691,7 @@ The proxy binary is automatically downloaded from [CLIProxyAPI](https://github.c
 | `sessions.spawn.max_daily_budget_usd` | float | `1000` | All spawned sessions of the agent: their spend in the last 24 hours plus the rest of the budget of each running turn stays at or below this |
 | `sessions.spawn.max_caller_budget_usd` | float | `500` | All sessions that one caller started: their spend plus the rest of the budget of each running turn stays at or below this |
 | `sessions.plan_attention_days` | int | `7` | Days a pending plan puts its proposing session in the sidebar's "Needs you" group, counted from the proposal (a new version with `plan_update` starts the count again). `0` = no limit. The Plans page still lists older pending plans. Questions and approvals are not affected: they expire on their own (`notifications.default_expiry_hours`). |
+| `sessions.continue_after_restart` | bool | `true` | After a restart, start one turn in each session whose running turn or background work the restart ended, and send one notification that names the sessions. `false`: no turn and no notification. Read at startup. See [Work that a restart ended](agents.md#work-that-a-restart-ended) |
 
 **Starred sessions are exempt from all auto-archival.** A session starred via
 the star toggle (web sidebar, or the Telegram `/sessions` list / `/star`) is

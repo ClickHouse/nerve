@@ -559,8 +559,8 @@ _SECTION_RULES = (
     "`persistent`: later runs are `repeat`.",
     "- `session` — a session you started ended a turn: `session_wait`.",
     "- `restarted` — Nerve restarted mid-work: continue; if you caused it, check it worked.",
-    "- `background` — listed work ended without you; partial work may remain: relaunch "
-    "what you need.",
+    "- `background` — listed work was cut off: see what remains, continue agents by "
+    "ID, rerun what you need.",
     "- `skill` — the person started it: follow its text below, already loaded: no "
     "`skill_get`.",
     "- `unaddressed` — no message here is to you or mentions you: answer what is meant "

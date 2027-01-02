@@ -31,6 +31,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from nerve import paths
+from nerve.agent import restart_recovery
 from nerve.agent.agents.emitter import agent_channel
 from nerve.agent.engine import AgentEngine, NotAcceptingTurnsError, SessionClosedError, turn_options
 from nerve.agent.skill_command import SkillCommandError
@@ -1132,10 +1133,16 @@ async def lifespan(app: FastAPI):
             except Exception as e:
                 logger.error("Failed to send startup notification: %s", e)
 
-        # Re-drive any sessions enrolled via `nerve restart --resume`. Runs as a
-        # background task so a (possibly long) resumed turn never blocks startup;
-        # the engine, notification service and channels are all wired by now.
-        asyncio.create_task(_engine.resume_enrolled_sessions())
+        # Continue the sessions enrolled via `nerve restart --resume` and those
+        # whose work the restart ended. Runs as a background task so a (possibly
+        # long) resumed turn never blocks startup; the engine, notification
+        # service and channels are all wired by now.
+        recovery_task = asyncio.create_task(restart_recovery.recover(
+            _engine, notification_service, restart_recovery.last_alive(),
+        ))
+        startup_cleanups.append(("recovery_task", recovery_task.cancel))
+        alive_task = asyncio.create_task(restart_recovery.mark_alive())
+        startup_cleanups.append(("alive_task", alive_task.cancel))
 
         # Open the onboarding conversation when setup asked for it before a
         # restart. The gateway does this, not AgentEngine.initialize, so the
@@ -1241,6 +1248,7 @@ async def lifespan(app: FastAPI):
             logger.warning("Workflow run service shutdown raised: %s", e)
         _workflow_run_service = None
 
+    alive_task.cancel()
     db_retention_task.cancel()
     notify_maintenance_task.cancel()
     backup_task.cancel()
@@ -2216,6 +2224,8 @@ class _DrainingServer(uvicorn.Server):
         # stream, and a running Codex turn calls its MCP tools over SSE.
         if self._drain_signal is None and not self.should_exit:
             self._drain_signal = sig
+            if _engine is not None:
+                _engine.note_stop_signal()
             return
         super().handle_exit(sig, frame)
 
@@ -2257,6 +2267,8 @@ class _DrainingServer(uvicorn.Server):
             # Not left to the lifespan: uvicorn first waits for the open
             # requests, and a side question keeps its request open.
             _engine.stop_accepting_turns()
+            # Before the channels and the cron service stop: that can end turns.
+            await restart_recovery.record_cut_turns(_engine)
         await super().shutdown(sockets)
 
 

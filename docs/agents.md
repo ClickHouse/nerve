@@ -176,6 +176,9 @@ the model never sees it during an earlier turn.
 - The next turn after such an ending carries one reminder for the
   orchestrator listing the agents that ended outside its control; it is not
   stored in the history.
+- After a restart, Nerve starts one turn by itself in each session whose
+  running turn or background work the restart ended (see
+  [Work that a restart ended](#work-that-a-restart-ended)).
 - A runtime with live agents is never reaped for idleness, and a model or
   effort switch waits until they finish (`PATCH /api/sessions/{id}` answers
   `409 live_background_agents`).
@@ -183,6 +186,34 @@ the model never sees it during an earlier turn.
   `background agents running`) unless forced (`?force=true`); the web UI asks
   first. Automatic cleanup skips such sessions. Deleting a session deletes its
   records.
+
+### Work that a restart ended
+
+A restart ends the running turns and all background work. At startup Nerve
+starts one turn in each session that lost work, at most 3 at the same time.
+The turn tells the agent what ended. The agent can continue a sub-agent from
+its transcript with `SendMessage` and the ID of the sub-agent. A command or a
+monitor cannot continue: the agent starts it again if it still needs it.
+Files in `/tmp` can be gone when the machine restarted too.
+
+The reply is in the session's chat in the web UI, also for a session that
+started in Slack or Telegram. One notification names the sessions that
+continue, and those that do not with the reason.
+
+Nerve does not start a turn in these sessions:
+
+| Session | In the notification |
+|---|---|
+| Its work stopped more than 60 minutes before the start | yes |
+| The time at which it stopped is not known, for example at the first start after `nerve restore` | yes |
+| Nerve already continued it in the last 60 minutes | yes |
+| A cron job, a hook or another session started it | yes |
+| Its conversation cannot be resumed | yes |
+| It is archived, a workflow run, or a synced session of another runtime | no |
+
+Each decision is a session event `restart_recovery`. Sessions enrolled with
+`nerve restart --resume` always continue. `sessions.continue_after_restart:
+false` switches the rest off (see [config.md](config.md)).
 
 ## Keyboard
 

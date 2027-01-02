@@ -58,6 +58,8 @@ logger = logging.getLogger(__name__)
 TURN_EVENT = "turn"
 RUNNING = "running"
 RESTARTED = "the agent restarted during the turn"
+# The session event for a turn that a clean shutdown cuts.
+CUT_EVENT = "restart_cut"
 
 # The newest records that latest_turn reads. A turn has at most two, and the
 # runs of one session wait for each other.
@@ -131,6 +133,14 @@ class TurnRecord:
                 "No %s record for session %s", TURN_EVENT, self._session_id, exc_info=True,
             )
             return None
+
+
+async def record_cut_turn(db: "Database", session_id: str) -> None:
+    """Record that the stop of Nerve cut the session's turn. Never fails."""
+    try:
+        await db.log_session_event(session_id, CUT_EVENT)
+    except Exception:  # noqa: BLE001 - the shutdown must go on
+        logger.warning("No %s record for session %s", CUT_EVENT, session_id, exc_info=True)
 
 
 def _turn_of(row: dict) -> int | None:
