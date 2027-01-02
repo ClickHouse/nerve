@@ -1,8 +1,9 @@
-"""Write docs/openapi.json, the OpenAPI file for the clients of the REST API.
+"""Write docs/openapi.json, the OpenAPI file for the clients of the API.
 
-It has the routes under /api whose answer has a model, and nothing else, so a
-change of another route does not change the file. The tests check each answer
-that has a model (tests/conftest.py), and that the file is up to date.
+It has the routes under /api whose answer has a model and the WebSocket events
+that have one, and nothing else, so a change of another route or event does not
+change the file. The tests check each answer and event that has a model
+(tests/conftest.py), and that the file is up to date.
 
 Run from the repository root:
 
@@ -17,7 +18,7 @@ from types import ModuleType
 
 from fastapi.openapi.utils import get_openapi
 from fastapi.routing import APIRoute, APIRouter
-from pydantic import BaseModel
+from pydantic import BaseModel, TypeAdapter
 
 FILE = Path(__file__).resolve().parents[1] / "docs" / "openapi.json"
 
@@ -38,6 +39,7 @@ def answer_models(route: APIRoute) -> dict[int, type[BaseModel]]:
 
 def render() -> str:
     from nerve.gateway import routes
+    from nerve.gateway.live_events import LiveEvent
 
     # From the modules, not from register_all_routes(): the config and the
     # environment decide which of the routes that one registers.
@@ -58,6 +60,9 @@ def render() -> str:
                 del operation["responses"]["422"]
     for name in ("HTTPValidationError", "ValidationError"):
         spec["components"]["schemas"].pop(name, None)
+    # OpenAPI cannot describe a WebSocket, so its events are only schemas.
+    events = TypeAdapter(LiveEvent).json_schema(ref_template="#/components/schemas/{model}")
+    spec["components"]["schemas"].update(events.pop("$defs"), LiveEvent=events)
     return json.dumps(spec, indent=2, sort_keys=True) + "\n"
 
 

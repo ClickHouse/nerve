@@ -14,6 +14,7 @@ from nerve.agent.backends import events as ev
 from nerve.agent.engine import AgentEngine, _TurnState
 from nerve.agent.interactive import InteractiveToolHandler
 from nerve.config import NerveConfig
+from tests.conftest import check_event
 
 SID = "s-1234"
 
@@ -179,6 +180,7 @@ async def test_an_unknown_agent_still_gets_named_by_its_task(db, tmp_path):
         await asyncio.sleep(0.01)
     (asked,) = [m for m in sent if m.get("type") == "interaction"]
     assert asked["agent"] == {"agent_id": None, "task_id": "aunknown00001", "label": "aunknown00001"}
+    check_event(asked)
     hub.cancel_all()
     await asyncio.wait_for(pause, timeout=5)
 

@@ -397,6 +397,7 @@ async def test_a_tool_call_across_the_steer_keeps_its_result(db, tmp_path):
         await engine.run(SID, "say BANANA too", actor=alice, client_msg_id="m2", mode="steer")
         client.push(
             ev.SteerDelivered(client_msg_id="m2"),
+            ev.ToolOutputDelta(tool_use_id="t1", content="do"),
             ev.ToolResult(tool_use_id="t1", content="done", is_error=False),
             ev.TextDelta(text="It printed done. BANANA"),
         )

@@ -34,6 +34,7 @@ from nerve.db import Database
 from nerve.notifications import handlers as _handlers
 from nerve.notifications.service import NotificationService
 
+from tests.conftest import check_event
 from tests.test_notifications_actionable import (
     _MINIMAL_HELPER_SRC,
     read_audit_jsonl,
@@ -412,6 +413,7 @@ class TestRedelivery:
             and m.get("notification_id") == nid
         ]
         assert len(fanouts) == 1
+        check_event(fanouts[0])
         assert fanouts[0]["redelivered"] is True
         assert fanouts[0]["redelivery_count"] == 1
         assert fanouts[0]["options"] == ["approve", "decline", "snooze_24h"]

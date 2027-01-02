@@ -2,6 +2,7 @@
 
 import asyncio
 import atexit
+import json
 import os
 import shutil
 import sqlite3
@@ -11,10 +12,12 @@ import uuid
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
+from typing import get_args
 
 import bcrypt
 import pytest
 import pytest_asyncio
+from fastapi import WebSocket
 from fastapi.routing import APIRoute
 from pydantic import ValidationError
 
@@ -49,9 +52,11 @@ atexit.register(shutil.rmtree, _SUITE_HOME, ignore_errors=True)
 
 import nerve.config  # imported so its constants can be re-pointed
 from nerve import paths
+from nerve.agent.streaming import broadcaster
 from nerve.db import Database
 from nerve.db import base as db_base
 from nerve.db.accounts import SYSTEM_ACTOR_ID_TRIGGER, SYSTEM_ACTOR_ID_TRIGGER_SQL
+from nerve.gateway.live_events import LiveEvent
 from nerve.identity import Actor
 from scripts.write_openapi import answer_models
 
@@ -125,6 +130,54 @@ async def _handle_and_check(self, scope, receive, send):
 
 
 APIRoute.handle = _handle_and_check
+
+
+_EVENT_MODELS = {
+    get_args(model.model_fields["type"].annotation)[0]: model
+    for model in get_args(get_args(LiveEvent)[0])
+}
+_WRONG_EVENTS: list[str] = []
+_BROADCAST = broadcaster.broadcast
+_SEND_JSON = WebSocket.send_json
+
+
+def check_event(event):
+    """Compare a WebSocket event with its model, as an answer above.
+
+    The code that sends an event often catches an error of it, so a wrong
+    event is kept and fails its test at the end. A test whose own broadcaster
+    or socket takes the events of Nerve can call this too.
+    """
+    model = _EVENT_MODELS.get(event.get("type"))
+    if model:
+        try:
+            model.model_validate_json(json.dumps(event), strict=True, extra="forbid")
+        except (TypeError, ValueError) as error:  # of json.dumps too
+            _WRONG_EVENTS.append(f"The event {event['type']} does not fit its model: {error}")
+
+
+async def _broadcast_and_check(session_id, message, *args, **kwargs):
+    check_event(message)
+    await _BROADCAST(session_id, message, *args, **kwargs)
+
+
+async def _send_json_and_check(self, data, *args, **kwargs):
+    check_event(data)
+    await _SEND_JSON(self, data, *args, **kwargs)
+
+
+# Nerve sends through this one broadcaster. A test that makes up events uses a
+# StreamBroadcaster of its own, which is not checked.
+broadcaster.broadcast = _broadcast_and_check
+WebSocket.send_json = _send_json_and_check
+
+
+@pytest.fixture(autouse=True)
+def wrong_events():
+    """The errors of check_event in this test. One that stays fails the test."""
+    _WRONG_EVENTS.clear()
+    yield _WRONG_EVENTS
+    assert not _WRONG_EVENTS, "\n".join(_WRONG_EVENTS)
 
 
 @pytest.fixture(scope="session")

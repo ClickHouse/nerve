@@ -322,6 +322,7 @@ class StreamBroadcaster:
             "interaction_type": interaction_type,
             "tool_name": tool_name,
             "tool_input": tool_input,
+            "agent": None,
         })
 
     async def broadcast_workflow_progress(

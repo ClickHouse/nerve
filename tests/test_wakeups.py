@@ -29,7 +29,7 @@ from nerve.gateway.routes.agents import router as agents_router
 from nerve.identity import Actor, attribution_for
 
 from tests.actor_rows import ensure_actor_row, ensure_system_principal
-from tests.conftest import TEST_ACTOR
+from tests.conftest import TEST_ACTOR, check_event
 
 
 @pytest_asyncio.fixture
@@ -221,6 +221,7 @@ class TestWakeupRoutes:
             "pending_wakeup_created_by_actor_id": None,
             "pending_wakeup_caused_by_actor_id": None,
         }
+        check_event(event)
         self.cron.notify_schedule_changed.assert_called_once_with()
 
     @pytest.mark.asyncio

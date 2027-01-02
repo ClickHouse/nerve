@@ -12,6 +12,7 @@ import pytest
 
 from nerve.agent.streaming import StreamBroadcaster, broadcaster as _global_broadcaster
 from nerve.gateway.server import _send_session_status
+from tests.conftest import check_event
 
 
 class FakeWebSocket:
@@ -69,6 +70,7 @@ class TestSendSessionStatus:
         assert msg["is_running"] is True
         assert msg["status"] == "active"
         assert "buffered_events" in msg
+        check_event(msg)
         contents = [e["content"] for e in msg["buffered_events"]]
         assert contents == ["hello ", "world"]
 
@@ -147,7 +149,7 @@ class TestInitialBindReplay:
         _global_broadcaster.start_buffering(session_id)
         await _global_broadcaster.broadcast(session_id, {
             "type": "tool_use", "session_id": session_id,
-            "tool": "Read", "input": {"file_path": "/x"},
+            "tool": "Read", "input": {"file_path": "/x"}, "tool_use_id": "toolu_1",
         })
 
         await self._simulate_initial_bind(
