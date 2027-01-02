@@ -573,6 +573,7 @@ class SessionStore:
             # The records of the session's shares. The artifacts stay on the
             # platform until a person unpublishes them or they expire.
             await self.db.execute("DELETE FROM chat_shares WHERE session_id = ?", (session_id,))
+            await self.db.execute("DELETE FROM session_summaries WHERE session_id = ?", (session_id,))
             await self.db.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
             await self.db.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
             if row is not None:
