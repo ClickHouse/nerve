@@ -28,6 +28,7 @@ const { ws } = await import('../api/websocket');
 const { useChatStore } = await import('../stores/chatStore');
 const { useTitleStore } = await import('../stores/titleStore');
 const { useChatPage } = await import('./useChatPage');
+const { MOBILE_QUERY } = await import('./useMediaQuery');
 const { isMac } = await import('../utils/keyboard');
 
 const row = (id: string, title: string) => ({
@@ -161,6 +162,25 @@ describe('the address and the chat', () => {
 
     expect(ws.switchSession).toHaveBeenLastCalledWith(OLDER.id);
     expect(page().activeSession).toBe(OLDER.id);
+    expect(useChatStore.getState().mobileSidebarOpen).toBe(false);
+  });
+
+  it('closes the drawer when the page leaves the phone layout', async () => {
+    let phone = true;
+    let changed = () => {};
+    const stub = window.matchMedia;
+    vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
+      ...stub(query), matches: query === MOBILE_QUERY && phone,
+      addEventListener: (_type: string, listener: unknown) => { if (query === MOBILE_QUERY) changed = listener as () => void; },
+    }));
+    const { page } = await open(`/chat/${NEWEST.id}`);
+    act(() => page().toggleSessionList());
+    expect(page().sessionListOpen).toBe(true);
+    expect(useChatStore.getState().mobileSidebarOpen).toBe(true);
+
+    act(() => { phone = false; changed(); });
+
+    expect(page().isMobile).toBe(false);
     expect(useChatStore.getState().mobileSidebarOpen).toBe(false);
   });
 
