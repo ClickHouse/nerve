@@ -23,6 +23,7 @@ from typing import Any, Callable
 from fastapi import APIRouter, Body, Depends, HTTPException
 
 from nerve import setup_provenance
+from nerve.agent.session_summaries import unavailable_reason
 from nerve.config import (
     DEFAULTS_FILE_NAME,
     NOTIFY_CHANNELS,
@@ -102,6 +103,12 @@ def _parse_channels(value: Any) -> list[str]:
     if NOTIFY_RECORD_CHANNEL not in value:
         raise ValueError("The panel always gets notifications.")
     return list(dict.fromkeys(value))
+
+
+def _parse_switch(value: Any) -> bool:
+    if not isinstance(value, bool):
+        raise ValueError("Use true or false.")
+    return value
 
 
 def _parse_level(value: Any) -> str:
@@ -185,6 +192,10 @@ NOTIFICATION_FIELDS: tuple[SettingField, ...] = (
     ),
     SettingField(QUIET_START, lambda c: str(c.quiet_start or ""), _parse_quiet_time),
     SettingField(QUIET_END, lambda c: str(c.quiet_end or ""), _parse_quiet_time),
+)
+
+EXPERIMENTAL_FIELDS: tuple[SettingField, ...] = (
+    SettingField("ui.experimental", lambda c: c.ui.experimental, _parse_switch),
 )
 
 
@@ -409,3 +420,32 @@ async def test_notifications(actor: Actor = Depends(require_person)):
         "silenced": row.get("status") == "silenced",
         "results": [{"channel": channel, "delivered": channel in delivered} for channel in channels],
     }
+
+
+def _experimental_body(ctx: _Context) -> dict[str, Any]:
+    reason = unavailable_reason(ctx.config)
+    return {
+        "read_only_reason": ctx.facts.writable_problem,
+        "fields": _fields(ctx, EXPERIMENTAL_FIELDS),
+        "summaries": {"available": reason is None, "reason": reason},
+    }
+
+
+@router.get("/api/settings/experimental")
+async def get_experimental(actor: Actor = Depends(require_person)):
+    ctx = await _context(actor)
+    _require_claimed(ctx)
+    return _experimental_body(ctx)
+
+
+@router.put("/api/settings/experimental")
+async def put_experimental(
+    body: dict[str, Any] = Body(...), actor: Actor = Depends(require_person),
+):
+    values = _parse_body(body, EXPERIMENTAL_FIELDS)
+    async with _loop_lock("state"):
+        ctx = await _context(actor)
+        _require_claimed(ctx)
+        failures = await _save(ctx, values) if values else {}
+        fresh = await _context(actor)
+    return {**_experimental_body(fresh), "reload_errors": failures}

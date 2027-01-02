@@ -350,6 +350,7 @@ A reload is always explicit. Two things cause one:
 | `gateway.public_url` | ✅ read for each message that links to the web UI (see [Links to the web UI](#links-to-the-web-ui)) |
 | `notifications.*` | ✅ read per notification |
 | `files.*` | ✅ read on every Files page request |
+| `ui.experimental` | ✅ an open browser tab follows it after it loads again |
 | `workspace_sync.*` | ✅ from the next sync cycle |
 | `retention.*`, `backup.*`, and the `sessions.*` the background loops read | ✅ from the next cycle of that loop |
 | `external_agents.targets` (including each target's `enabled`), `.sync_interval_minutes`, `.conflict_policy` | ✅ from the next sweep, provided at least one target existed at startup (see the restart table) |
@@ -3303,6 +3304,12 @@ files:
 | `files.default_excludes` | bool | `true` | Also hide `.git`, `node_modules`, `__pycache__`, `.venv`, `*.pyc` and `.DS_Store`. |
 | `files.max_file_bytes` | int | `1048576` | Larger files are listed but not opened. |
 | `files.max_entries` | int | `2000` | Entries shown per directory; the tree says how many more there are. |
+
+## Web UI
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `ui.experimental` | bool | `false` | Turn on the experimental pages of the web UI for everybody who uses this agent: a second version of the chat page. Settings > Experimental changes it. The web UI learns of it from `experimental_ui` in `GET /api/auth/me`, so an open tab follows a change after it loads again. Off, nothing changes |
 
 ## xmemory (optional, alongside memU)
 

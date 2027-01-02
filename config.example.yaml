@@ -558,6 +558,11 @@ memory:
 # through it in either mode.
 # mcp_gateway_url: "http://192.0.2.1:8080"
 
+# Web UI: the experimental pages, for everybody who uses this agent. The same
+# switch is in Settings > Experimental. See docs/config.md "Web UI".
+# ui:
+#   experimental: true
+
 # Observability (optional) — Langfuse tracing for the agent loop.
 # Set keys in config.local.yaml. Without keys, the integration is a no-op.
 # See docs/observability.md for setup details.

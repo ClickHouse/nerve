@@ -727,6 +727,10 @@ browser (System, Light or Dark). It saves in the browser, not through the API.
 - **Advanced**: when an unanswered question expires, and how often a
   snoozed question comes back.
 
+**Experimental**: one switch for the experimental pages (`ui.experimental`, see
+[config.md](config.md#web-ui)). It is for everybody who uses this agent. When
+Nerve has no credential to write the summaries, the section says why.
+
 ### Browser alerts
 
 A panel tab that is open but not in front can show a system alert for a new

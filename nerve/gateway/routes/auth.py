@@ -350,6 +350,8 @@ class ViewerResponse(BaseModel):
     artifacts: ViewerArtifacts | None = None
     # Only when NERVE_DISPLAY_NAME names the agent; absent otherwise.
     agent_name: str | None = None
+    # Only while ``ui.experimental`` is on, and then true; absent otherwise.
+    experimental_ui: bool | None = None
 
 
 @router.get("/api/auth/me", response_model=ViewerResponse)
@@ -364,7 +366,8 @@ async def who_am_i(actor: Actor = Depends(require_auth)):
     ``artifacts.viewer_origin`` set (``nerve/gateway/routes/artifacts.py``).
     ``agent_name`` is there only when ``NERVE_DISPLAY_NAME`` names the agent
     (:func:`nerve.setup_checklist.platform_agent_name`); the web UI puts it in
-    the browser tab title.
+    the browser tab title. ``experimental_ui`` is there only while
+    ``ui.experimental`` is on.
     """
     db = get_deps().db
     ref = await db.get_actor_ref(actor.actor_id)
@@ -378,6 +381,9 @@ async def who_am_i(actor: Actor = Depends(require_auth)):
     body.pop("preview")
     body.pop("artifacts")
     body.pop("agent_name")
+    body.pop("experimental_ui")
+    if get_config().ui.experimental:
+        body["experimental_ui"] = True
     agent_name = platform_agent_name()
     if agent_name is not None:
         body["agent_name"] = agent_name
