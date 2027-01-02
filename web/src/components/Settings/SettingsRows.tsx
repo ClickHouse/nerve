@@ -7,6 +7,26 @@ import { Field } from '../Setup/Field';
 import { focusRadio, radioTabIndex, radioTarget } from '../Setup/rovingRadio';
 import { canEdit } from './sections';
 
+/** The heading of a section, with "Saved" after a change that went through. `id` names the section. */
+export function SectionHeading({ id, title, description, saved }: {
+  id: string;
+  title: string;
+  description: string;
+  saved: boolean;
+}) {
+  return (
+    <div className="flex items-start justify-between gap-3">
+      <div>
+        <h2 id={id} className="text-xl font-semibold text-text">{title}</h2>
+        <p className="mt-1 text-sm text-text-muted">{description}</p>
+      </div>
+      <p role="status" className="mt-1.5 flex shrink-0 items-center gap-1 text-xs text-text-dim">
+        {saved && <><Check size={12} aria-hidden="true" />Saved</>}
+      </p>
+    </div>
+  );
+}
+
 /** A titled list of rows in one bordered card, with an optional footer. */
 export function SettingsGroup({ title, description, children, footer }: {
   title: string;

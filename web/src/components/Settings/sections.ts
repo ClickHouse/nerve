@@ -1,5 +1,5 @@
 import type { SettingField } from '../../api/settings';
-import { Bell, Monitor, type Icon } from '../ui/icons';
+import { Bell, FlaskConical, Monitor, type Icon } from '../ui/icons';
 
 /** One section of the Settings page: `/settings/<id>`. */
 export interface SettingsSection {
@@ -14,6 +14,7 @@ export interface SettingsSection {
 export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
   { id: 'appearance', label: 'Appearance', summary: 'Theme for this device', icon: Monitor },
   { id: 'notifications', label: 'Notifications', summary: 'Where they go and how much', icon: Bell },
+  { id: 'experimental', label: 'Experimental', summary: 'New pages to try out', icon: FlaskConical },
 ];
 
 /** The person may change the field on this page. */

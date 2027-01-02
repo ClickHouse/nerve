@@ -5,12 +5,12 @@ import type {
 } from '../../api/settings';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { Badge, Button, Switch } from '../ui';
-import { BellOff, Check, ChevronRight, Monitor, Moon, Send, Slack } from '../ui/icons';
+import { BellOff, ChevronRight, Monitor, Moon, Send, Slack } from '../ui/icons';
 import { QUIET_HOURS_PREFILL } from '../Setup/copy';
 import { Notice } from '../Setup/Notice';
 import { canEdit } from './sections';
 import {
-  CommitField, FileNote, LevelChoice, ManagedNote, SettingRow, SettingsGroup, TestResult,
+  CommitField, FileNote, LevelChoice, ManagedNote, SectionHeading, SettingRow, SettingsGroup, TestResult,
 } from './SettingsRows';
 import { ThisBrowserRow } from './ThisBrowserRow';
 
@@ -47,12 +47,18 @@ export function NotificationsSection() {
   const data = useSettingsStore((s) => s.notifications);
   const loadError = useSettingsStore((s) => s.loadError);
   const load = useSettingsStore((s) => s.loadNotifications);
+  const saved = useSettingsStore((s) => s.saved);
 
   useEffect(() => { void load(); }, [load]);
 
   return (
     <section aria-labelledby="settings-notifications-heading" className="flex flex-col gap-6">
-      <SectionHeading />
+      <SectionHeading
+        id="settings-notifications-heading"
+        title="Notifications"
+        description="Where notifications go, and how much goes to each place."
+        saved={saved}
+      />
       {data ? <SectionBody data={data} /> : loadError ? (
         <div className="flex flex-col items-start gap-2">
           <p role="alert" className="text-sm text-error">{loadError}</p>
@@ -62,21 +68,6 @@ export function NotificationsSection() {
         <p role="status" className="text-sm text-text-dim">Loading…</p>
       )}
     </section>
-  );
-}
-
-function SectionHeading() {
-  const saved = useSettingsStore((s) => s.saved);
-  return (
-    <div className="flex items-start justify-between gap-3">
-      <div>
-        <h2 id="settings-notifications-heading" className="text-xl font-semibold text-text">Notifications</h2>
-        <p className="mt-1 text-sm text-text-muted">Where notifications go, and how much goes to each place.</p>
-      </div>
-      <p role="status" className="mt-1.5 flex shrink-0 items-center gap-1 text-xs text-text-dim">
-        {saved && <><Check size={12} aria-hidden="true" />Saved</>}
-      </p>
-    </div>
   );
 }
 

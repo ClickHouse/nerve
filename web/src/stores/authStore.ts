@@ -13,6 +13,7 @@ import { clearAllSeen } from './helpers/agentSeen';
 import { selectViewerStorage } from './helpers/viewerStorage';
 import { useSetupStore } from './setupStore';
 import { useTourStore } from './tourStore';
+import { viewerExperimentalRead } from './experimentalStore';
 import { applyViewerPreview } from './previewStore';
 import { applyViewerArtifacts } from './artifactStore';
 import { applyViewerAgentName } from './titleStore';
@@ -181,10 +182,12 @@ export function identityOf(viewer: Viewer): Identity {
 /** This session's identity, or `null` if it cannot be read right now. */
 async function loadIdentity(): Promise<Identity | null> {
   try {
+    const applyViewerExperimental = viewerExperimentalRead();
     const viewer = await api.getViewer();
     applyViewerPreview(viewer.preview);
     applyViewerArtifacts(viewer.artifacts);
     applyViewerAgentName(viewer.agent_name);
+    applyViewerExperimental(viewer.experimental_ui);
     return identityOf(viewer);
   } catch {
     return null;
@@ -386,10 +389,12 @@ async function enterHosted(authSession: number, statusRead: boolean): Promise<vo
   let viewer: Viewer | null = null;
   if (statusRead) {
     try {
+      const applyViewerExperimental = viewerExperimentalRead();
       viewer = await api.getViewer();
       applyViewerPreview(viewer.preview);
       applyViewerArtifacts(viewer.artifacts);
       applyViewerAgentName(viewer.agent_name);
+      applyViewerExperimental(viewer.experimental_ui);
     } catch {
       viewer = null;
     }
