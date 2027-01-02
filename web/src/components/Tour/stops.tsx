@@ -37,7 +37,7 @@ export const TOUR_STOPS: TourStop[] = [
   },
   {
     path: '/notifications',
-    label: 'Notifs',
+    label: 'Notifications',
     title: 'Notifications',
     text: [
       'Your agent can send you a notification when it needs your input or finishes a task.',
@@ -51,7 +51,7 @@ export const TOUR_STOPS: TourStop[] = [
     title: 'Everything it works on',
     text: [
       'Each card is one piece of work, and its status shows how far it is.',
-      <>Add one with <b>New Task</b>, or ask for it in a chat.</>,
+      <>Add one with <b>New task</b>, or ask for it in a chat.</>,
     ],
     targets: [{ id: 'tasks' }, { id: 'new-task', ring: true }],
   },
