@@ -44,6 +44,7 @@ web/src/
 │   ├── Memory/         # File browser with markdown editor
 │   ├── Memu/           # Semantic memory browser (categories, items, sources); a Loom note under memory.backend: loom
 │   └── Diagnostics/    # System status dashboard
+├── experimental/       # The pages of the switch in Settings > Experimental, in their own chunk
 ├── utils/
 │   ├── dateGroups.ts       # Date grouping (Today/Yesterday/This Week/Older)
 │   ├── extractResultText.ts # Extract text from MCP content blocks
@@ -730,6 +731,26 @@ browser (System, Light or Dark). It saves in the browser, not through the API.
 **Experimental**: one switch for the experimental pages (`ui.experimental`, see
 [config.md](config.md#web-ui)). It is for everybody who uses this agent. When
 Nerve has no credential to write the summaries, the section says why.
+
+The switch turns on a new chat page at the same address (`/chat`). A change
+applies at once in the tab that makes it, and in another tab after a reload.
+The new page has the same session list, messages, composer and side panel. Its
+top bar is different:
+
+- In the bar: the name of the chat, the review loop, a model that answers in
+  place of the chat's own ("Sonnet 4.5 answers"), what the agent does now, the
+  context meter, and the counts of files, tasks and agents. A count opens its
+  list in the side panel, and a second click hides the panel.
+- In the chat menu ("..."): share, fork, the Langfuse traces and the tracing
+  switch, and the facts of the chat: who started it, model, effort, backend,
+  review loop, Codex limit and the shared version.
+- A bar narrower than 36rem has two rows, with the counts in the second one: on
+  a phone, or next to an open side panel.
+
+The code of these pages is in `web/src/experimental/`, in its own chunk that the
+browser loads only while the switch is on. Only `App.tsx` imports from that
+folder, and a test checks it. When the chunk does not load or the page fails,
+the page area says so and links to this switch. The rest of the app stays.
 
 ### Browser alerts
 
