@@ -74,8 +74,10 @@ async def _decisions(db, sid: str) -> list[tuple]:
     return [(r["details"]["decision"], r["details"].get("reason")) for r in reversed(rows)]
 
 
-async def _continued(engine, notifications, *, stopped=None) -> list[str]:
-    """Run the recovery and return the sessions that got a turn, in order."""
+async def _continued(engine, notifications, *, stopped_ago: float | None = 0.0) -> list[str]:
+    """Run the recovery and return the sessions that got a turn, in order.
+    ``stopped_ago=None``: no process recorded when it was alive."""
+    stopped = None if stopped_ago is None else time.time() - stopped_ago
     ran: list[str] = []
     real = engine.run
 
@@ -236,14 +238,29 @@ async def test_after_a_long_stop_the_work_is_only_named(engine, db, notification
         await _agent(db, "s1")
     else:
         await _kill_during_turn(db, "s1")
-    assert await _continued(engine, notifications, stopped=time.time() - 3700) == []
+    assert await _continued(engine, notifications, stopped_ago=3700) == []
     assert await _decisions(db, "s1") == [("skipped", rr.TOO_OLD)]
+
+
+@pytest.mark.parametrize("cut", ["agent", "turn"])
+async def test_without_the_time_of_the_stop_the_work_is_only_named(
+    engine, db, notifications, cut,
+):
+    """A restored backup: its work can be of any age."""
+    await _session(engine, "s1")
+    if cut == "agent":
+        await _agent(db, "s1")
+    else:
+        await _kill_during_turn(db, "s1")
+    assert await _continued(engine, notifications, stopped_ago=None) == []
+    assert rr.NO_TIME in _body(notifications)
+    assert await _decisions(db, "s1") == [("skipped", rr.NO_TIME)]
 
 
 async def test_old_work_that_no_turn_reported_is_not_looked_at(engine, db, notifications):
     await _session(engine, "s1")
     await _agent(db, "s1", ended=time.time() - 7200)
-    assert await _continued(engine, notifications, stopped=time.time()) == []
+    assert await _continued(engine, notifications) == []
     notifications.send_notification.assert_not_awaited()
 
 
@@ -348,7 +365,7 @@ async def _held(engine, notifications, count: int):
     for n in range(count):
         await _session(engine, f"s{n}")
         await _agent(engine.db, f"s{n}", ended=time.time() + n / 1000)
-    task = asyncio.create_task(rr.recover(engine, notifications, None))
+    task = asyncio.create_task(rr.recover(engine, notifications, time.time()))
     async with asyncio.timeout(10):
         while len(started) < rr.MAX_PARALLEL:
             await asyncio.sleep(0.01)
@@ -395,6 +412,29 @@ async def test_a_shutdown_leaves_the_waiting_sessions_to_the_next_start(
     await task
     assert waits not in started
     assert await _decisions(db, waits) == []
+
+
+async def test_a_restart_in_an_enrolled_turn_leaves_the_others_to_the_next_start(
+    engine, db, notifications, tmp_path, monkeypatch,
+):
+    queue = tmp_path / "resume-after-restart"
+    queue.write_text("s1\ns2\n")
+    monkeypatch.setattr("nerve.agent.engine.RESUME_QUEUE_FILE", queue)
+    for sid in ("s1", "s2"):
+        await _session(engine, sid)
+        await _kill_during_turn(db, sid)
+    real = engine.run
+
+    async def _stop(**kwargs):
+        engine.stop_accepting_turns()
+
+    engine.run = _stop
+    await rr.recover(engine, notifications, time.time())
+    assert await _decisions(db, "s1") == [("resumed", None)]
+    assert await _decisions(db, "s2") == []
+
+    engine.run, engine._accepting_turns = real, True
+    assert await _continued(engine, notifications) == ["s2"]
 
 
 async def test_a_long_list_is_cut(engine, db, notifications):

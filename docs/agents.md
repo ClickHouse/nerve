@@ -205,6 +205,7 @@ Nerve does not start a turn in these sessions:
 | Session | In the notification |
 |---|---|
 | Its work stopped more than 60 minutes before the start | yes |
+| The time at which it stopped is not known, for example at the first start after `nerve restore` | yes |
 | Nerve already continued it in the last 60 minutes | yes |
 | A cron job, a hook or another session started it | yes |
 | Its conversation cannot be resumed | yes |

@@ -17,7 +17,9 @@ Where the facts come from:
   for each turn that it cuts (see :mod:`nerve.agent.turn_records`).
 - The time at which the last process stopped: the modification time of the
   file ``last-alive`` in the state directory (:func:`last_alive`). After a
-  kill, the records above have the time of the next start.
+  kill, the records above have the time of the next start. A backup does not
+  contain the file: without it, the work can be of any age, and no session
+  continues.
 
 The event :data:`RECOVERY_EVENT` of a session records each decision. Work from
 before that event is not looked at again.
@@ -70,6 +72,7 @@ MAX_LISTED = 10
 _LEFT_OUT_SOURCES = frozenset({"workflow", "external"})
 
 TOO_OLD = "it stopped more than 60 minutes before the start"
+NO_TIME = "the time at which it stopped is not known"
 AGAIN = "Nerve already continued it in the last 60 minutes"
 SCHEDULED = "a scheduled job or a hook started it"
 SPAWNED = "another session started it"
@@ -144,9 +147,7 @@ async def recover(
         seen = await engine.db.max_session_event_id()
         if engine.config.sessions.continue_after_restart:
             now = time.time()
-            work = await _decide(engine, enrolled, min(stopped or now, now), now)
-        for sid in enrolled:
-            await _record(engine.db, sid, RESUMED)
+            work = await _decide(engine, enrolled, stopped, now)
         await _notify(engine, notifications, work)
     except Exception:  # noqa: BLE001 - the enrolled sessions continue anyway
         logger.exception("The search for the work that the restart ended failed")
@@ -162,12 +163,12 @@ async def recover(
 
 
 async def _decide(
-    engine: AgentEngine, enrolled: list[str], stopped: float, now: float,
+    engine: AgentEngine, enrolled: list[str], stopped: float | None, now: float,
 ) -> list[CutWork]:
     """The work that the restart ended, with the reason where a session does
     not continue."""
     decided = []
-    for sid, work in (await _find(engine.db, stopped)).items():
+    for sid, work in (await _find(engine.db, min(stopped or now, now))).items():
         source = work.session.get("source")
         archived = work.session.get("status") == SessionStatus.ARCHIVED.value
         if archived or sid in enrolled or source in _LEFT_OUT_SOURCES:
@@ -182,6 +183,8 @@ async def _decide(
             engine.native_history_missing, work.session,
         ):
             work.reason = NOT_RESUMABLE
+        elif stopped is None:
+            work.reason = NO_TIME
         elif now - work.ended > WINDOW_SECONDS:
             work.reason = TOO_OLD
         elif await _continued_since(engine.db, sid, now - WINDOW_SECONDS):
@@ -259,7 +262,11 @@ async def _resume_enrolled(
     engine: AgentEngine, enrolled: list[str], limit: asyncio.Semaphore,
 ) -> None:
     async with limit:
-        await engine.resume_sessions(enrolled)
+        for sid in enrolled:
+            if not engine.accepting_turns:
+                return
+            await _record(engine.db, sid, RESUMED)
+            await engine.resume_sessions([sid])
 
 
 async def _continue(
