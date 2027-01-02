@@ -21,6 +21,14 @@ from fastapi.responses import JSONResponse
 from nerve.agent.agents.errors import AgentControlError
 from nerve.gateway.auth import require_auth
 from nerve.gateway.routes._deps import get_deps
+from nerve.gateway.routes.session_answers import (
+    SessionNotFound,
+    SessionQueueCancelled,
+    SessionQueueRefusal,
+    SessionStopInvalid,
+    SessionStopped,
+)
+from nerve.gateway.routes.tasks import Refused, RefusedOrText
 from nerve.identity import Actor, attribution_for
 
 logger = logging.getLogger(__name__)
@@ -270,7 +278,11 @@ async def background_tasks(
     return {"backgrounded": moved}
 
 
-@router.post("/api/sessions/{session_id}/stop")
+@router.post("/api/sessions/{session_id}/stop", responses={
+    200: {"model": SessionStopped},
+    404: {"model": Refused[SessionNotFound]},
+    422: {"model": SessionStopInvalid},
+})
 async def stop_session(
     session_id: str,
     body: dict | None = Body(default=None),
@@ -315,7 +327,12 @@ async def get_queue(session_id: str, actor: Actor = Depends(require_auth)):
     }
 
 
-@router.delete("/api/sessions/{session_id}/queue/{queue_id}")
+@router.delete("/api/sessions/{session_id}/queue/{queue_id}", responses={
+    200: {"model": SessionQueueCancelled},
+    403: {"model": RefusedOrText[SessionQueueRefusal]},
+    404: {"model": Refused[SessionQueueRefusal]},
+    409: {"model": Refused[SessionQueueRefusal]},
+})
 async def cancel_queued(
     session_id: str, queue_id: str, actor: Actor = Depends(require_auth),
 ):

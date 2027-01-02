@@ -86,6 +86,30 @@ class CronJobList(BaseModel):
     jobs: list[Annotated[CronJob | CronSource, Field(discriminator="type")]]
 
 
+class CronScheduledTick(BaseModel):
+    at: str
+    name: str = Field(
+        description=(
+            "A job id, source:<name>, or wakeup:<start of the session id>. Each character "
+            "outside A-Za-z0-9._:- is _, and the end is cut after 64 characters, so it can "
+            "differ from the id in jobs"
+        ),
+    )
+    kind: Literal["cron", "source", "wakeup"]
+
+
+class CronJobForecast(BaseModel):
+    id: str
+    next_run: str | None
+    forecast: Literal["run", "skip"] | None = Field(description="null without a next run")
+    reason: str | None = Field(description="Only for skip")
+
+
+class CronSchedule(BaseModel):
+    next: CronScheduledTick | None
+    jobs: list[CronJobForecast]
+
+
 class CronTriggered(BaseModel):
     job_id: str
     triggered: bool
@@ -168,7 +192,7 @@ async def list_cron_jobs():
     return {"jobs": jobs}
 
 
-@router.get("/api/cron/schedule")
+@router.get("/api/cron/schedule", responses={200: {"model": CronSchedule}})
 async def cron_schedule():
     """The next work the instance will start on its own, and what each job's
     gates forecast for its next run (see ``CronService.schedule_report``)."""

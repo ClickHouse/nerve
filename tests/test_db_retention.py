@@ -12,6 +12,8 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from nerve.db import Database
+from nerve.skills.library import ProposalDecision
+from nerve.skills.library_proposals import decision_block
 
 
 def _days_ago(n: float) -> str:
@@ -48,7 +50,7 @@ async def _add_msg(
         role="assistant",
         content=content,
         thinking="internal reasoning",
-        blocks=[{"type": "text", "text": content}],
+        blocks=[{"type": "text", "content": content}],
         created_at=created_at, actor=None,
     )
 
@@ -84,7 +86,10 @@ class TestCompaction:
         other = await _add_msg(db, "s1", created_at=_days_ago(100))
         decision = await db.add_message(
             "s1", role="assistant", content="Skills library: a decision.",
-            blocks=[{"type": "library_decision", "comment": "Keep the old phone list."}],
+            blocks=[decision_block(ProposalDecision(
+                id="3d1f6a2b-8c4e-4f70-9a15-6b2e8d0c4f31", item="@org/phones", state="rejected",
+                comment="Keep the old phone list.", version=None, decided_at="2026-01-05T10:00:00Z",
+            ), "@org/phones")],
             channel="library", external_id="library-decision:3d1f6a2b-8c4e-4f70-9a15-6b2e8d0c4f31",
             created_at=_days_ago(100), actor=None,
         )

@@ -1020,6 +1020,23 @@ async def test_the_schedule_route_returns_the_report(bypass_auth, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_the_report_of_a_service_fits_the_route(held, bypass_auth, monkeypatch):
+    service = await held(
+        [_job("planner", run_if=PENDING), _job("off", enabled=False)], [_runner("mail")],
+    )
+    monkeypatch.setattr("nerve.gateway.server._cron_service", service)
+    transport = httpx.ASGITransport(app=_cron_app(bypass_auth))
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        report = (await client.get("/api/cron/schedule")).json()
+
+    assert report["next"]["name"] == "source:mail"
+    assert {job["id"]: job["forecast"] for job in report["jobs"]} == {
+        "planner": "skip", "off": None, "source:mail": "run",
+    }
+
+
+@pytest.mark.asyncio
 async def test_the_schedule_route_without_a_cron_service(bypass_auth, monkeypatch):
     monkeypatch.setattr("nerve.gateway.server._cron_service", None)
     transport = httpx.ASGITransport(app=_cron_app(bypass_auth))

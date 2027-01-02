@@ -1,4 +1,4 @@
-"""HTTP tests for ``GET /api/notifications``.
+"""HTTP tests for ``GET /api/notifications`` and one row of it.
 
 A minimal FastAPI app with the real notifications router and auth replaced by
 ``bypass_auth``. The counts beside the list ignore the filters and the limit
@@ -76,3 +76,12 @@ class TestListNotificationsRoute:
 
         assert body["pending_count"] == 1
         assert body["pending_answer_count"] == 0
+
+    async def test_one_row_is_the_row_of_the_list(self, client, db: Database):
+        await db.create_session("cron:nightly", title="Nightly", actor=None)
+        await self._row(db, "q1", "question")
+
+        (listed,) = client.get("/api/notifications").json()["notifications"]
+
+        assert listed["session_title"] == "Nightly"
+        assert client.get("/api/notifications/q1").json() == listed

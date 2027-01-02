@@ -128,3 +128,10 @@ class TestSessionParentPatch:
         feed = {s["id"]: s for s in setup.client.get("/api/sessions").json()["sessions"]}
         assert feed["b"]["parent_session_id"] == "a"
         assert feed["c"]["parent_session_id"] == "b"
+
+    async def test_a_title_can_be_null(self, setup):
+        await self._mk(setup, "s1")
+        assert setup.client.patch("/api/sessions/s1", json={"title": None}).json()["title"] is None
+        assert setup.client.get("/api/sessions/s1").json()["title"] is None
+        (listed,) = setup.client.get("/api/sessions").json()["sessions"]
+        assert listed["title"] is None

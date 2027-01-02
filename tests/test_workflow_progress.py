@@ -150,7 +150,10 @@ class TestMergeWorkflowIntoCall:
                 {"type": "tool_call", "tool": "Workflow", "tool_use_id": "wf-1", "input": {}},
             ], actor=None,
         )
-        snap = {"name": "deep-research", "status": "completed", "phases": [], "agents": []}
+        snap = {
+            **AgentEngine._build_workflow_snapshot(WP_TREE),
+            "name": "deep-research", "status": "completed", "summary": "Done.",
+        }
         msg_id = await db.merge_workflow_into_call("wf-sess", "wf-1", snap)
         assert msg_id is not None
 

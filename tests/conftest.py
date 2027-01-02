@@ -19,7 +19,7 @@ import pytest
 import pytest_asyncio
 from fastapi import WebSocket
 from fastapi.routing import APIRoute
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 # The suite takes nothing from the shell that changes what Nerve does, and it
 # writes nothing into the home directory of the person who runs it. This runs
@@ -57,6 +57,7 @@ from nerve.db import Database
 from nerve.db import base as db_base
 from nerve.db.accounts import SYSTEM_ACTOR_ID_TRIGGER, SYSTEM_ACTOR_ID_TRIGGER_SQL
 from nerve.gateway.live_events import LiveEvent
+from nerve.gateway.routes.session_answers import Block
 from nerve.identity import Actor
 from scripts.write_openapi import answer_models
 
@@ -130,6 +131,40 @@ async def _handle_and_check(self, scope, receive, send):
 
 
 APIRoute.handle = _handle_and_check
+_CLOSE_DATABASE = Database.close
+_STORED_BLOCKS = TypeAdapter(list[Block])
+
+
+async def _close_and_check_blocks(self):
+    """Compare the blocks in the closed database file with their models.
+
+    Many tests store a message, and few read it through the route. The file is
+    read after the close, so the close is the same as without the check.
+    """
+    await _CLOSE_DATABASE(self)
+    if str(self.db_path) == ":memory:" or not self.db_path.is_file():
+        return
+    path = self.db_path.resolve()
+    uri = f"{path.as_uri()}?mode=ro"
+    # Another open connection keeps the last writes in the -wal file, which
+    # ``immutable`` does not read. Without that file, only ``immutable`` makes
+    # no new one.
+    if not Path(f"{path}-wal").exists():
+        uri += "&immutable=1"
+    with closing(sqlite3.connect(uri, uri=True)) as connection:
+        rows = connection.execute(
+            "SELECT blocks FROM messages WHERE blocks IS NOT NULL",
+        ).fetchall()
+    for (blocks,) in rows:
+        try:
+            _STORED_BLOCKS.validate_json(blocks, strict=True, extra="forbid")
+        except ValidationError as error:
+            raise AssertionError(
+                f"The blocks of a stored message do not fit their models: {error}"
+            ) from None
+
+
+Database.close = _close_and_check_blocks
 
 
 _EVENT_MODELS = {

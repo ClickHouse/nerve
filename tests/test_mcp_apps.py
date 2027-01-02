@@ -28,6 +28,7 @@ from nerve.agent.backends.claude import ClaudeBackend, ClaudeClient, translate_m
 from nerve.agent.engine import AgentEngine, _TurnState
 from nerve.agent.streaming import broadcaster
 from nerve.config import NerveConfig
+from nerve.gateway.routes.session_answers import BlockToolCall
 
 SID = "s-1234"
 VIEW = "ui://example/view.html"
@@ -825,6 +826,7 @@ class TestEngine:
         }
         # What the messages table stores and the history loader reads back.
         assert json.loads(json.dumps(turn.st.ordered_blocks)) == [block]
+        BlockToolCall.model_validate(block, strict=True, extra="forbid")
 
     @pytest.mark.asyncio
     async def test_a_failed_call_of_a_view_tool_still_has_a_result(self, turn):

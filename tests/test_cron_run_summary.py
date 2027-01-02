@@ -199,7 +199,7 @@ async def test_a_run_stores_the_first_sentence_of_its_answer(svc, db):
     text = "Reading the reports.Two reports are fine. The third is late."
     await _run(svc, db, TurnResult(text, TurnOutcome()), blocks=[
         {"type": "text", "content": "Reading the reports."},
-        {"type": "tool_call", "tool": "Bash", "input": {"command": "ls"}, "result": "a b c"},
+        {"type": "tool_call", "tool": "Bash", "tool_use_id": "t1", "input": {"command": "ls"}, "result": "a b c"},
         {"type": "text", "content": "Two reports are fine. The third is late."},
     ])
 
@@ -221,7 +221,7 @@ async def test_a_run_without_a_stored_message_takes_the_sentence_from_its_text(s
 async def test_a_run_that_ends_with_a_tool_call_or_a_table_has_no_summary(svc, db):
     await _run(svc, db, TurnResult("Sending.", TurnOutcome()), blocks=[
         {"type": "text", "content": "Sending."},
-        {"type": "tool_call", "tool": "notify", "input": {}},
+        {"type": "tool_call", "tool": "notify", "tool_use_id": "t1", "input": {}},
     ])
     assert (await _last(db))["summary"] is None
 
@@ -273,7 +273,7 @@ async def test_a_run_that_wrote_nothing_does_not_take_the_answer_of_the_run_befo
                blocks=[{"type": "text", "content": "First answer."}], job=job)
     # The second run of the same chat only calls a tool: its message has no text.
     await _run(svc, db, TurnResult("", TurnOutcome()),
-               blocks=[{"type": "tool_call", "tool": "notify", "input": {}}], job=job)
+               blocks=[{"type": "tool_call", "tool": "notify", "tool_use_id": "t1", "input": {}}], job=job)
 
     rows = await db.get_cron_logs("digest")
 

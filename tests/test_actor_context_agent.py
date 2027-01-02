@@ -156,13 +156,16 @@ class TestRoutes:
 
 
 class TestApplication:
+    @pytest.mark.parametrize("method, path", [
+        ("GET", "/api/actors"), ("DELETE", "/api/sessions/main/queue/q-1"),
+    ])
     def test_a_route_of_the_application_refuses_an_agent(
-        self, ws_instance, tmp_path, monkeypatch,
+        self, ws_instance, tmp_path, monkeypatch, method, path,
     ):
         own = _own_signer(ws_instance, tmp_path, monkeypatch)
-        value = own.assertion(NOW, method="GET", target="/api/actors", **_agent_claims())
+        value = own.assertion(NOW, method=method, target=path, **_agent_claims())
 
-        res = ws_instance.client.get("/api/actors", headers={ACTOR_CONTEXT_HEADER: value})
+        res = ws_instance.client.request(method, path, headers={ACTOR_CONTEXT_HEADER: value})
 
         assert res.status_code == 403
         assert res.json()["detail"] == AGENT_ACTOR_DETAIL

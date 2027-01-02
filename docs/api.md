@@ -10,10 +10,14 @@ types. It has only the routes that have a model for their answer, and only the
 answers that have one: most of the routes for [tasks](#tasks),
 [notifications](#notifications), [plans](#plans) and cron jobs, the
 [models](#models), the [actors](#actors), the [accounts](#accounts), the list of
-the [skills](#skills), and some others. A route gets into the file with a
-`response_model`, or with a model in `responses`. After a change of such a route
-or model, write the file again: `uv run python scripts/write_openapi.py`. A test
-fails until you do. The tests also check that each answer fits its model.
+the [skills](#skills), and some others. Of a [session](#sessions) it has the
+list, the search, the detail, the messages with their blocks, create and
+change, the stop, the cancel of a queued message, the context, the compact and
+the side question. A route gets into the file with a `response_model`, or with
+a model in `responses`. After a change of such a route or model, write the file
+again: `uv run python scripts/write_openapi.py`. A test fails until you do. The
+tests also check that each answer fits its model, and each block of the
+messages that are in the database at the end of a test.
 
 The file also has the models of the [WebSocket events](#websocket-protocol) that
 clients read, and `LiveEvent`, their union. These models are in
@@ -1209,6 +1213,15 @@ Response: {
 }
 ```
 
+#### `GET /api/sessions/search?q=`
+The non-archived sessions, of any source, whose title contains `q`: at most
+100, the last updated first. In `q`, `%` stands for any text and `_` for any
+character. `422` without `q`, `400` when it is blank.
+
+```json
+Response: { "sessions": [{ "id": "a1b2c3d4", "title": "Flaky checkout test", "updated_at": "...", "...": "..." }] }
+```
+
 #### `GET /api/sessions/archived?offset=0`
 One page of archived **conversations** — system/cron sessions are excluded. Fetched only when the sidebar's Archived group is expanded.
 
@@ -1328,7 +1341,13 @@ without messages to `cron` for a delay, and to `chat` for `none`.
 Rows also carry `is_running` (the orchestrator's turn is in flight),
 `has_background_tasks` (sub-agents or background tasks are still live) and
 `background_count` (how many). The two are independent: agents can run
-between turns. See [Sub-agents and background tasks](agents.md).
+between turns. See [Sub-agents and background tasks](agents.md). A session
+with a [review loop](review-loops.md) also has `review_loop`, its newest one:
+`id`, `status`, `iteration`, `max_iterations`, `failure_reason`, `budget_usd`,
+`spent_usd` and `updated_at`. `POST /api/sessions` with a `review_loop` answers
+with its id in `review_loop_id`. Nerve looks for `review_loop` in the newest 100
+loops and the open ones, and leaves it out when it cannot read them, so a
+session without it can still have a loop.
 
 The payloads of Codex sessions (`backend` is `codex`) carry `codex_daybreak`
 (boolean): the chat's Daybreak switch, see
@@ -1338,15 +1357,48 @@ sessions do not have the key. `POST /api/sessions` takes
 answers `400` when the session is not a Codex session, and when its model has
 no Daybreak program for the signed-in Codex account.
 
+The payloads of all other sessions carry `langfuse_trace` (boolean): whether
+[Langfuse](observability.md) traces the session when `langfuse.sessions` is
+`opt_in`.
+
 #### `GET /api/sessions/{id}`
-Get session details.
+Get a session, with the fields of a session of `POST /api/sessions`. `404` for
+an unknown session.
 
 #### `GET /api/sessions/{id}/messages?limit=100`
 Get messages for a session.
 
 ```json
-Response: { "messages": [{ "id": 1, "role": "user", "content": "...", "channel": "web", "created_at": "...", "actor_id": "…" }] }
+Response: {
+  "messages": [{
+    "id": 1, "session_id": "a1b2c3d4", "role": "user", "content": "...", "blocks": null,
+    "channel": "web", "created_at": "2026-12-01 09:00:00", "actor_id": "…",
+    "external_id": null, "native_turn_id": null
+  }],
+  "last_usage": { "input_tokens": 12, "output_tokens": 340, "max_context_tokens": 200000, "num_turns": 1, "...": "..." }
+}
 ```
+
+`role` is `user` or `assistant`. `created_at` is UTC: `YYYY-MM-DD HH:MM:SS`, or
+ISO 8601 in an imported message. `external_id` is the key of an imported or
+copied message, and `native_turn_id` the turn of the runtime. `last_usage` is
+the usage of the last turn, as the runtime gives it, with `max_context_tokens`,
+`num_turns` and, when the runtime measured it, `context_tokens`. It is `null`
+before the first turn.
+
+`blocks` has the parts of the message in their order, or is `null` when the
+message has none, and when [retention](config.md#retention) removed
+them. A block has a `type`:
+
+| `type` | Other fields |
+|---|---|
+| `text`, `thinking` | `content` |
+| `tool_call` | `tool`, `tool_use_id`, `input`. With output: `result`. When the call ended: `is_error`. A command that was interrupted can have a part of its output in `result`, without `is_error`. A call that started an agent: `agent_id`. A `Workflow` call: `workflow`, its progress tree as in an [AgentView](#agents), as it was at the end of the turn (`status` can be `running`), then as it was at the end of the workflow. A tool with a view (see [MCP Apps](mcp-apps.md)): `mcp_app`, and with a result `mcp_app_result`, but not when the call was stopped or refused. |
+| `image`, `file` | `url`, `filename`, `media_type` |
+| `wakeup` | None. The turn came from a wakeup. |
+| `auto` | None, or `triggers` (`agent_id`, `label`, `kind` and `status` of each ended agent) and `more`, the number of the others. The runtime started the turn. |
+| `model_change` | `from`, `to`, `downgrade` (`true` when the new model is of another family than the model of the session) |
+| `library_decision` | `proposal`, `item`, `state` (`approved`, `rejected`, `changes_requested` or `drafted`), `version` (`null` without an approval), `comment`, `decided_at` |
 
 `actor_id` is who supplied the message: the signed-in person who typed it, or
 the system principal for a prompt Nerve composed itself. It is `null` on
@@ -1395,7 +1447,7 @@ a deleted session again: a run in it is refused.
 
 #### `PATCH /api/sessions/{id}`
 Update `title`, `starred`, `model`, `effort`, `context_window`,
-`parent_session_id` or `codex_daybreak`. `effort` takes a level, or `null` (or `""`) to go back to
+`parent_session_id`, `codex_daybreak` or `langfuse_trace`. `effort` takes a level, or `null` (or `""`) to go back to
 Default; an unknown level answers `400`. It also takes `persistent`, as on
 create, checked against the model that the session has after the update.
 `context_window` is how full this session's context gets before its runtime
@@ -1412,7 +1464,8 @@ which would end its live
 background agents: while any run it answers `409` with
 `{"detail": {"code": "live_background_agents", "message": "…", "live": 2}}`.
 A `title` sets the session's `title_source` to `manual`, so Nerve no longer
-renames it on its own.
+renames it on its own. `null` takes the title away, so a session can have the
+`title` `null`.
 
 `codex_daybreak` (boolean) sets the chat's Daybreak switch from its next
 message on. It answers `400` for a session that is not a Codex session, and
@@ -1422,6 +1475,13 @@ any) has no Daybreak program for the signed-in Codex account; `503` for
 model without a program turns the switch off: the response then has
 `codex_daybreak: false` and a `codex_daybreak_notice` sentence for the
 person.
+
+`langfuse_trace` (boolean) turns tracing of the session on or off (see
+[Observability](observability.md)). It answers `400` for a Codex session.
+
+The answer is the session as it is stored: without `origin_label`, with
+`origin_detail` as JSON text or `null`, and with `trigger` `null` for a session
+from before that field.
 
 #### `POST /api/sessions/{id}/regenerate-title`
 Retitle the session with `agent.title_model` from its first request and its
@@ -1592,6 +1652,9 @@ Errors are `{"detail": {"code": "…", "message": "…"}}`: `404`
 turn runs or waits), `nothing_to_compact` (the runtime has no messages yet;
 its answer is not shown in the chat) or `stopped`; `502` `failed` (the
 runtime reported an error); `503` `not_accepting_turns` (Nerve shuts down).
+While the session is being archived or deleted, the `409` is
+`{"detail": "…", "reason": "archived"}` (or `deleted`). A session that is
+archived already answers `409` `unavailable`, and a deleted one `404`.
 
 #### `POST /api/sessions/{id}/side-question`
 Ask a question about the conversation without adding to it (`/btw` in the web
@@ -1809,7 +1872,7 @@ stops mean. Errors are `{"detail": {"code": "<code>", "message": "<text>"}}`
 - `attention`: `needs_input|failed|interrupted|lost|stop_unconfirmed`, or `null`.
 - `model_changed`: `{"from": "<model-a>", "to": "<model-b>", "at": "…"}` when the agent ran on more than one model.
 - `cost_usd` is a live estimate. `rev` only grows (also across restarts): keep the view with the highest `rev`.
-- `workflow` is the workflow progress tree for `kind: "workflow"`, else `null`.
+- `workflow` is the workflow progress tree for `kind: "workflow"`, else `null`: `name`, `status` (the runtime's word: `pending|running|paused|completed|failed|stopped`), `summary` (absent when there is none), `phases` (`index`, `title`), `agents` (`label`, `phaseIndex`, `phaseTitle`, `state`, `model`, `tokens`, `toolCalls`, `lastToolName`, `lastToolSummary`, `durationMs`, each `null` when the runtime does not give it), `totalTokens`, `totalToolCalls` and `agentCount`.
 
 **AgentSummary**: `{"total", "live", "starting", "running", "stopping", "completed", "failed", "stopped", "interrupted", "lost", "attention", "shells_live", "tokens", "cost_usd", "oldest_live_started_at"}` (housekeeping tasks excluded).
 
@@ -1948,7 +2011,8 @@ Response: { "scope": "force", "turn": "killed", "ended": ["ag_…"] }
   everything in it ends.
 
 Queued messages are never touched. Errors: `404 session_not_found`;
-`422 bad_scope`.
+`422 bad_scope`, or `422` with a list in `detail` when the body is not a JSON
+object. No body and the body `null` are the default: they stop the turn.
 
 #### `GET /api/sessions/{id}/queue`
 Messages waiting for the session's current turn to end, in run order (the
@@ -3918,7 +3982,8 @@ earliest pending session wakeup — never the cleanup job or the wakeup sweep;
 little in the past for a session wakeup that came due but has not fired yet;
 `kind` is `cron`, `source` or `wakeup`; `name` is the job id, `source:<name>` or
 `wakeup:<first 8 characters of the session id>`, limited to `[A-Za-z0-9._:-]`
-and 64 characters. `jobs` has the jobs of
+(`_` takes the place of another character) and 64 characters, so it can differ
+from the `id` in `jobs`. `jobs` has the jobs of
 `GET /api/cron/jobs`: `forecast` is `run` or `skip` for a job with a next run and
 `null` otherwise, and `reason` says why a skip (for a `Source.push_fed` source
 with nothing waiting in its buffer, the scheduled run still fires but is not
@@ -4045,7 +4110,9 @@ fresh.
 Session events go to the sockets bound to that session; the client drops
 those for another session. Events marked *global* go to every socket.
 [openapi.json](openapi.json) has the models of most events under
-`components.schemas`, and `LiveEvent` is their union.
+`components.schemas`, and `LiveEvent` is their union. Some events have no
+model, for example `agent_update`, so a client must skip a `type` that it does
+not know.
 
 ```typescript
 // Streaming token, thinking, tool calls and results of the orchestrator's
@@ -4120,6 +4187,7 @@ those for another session. Events marked *global* go to every socket.
 // no fork), the agent snapshot, and, when a turn runs, its last buffered
 // events (at most 10,000: the start of a long turn is not in them)
 { type: "session_status", session_id: "abc123", is_running: true, status: "active", serving_model: null, history_expired: false, buffered_events?: [...], agents: AgentSnapshot }
+// The session that this socket follows: at connect, and after a switch_session
 { type: "session_switched", session_id: "abc123" }
 // The answer to a switch_session that names a session that does not exist: a
 // link that outlived its session, or a session deleted in another tab. The

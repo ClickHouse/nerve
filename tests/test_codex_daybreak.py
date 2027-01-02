@@ -35,6 +35,7 @@ from nerve.agent.backends.codex.appserver import (
 )
 from nerve.agent.engine import AgentEngine
 from nerve.config import NerveConfig
+from nerve.gateway.routes.session_answers import SessionUpdated
 from tests.actor_rows import ensure_actor_row, ensure_system_principal
 from tests.conftest import TEST_ACTOR
 from tests.test_codex_appserver import _collect_turn, _config, _deps, _mode, _spec
@@ -1456,6 +1457,7 @@ class TestSessionApi:
             "Daybreak was turned off: model 'gpt-6-astra' has no Daybreak "
             "program for the signed-in Codex account."
         )
+        SessionUpdated.model_validate(moved, strict=True, extra="forbid")
         assert "codex_daybreak" not in await _metadata(api.db, session["id"])
         assert client.switches == [False]
 

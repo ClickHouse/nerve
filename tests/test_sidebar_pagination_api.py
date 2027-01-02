@@ -245,7 +245,10 @@ class TestSidebarListRoutes:
         monkeypatch.setattr(routes, "get_awaiting_ids", lambda: {"cron-000"})
 
         async def loops(_deps):
-            return {"cron-001": {"id": "rvl-1", "status": "awaiting_user"}}
+            return {"cron-001": {
+                "id": "rvl-1", "status": "awaiting_user", "iteration": 1, "max_iterations": 3,
+                "budget_usd": 1.0, "spent_usd": 0.5, "updated_at": "2026-01-01T00:00:00+00:00",
+            }}
         monkeypatch.setattr(routes, "_newest_review_loops", loops)
 
         rows = {s["id"]: s for s in setup.client.get("/api/sessions").json()["sessions"]}
